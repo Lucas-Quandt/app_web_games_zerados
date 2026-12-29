@@ -1,0 +1,8 @@
+{
+  "description": "Um aplicativo pessoal para Lucas ver os jogos que zerou, rezerou, platinou e os infinitos, com a capinha de cada jogo e a ficha completa ao tocar.",
+  "entry": "client/dist/index.html",
+  "name": "Meus Jogos Zerados",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "meus-jogos-zerados"
+}

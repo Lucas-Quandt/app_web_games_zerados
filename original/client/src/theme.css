@@ -1,0 +1,383 @@
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #eef0ff;
+  --surface: #ffffff;
+  --surface-2: #e2e6ff;
+  --text: #141a38;
+  --dim: #5b6390;
+  --border: #c9cffb;
+  --accent: #d97706;
+  --on-accent: #ffffff;
+  --star: #f59e0b;
+  --radius: 16px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1226;
+    --surface: #171e3a;
+    --surface-2: #1f2850;
+    --text: #f2f4ff;
+    --dim: #9aa6d6;
+    --border: #2b3563;
+    --accent: #ffb627;
+    --on-accent: #241a00;
+    --star: #ffb627;
+  }
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+}
+
+/* Capinha de jogo: lombada à esquerda e brilho de caixa plástica. */
+.cover-case {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px 12px 12px 6px;
+  box-shadow:
+    0 14px 28px -10px rgb(0 0 0 / 0.55),
+    inset 0 0 0 1px rgb(255 255 255 / 0.14);
+}
+.cover-case::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 9px;
+  background: linear-gradient(90deg, rgb(0 0 0 / 0.55), rgb(255 255 255 / 0.18) 55%, rgb(0 0 0 / 0.28));
+  z-index: 2;
+  pointer-events: none;
+}
+.cover-case::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, rgb(255 255 255 / 0.16) 0%, transparent 38%);
+  z-index: 2;
+  pointer-events: none;
+}
+
+/* Caixa de jogo 3D girável (CSS puro, leve pro celular). */
+.box3d-scene {
+  perspective: 1200px;
+  touch-action: none;
+  cursor: grab;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.box3d-scene:active {
+  cursor: grabbing;
+}
+.box3d {
+  position: relative;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+.box3d-face {
+  position: absolute;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.box3d-front {
+  inset: 0;
+  overflow: hidden;
+  border-radius: 8px 14px 14px 8px;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16);
+}
+.box3d-front::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, rgb(255 255 255 / 0.18) 0%, transparent 40%);
+  pointer-events: none;
+}
+.box3d-back {
+  inset: 0;
+  overflow: hidden;
+  border-radius: 14px 8px 8px 14px;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
+}
+.box3d-barcode {
+  background: repeating-linear-gradient(
+    90deg,
+    #111 0 2px,
+    transparent 2px 4px,
+    #111 4px 7px,
+    transparent 7px 9px,
+    #111 9px 10px,
+    transparent 10px 14px
+  );
+}
+.box3d-shadow {
+  background: radial-gradient(ellipse at center, rgb(0 0 0 / 0.45), transparent 68%);
+  filter: blur(6px);
+}
+
+/* Tilt leve das capinhas da prateleira (mouse/caneta). */
+.tilt-cover {
+  perspective: 700px;
+}
+.tilt-cover-inner {
+  transition: transform 0.18s ease-out;
+  will-change: transform;
+}
+
+/* Detalhes característicos das caixas por plataforma. */
+/* Master System: quadriculado clássico branco/vermelho. */
+.box-grid-master {
+  background-color: #f8f8f8;
+  background-image:
+    linear-gradient(rgb(213 0 28 / 0.55) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(213 0 28 / 0.55) 1px, transparent 1px);
+  background-size: 9px 9px;
+}
+/* Mega Drive: grade preta clássica da caixa plástica. */
+.box-grid-mega {
+  background-color: #101010;
+  background-image:
+    linear-gradient(rgb(255 255 255 / 0.28) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 255 255 / 0.28) 1px, transparent 1px);
+  background-size: 8px 8px;
+}
+/* Atari 2600: faixa arco-íris dos anos 80. */
+.box-rainbow-atari {
+  background: linear-gradient(
+    90deg,
+    #e33 0 16%,
+    #f80 16% 33%,
+    #fc0 33% 50%,
+    #3a3 50% 66%,
+    #27c 66% 83%,
+    #73c 83% 100%
+  );
+}
+/* Jewel case (PS1/Dreamcast): borda de acrílico transparente. */
+.box-jewel-edge {
+  box-shadow:
+    inset 0 0 0 2px rgb(210 220 235 / 0.85),
+    inset 0 0 0 4px rgb(120 135 160 / 0.45),
+    inset 6px 0 10px -4px rgb(0 0 0 / 0.45);
+}
+/* Papelão (NES/SNES/N64/Game Boy/Atari/PC): leve textura fosca. */
+.box-cardboard::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(0deg, rgb(255 255 255 / 0.025) 0 2px, transparent 2px 4px),
+    linear-gradient(100deg, transparent 60%, rgb(0 0 0 / 0.10));
+}
+
+@keyframes sheet-up {
+  from { transform: translateY(28px); }
+  to { transform: translateY(0); }
+}
+.sheet-up {
+  animation: sheet-up 0.24s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet-up { animation: none; }
+}
+
+/* Equalizadorzinho da música tema tocando na ficha. */
+.theme-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+}
+.theme-eq span {
+  width: 3px;
+  border-radius: 2px;
+  background: currentColor;
+  animation: theme-eq-bounce 0.9s ease-in-out infinite;
+}
+.theme-eq span:nth-child(1) { height: 60%; }
+.theme-eq span:nth-child(2) { height: 100%; animation-delay: 0.25s; }
+.theme-eq span:nth-child(3) { height: 45%; animation-delay: 0.5s; }
+@keyframes theme-eq-bounce {
+  0%, 100% { transform: scaleY(0.45); }
+  50% { transform: scaleY(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .theme-eq span { animation: none; }
+}
+
+/* Troca de jogo dentro do card (setas/deslizar): o conteúdo entra
+   deslizando do lado pra onde o Lucas passou; a arte de fundo só
+   esmaece. Transform/opacity, leve pro celular. */
+@keyframes card-slide-next {
+  from { transform: translateX(46px); opacity: 0.25; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes card-slide-prev {
+  from { transform: translateX(-46px); opacity: 0.25; }
+  to { transform: translateX(0); opacity: 1; }
+}
+.card-slide-next { animation: card-slide-next 0.28s ease-out; }
+.card-slide-prev { animation: card-slide-prev 0.28s ease-out; }
+@keyframes card-backdrop-in {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+.card-backdrop-in { animation: card-backdrop-in 0.35s ease-out; }
+
+/* Bonequinho temático do card: pulinho/balanço/flutuação com
+   sombra no chão encolhendo junto, pra dar o efeitinho 3D.
+   Só transform e opacity; partes (asa, rabo, braço, roda, chama,
+   juba, brilho) se mexem cada uma no seu ritmo. */
+@keyframes mascot-bob {
+  0%, 100% { transform: translateY(0) rotate(-1.6deg); }
+  50% { transform: translateY(-6px) rotate(1.6deg); }
+}
+.mascot-bob {
+  animation: mascot-bob 2.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 88%;
+}
+@keyframes mascot-float {
+  0%, 100% { transform: translateY(2px) rotate(-2deg); }
+  50% { transform: translateY(-9px) rotate(2deg); }
+}
+.mascot-float {
+  animation: mascot-float 2.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 85%;
+}
+@keyframes mascot-sway {
+  0%, 100% { transform: rotate(-3.2deg) translateY(0); }
+  50% { transform: rotate(3.2deg) translateY(-3px); }
+}
+.mascot-sway {
+  animation: mascot-sway 2.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 92%;
+}
+@keyframes mascot-shadow {
+  0%, 100% { transform: scaleX(1); opacity: 0.3; }
+  50% { transform: scaleX(0.82); opacity: 0.2; }
+}
+.mascot-shadow {
+  animation: mascot-shadow 2.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+@keyframes mascot-wing-l {
+  0%, 100% { transform: rotate(7deg); }
+  50% { transform: rotate(-13deg); }
+}
+.mascot-wing-l {
+  animation: mascot-wing-l 0.85s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 92% 78%;
+}
+@keyframes mascot-wing-r {
+  0%, 100% { transform: rotate(-7deg); }
+  50% { transform: rotate(13deg); }
+}
+.mascot-wing-r {
+  animation: mascot-wing-r 0.85s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 8% 78%;
+}
+@keyframes mascot-tail {
+  0%, 100% { transform: rotate(-9deg); }
+  50% { transform: rotate(13deg); }
+}
+.mascot-tail {
+  animation: mascot-tail 0.7s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 8% 92%;
+}
+@keyframes mascot-arm {
+  0%, 100% { transform: rotate(-7deg); }
+  50% { transform: rotate(11deg); }
+}
+.mascot-arm {
+  animation: mascot-arm 1.15s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 12% 94%;
+}
+@keyframes mascot-mane {
+  0%, 100% { transform: rotate(-2.4deg); }
+  50% { transform: rotate(2.4deg); }
+}
+.mascot-mane {
+  animation: mascot-mane 3.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+@keyframes mascot-wheel {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.mascot-wheel {
+  animation: mascot-wheel 0.9s linear infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+@keyframes mascot-flame {
+  0%, 100% { transform: scaleY(0.82) scaleX(1.06); }
+  50% { transform: scaleY(1.18) scaleX(0.92); }
+}
+.mascot-flame {
+  animation: mascot-flame 0.45s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+}
+@keyframes mascot-sparkle {
+  0%, 100% { transform: scale(0.55) rotate(0deg); opacity: 0.35; }
+  50% { transform: scale(1.15) rotate(35deg); opacity: 1; }
+}
+.mascot-sparkle {
+  animation: mascot-sparkle 1.7s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .card-slide-next, .card-slide-prev, .card-backdrop-in,
+  .mascot-bob, .mascot-float, .mascot-sway, .mascot-shadow,
+  .mascot-wing-l, .mascot-wing-r, .mascot-tail, .mascot-arm,
+  .mascot-mane, .mascot-wheel, .mascot-flame, .mascot-sparkle {
+    animation: none;
+  }
+}
