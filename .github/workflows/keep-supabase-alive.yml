@@ -1,0 +1,26 @@
+name: Manter Supabase ativo
+
+on:
+  schedule:
+    # Roda a cada 3 dias às 09h (horário de Brasília / 12h UTC)
+    - cron: "0 12 */3 * *"
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping somente leitura no Supabase (Auth + REST health)
+        env:
+          SUPABASE_URL: "https://saqopdrixlrqtnemdsmd.supabase.co"
+          SUPABASE_PUBLISHABLE_KEY: "sb_publishable_WAmgADaQklpf4wlThr3FeA_opwxL7KN"
+        run: |
+          set -e
+          AUTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "apikey: $SUPABASE_PUBLISHABLE_KEY" \
+            "$SUPABASE_URL/auth/v1/health")
+          REST_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "apikey: $SUPABASE_PUBLISHABLE_KEY" \
+            "$SUPABASE_URL/rest/v1/")
+          echo "Supabase Auth health: HTTP $AUTH_STATUS | REST ping: HTTP $REST_STATUS"
+          test "$AUTH_STATUS" -eq 200
