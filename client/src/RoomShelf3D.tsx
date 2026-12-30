@@ -27,6 +27,7 @@ import {
   RotateCcw,
   RotateCw,
   Search,
+  Smartphone,
   Sparkles,
   Sun,
   Trash2,
@@ -175,6 +176,17 @@ export function RoomShelf3D({
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fsLightingOpen, setFsLightingOpen] = useState(false);
+  const [isTouchMobile, setIsTouchMobile] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    const coarse = window.matchMedia?.("(pointer: coarse)")?.matches ?? false;
+    return coarse || (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024);
+  });
+  const [isPortrait, setIsPortrait] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerHeight > window.innerWidth : false,
+  );
+  const [rotateHintDismissed, setRotateHintDismissed] = useState(false);
+  const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const joyOriginRef = useRef<{ pointerId: number; cx: number; cy: number } | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [activeBookcase, setActiveBookcase] = useState<number>(0);
   const [activeFocus, setActiveFocus] = useState<"all" | number>("all");
@@ -579,13 +591,26 @@ export function RoomShelf3D({
     );
   }, [room.pcWallpaperUrl, room.pcGlowColor, room.pcShowTaskbar]);
 
-  // Acompanha entrada/saída de Tela Cheia nativa do navegador
+  // Acompanha entrada/saída de Tela Cheia nativa + orientação mobile (retrato/paisagem)
   useEffect(() => {
     const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      if (active) setRotateHintDismissed(false);
+    };
+    const onViewportChange = () => {
+      const coarse = window.matchMedia?.("(pointer: coarse)")?.matches ?? false;
+      setIsTouchMobile(coarse || (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024));
+      setIsPortrait(window.innerHeight > window.innerWidth);
     };
     document.addEventListener("fullscreenchange", onFsChange);
-    return () => document.removeEventListener("fullscreenchange", onFsChange);
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("orientationchange", onViewportChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("orientationchange", onViewportChange);
+    };
   }, []);
 
   async function handleToggleFullscreen() {
@@ -595,13 +620,63 @@ export function RoomShelf3D({
       if (document.fullscreenElement) {
         await document.exitFullscreen();
       } else if (el.requestFullscreen) {
+        setRotateHintDismissed(false);
         await el.requestFullscreen();
+        if (isTouchMobile) {
+          const ori = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
+          ori?.lock?.("landscape").catch(() => {});
+        }
       } else {
-        setIsFullscreen((v) => !v);
+        setIsFullscreen((v) => {
+          if (!v) setRotateHintDismissed(false);
+          return !v;
+        });
       }
     } catch {
-      setIsFullscreen((v) => !v);
+      setIsFullscreen((v) => {
+        if (!v) setRotateHintDismissed(false);
+        return !v;
+      });
     }
+  }
+
+  function handleJoystickDown(e: React.PointerEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    joyOriginRef.current = { pointerId: e.pointerId, cx, cy };
+    updateJoystickFromPoint(e.clientX, e.clientY, cx, cy);
+  }
+
+  function handleJoystickMove(e: React.PointerEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    const origin = joyOriginRef.current;
+    if (!origin || origin.pointerId !== e.pointerId) return;
+    updateJoystickFromPoint(e.clientX, e.clientY, origin.cx, origin.cy);
+  }
+
+  function handleJoystickUp(e: React.PointerEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    if (joyOriginRef.current && joyOriginRef.current.pointerId === e.pointerId) {
+      joyOriginRef.current = null;
+      setJoyKnob({ x: 0, y: 0 });
+      controllerRef.current?.setVirtualMove(0, 0);
+    }
+  }
+
+  function updateJoystickFromPoint(px: number, py: number, cx: number, cy: number) {
+    const maxR = 34;
+    let dx = px - cx;
+    let dy = py - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxR) {
+      dx = (dx / dist) * maxR;
+      dy = (dy / dist) * maxR;
+    }
+    setJoyKnob({ x: dx, y: dy });
+    controllerRef.current?.setVirtualMove(dx / maxR, -dy / maxR);
   }
 
   function handleSaveShelfLabel() {
@@ -1670,7 +1745,9 @@ export function RoomShelf3D({
           <div className="pointer-events-none absolute top-3 left-3 z-20 flex max-w-[68%] items-center gap-1.5 rounded-full bg-black/65 px-3 py-1.5 text-[11px] font-bold text-white/90 ring-1 ring-white/15 backdrop-blur-sm">
             <Compass size={13} className="shrink-0" style={{ color: ledSpec.color }} />
             <span className="truncate">
-              WASD anda · Arraste fundo olha 360° · Clique prateleira (texto/divisória), parede (pôster arrastável) ou tela do PC
+              {isTouchMobile
+                ? "Joystick anda · Arraste fundo olha 360° · Pinça 2 dedos aproxima · Toque na prateleira, parede ou PC"
+                : "WASD anda · Arraste fundo olha 360° · Clique prateleira (texto/divisória), parede (pôster arrastável) ou tela do PC"}
             </span>
           </div>
         )}
@@ -1986,6 +2063,100 @@ export function RoomShelf3D({
             {roomToast}
           </div>
         )}
+
+        {/* AVISO NO CELULAR EM TELA CHEIA: sugerindo virar o celular para a horizontal */}
+        {isTouchMobile && isFullscreen && isPortrait && !rotateHintDismissed && (
+          <div className="absolute top-14 right-3 left-3 z-35 mx-auto flex max-w-sm items-center justify-between gap-2.5 rounded-2xl bg-[#141a38]/95 px-3.5 py-2.5 text-white shadow-2xl ring-1 ring-[#ffb627]/60 backdrop-blur-md">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#ffb627]/20 text-[#ffb627]">
+                <Smartphone size={18} className="rotate-90" />
+              </div>
+              <div className="text-xs leading-snug">
+                <p className="font-extrabold text-[#ffd166]">Coloque a tela na horizontal</p>
+                <p className="text-[11px] text-white/75">
+                  Vire o celular deitado para explorar o Quarto 3D com visão ampla!
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="Fechar aviso"
+              onClick={() => setRotateHintDismissed(true)}
+              className="shrink-0 rounded-full bg-white/10 p-1 text-white/75 hover:text-white"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {/* CONTROLES MOBILE DISCRETOS (somente celular/touch!): Joystick analógico + Subir/Descer */}
+        {isTouchMobile &&
+          !inspectingItem &&
+          !shelfDialog &&
+          !posterDialog &&
+          !pcDialogOpen &&
+          !drawerOpen && (
+            <>
+              {/* Joystick virtual analógico no canto inferior esquerdo */}
+              <div
+                onPointerDown={handleJoystickDown}
+                onPointerMove={handleJoystickMove}
+                onPointerUp={handleJoystickUp}
+                onPointerCancel={handleJoystickUp}
+                aria-label="Joystick para andar pelo quarto"
+                className="absolute bottom-4 left-4 z-25 flex h-24 w-24 touch-none items-center justify-center rounded-full bg-black/35 ring-1 ring-white/25 backdrop-blur-xs select-none"
+              >
+                <div className="pointer-events-none absolute inset-2 rounded-full border border-dashed border-white/15" />
+                <div
+                  className="pointer-events-none h-10 w-10 rounded-full bg-white/30 shadow-lg ring-2 ring-white/55 backdrop-blur-sm"
+                  style={{
+                    transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
+                  }}
+                />
+              </div>
+
+              {/* Botões discretos de segurar pra subir/descer altura no canto inferior direito */}
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute right-4 bottom-4 z-25 flex flex-col gap-2 select-none"
+              >
+                <button
+                  type="button"
+                  aria-label="Subir câmera"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    controllerRef.current?.setVirtualVertical(1);
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
+                    controllerRef.current?.setVirtualVertical(0);
+                  }}
+                  onPointerLeave={() => controllerRef.current?.setVirtualVertical(0)}
+                  onPointerCancel={() => controllerRef.current?.setVirtualVertical(0)}
+                  className="flex h-11 w-11 touch-none items-center justify-center rounded-full bg-black/45 text-white/90 ring-1 ring-white/25 backdrop-blur-xs active:bg-[#ffb627] active:text-[#141a38]"
+                >
+                  <ArrowUp size={18} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Descer câmera"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    controllerRef.current?.setVirtualVertical(-1);
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
+                    controllerRef.current?.setVirtualVertical(0);
+                  }}
+                  onPointerLeave={() => controllerRef.current?.setVirtualVertical(0)}
+                  onPointerCancel={() => controllerRef.current?.setVirtualVertical(0)}
+                  className="flex h-11 w-11 touch-none items-center justify-center rounded-full bg-black/45 text-white/90 ring-1 ring-white/25 backdrop-blur-xs active:bg-[#ffb627] active:text-[#141a38]"
+                >
+                  <ArrowDown size={18} />
+                </button>
+              </div>
+            </>
+          )}
 
         {/* MODAL INTERATIVO DA PRATELEIRA: Escrever texto / Colocar divisória */}
         {shelfDialog && (

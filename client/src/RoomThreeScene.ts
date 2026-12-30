@@ -1727,6 +1727,12 @@ export class RoomThreeController {
     mode: "camera" | "hand-box" | "hand-media" | "drag-shelf" | "drag-divider" | "drag-poster";
   } | null = null;
   private keysPressed = new Set<string>();
+  // Controles móveis (joystick virtual analógico + pinça com 2 dedos!)
+  private virtualStrafe = 0;
+  private virtualForward = 0;
+  private virtualVertical = 0;
+  private activeTouches = new Map<number, { x: number; y: number }>();
+  private lastPinchDist: number | null = null;
 
   private raf = 0;
   private lastTime = performance.now();
@@ -2915,6 +2921,17 @@ export class RoomThreeController {
     this.clampCameraPosition(this.desiredPos);
   }
 
+  /** Joystick analógico virtual do celular (strafe: -1..+1, forward: -1..+1). */
+  public setVirtualMove(strafe: number, forward: number) {
+    this.virtualStrafe = Math.max(-1, Math.min(1, strafe));
+    this.virtualForward = Math.max(-1, Math.min(1, forward));
+  }
+
+  /** Botões de segurar Subir (+1) / Descer (-1) altura no celular. */
+  public setVirtualVertical(dir: number) {
+    this.virtualVertical = Math.max(-1, Math.min(1, dir));
+  }
+
   public setInspection(uid: string | null) {
     this.inspectingUid = uid;
     this.handOpen = false;
@@ -3268,6 +3285,23 @@ export class RoomThreeController {
       this.updatePointerNdc(e.clientX, e.clientY);
       el.setPointerCapture(e.pointerId);
 
+      // Pinça com 2 dedos no celular pra andar pra frente/trás suavemente!
+      if (e.pointerType === "touch") {
+        this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.activeTouches.size >= 2) {
+          // Cancela arraste de 1 dedo pra pinça não mover caixinha nem disparar clique!
+          this.camDrag = null;
+          this.draggingUid = null;
+          this.dragPlacement = null;
+          this.draggingDividerId = null;
+          this.draggingPosterId = null;
+          this.placementCursor.visible = false;
+          const pts = [...this.activeTouches.values()];
+          this.lastPinchDist = Math.hypot(pts[0]!.x - pts[1]!.x, pts[0]!.y - pts[1]!.y);
+          return;
+        }
+      }
+
       if (this.inspectingUid) {
         const hit = this.raycastCase();
         if (
@@ -3408,6 +3442,27 @@ export class RoomThreeController {
     const onMove = (e: PointerEvent) => {
       this.updatePointerNdc(e.clientX, e.clientY);
 
+      // Pinça com 2 dedos no celular -> aproxima / afasta na direção do olhar!
+      if (e.pointerType === "touch" && this.activeTouches.has(e.pointerId)) {
+        this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.activeTouches.size >= 2 && !this.inspectingUid) {
+          const pts = [...this.activeTouches.values()];
+          const dist = Math.hypot(pts[0]!.x - pts[1]!.x, pts[0]!.y - pts[1]!.y);
+          if (this.lastPinchDist != null) {
+            const delta = dist - this.lastPinchDist;
+            if (Math.abs(delta) > 0.5) {
+              const forward = new THREE.Vector3(0, 0, -1).applyEuler(
+                new THREE.Euler(this.desiredPitch, this.desiredYaw, 0, "YXZ"),
+              );
+              this.desiredPos.addScaledVector(forward, delta * 0.011);
+              this.clampCameraPosition(this.desiredPos);
+            }
+          }
+          this.lastPinchDist = dist;
+          return;
+        }
+      }
+
       if (this.camDrag && this.camDrag.pointerId === e.pointerId) {
         const dx = e.clientX - this.camDrag.lastX;
         const dy = e.clientY - this.camDrag.lastY;
@@ -3542,6 +3597,12 @@ export class RoomThreeController {
     };
 
     const onUp = (e: PointerEvent) => {
+      if (e.pointerType === "touch") {
+        this.activeTouches.delete(e.pointerId);
+        if (this.activeTouches.size < 2) {
+          this.lastPinchDist = null;
+        }
+      }
       if (!this.camDrag || this.camDrag.pointerId !== e.pointerId) return;
       const drag = this.camDrag;
       this.camDrag = null;
@@ -3747,6 +3808,17 @@ export class RoomThreeController {
         (canVertKeys && this.keysPressed.has("q"))
       ) {
         this.desiredPos.y -= verticalSpeed;
+        moved = true;
+      }
+
+      // Movimento analógico do joystick virtual (celular!)
+      if (Math.abs(this.virtualForward) > 0.04 || Math.abs(this.virtualStrafe) > 0.04) {
+        this.desiredPos.x += (fwdX * this.virtualForward + rightX * this.virtualStrafe) * walkSpeed;
+        this.desiredPos.z += (fwdZ * this.virtualForward + rightZ * this.virtualStrafe) * walkSpeed;
+        moved = true;
+      }
+      if (Math.abs(this.virtualVertical) > 0.04) {
+        this.desiredPos.y += this.virtualVertical * verticalSpeed;
         moved = true;
       }
 
