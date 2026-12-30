@@ -9,9 +9,9 @@ import type { ActionFigureItem } from "./roomShelfStore";
  */
 export function createAlignedCutoutCanvas(
   img: HTMLImageElement,
-  targetSize = 512,
+  targetSize = 1024,
 ): { canvas: HTMLCanvasElement; aspect: number } {
-  const workMax = 256;
+  const workMax = 384;
   const srcW = Math.max(1, img.naturalWidth || img.width);
   const srcH = Math.max(1, img.naturalHeight || img.height);
   const sc = Math.min(1, workMax / Math.max(srcW, srcH));
@@ -177,18 +177,16 @@ export function createAlignedCutoutCanvas(
   const cropH = maxY - minY + 1;
   const aspect = Math.max(0.45, Math.min(1.65, cropW / cropH));
 
-  // Desenha em alta definição (512px) mantendo os pés alinhados no rodapé!
   const out = document.createElement("canvas");
   out.width = targetSize;
   out.height = targetSize;
-  const octx = out.getContext("2d")!;
+  const octx = out.getContext("2d", { willReadFrequently: true })!;
   octx.imageSmoothingEnabled = true;
   octx.imageSmoothingQuality = "high";
   octx.clearRect(0, 0, targetSize, targetSize);
 
-  // Recorta com pequena folga lateral/topo, mas encostado na base (bottom = targetSize - 4)
-  const padX = Math.round(targetSize * 0.04);
-  const padTop = Math.round(targetSize * 0.04);
+  const padX = Math.round(targetSize * 0.035);
+  const padTop = Math.round(targetSize * 0.035);
   const innerW = targetSize - padX * 2;
   const innerH = targetSize - padTop - 4;
   const fit = Math.min(innerW / cropW, innerH / cropH);
@@ -197,25 +195,77 @@ export function createAlignedCutoutCanvas(
   const dx = Math.round((targetSize - drawW) / 2);
   const dy = targetSize - 4 - drawH;
 
-  // Se a imagem original tinha resolução maior, usa ela mascarada pelo recorte pra máxima nitidez!
-  const maskCanvas = document.createElement("canvas");
-  maskCanvas.width = targetSize;
-  maskCanvas.height = targetSize;
-  const mctx = maskCanvas.getContext("2d")!;
-  mctx.imageSmoothingEnabled = true;
-  mctx.imageSmoothingQuality = "high";
-  mctx.drawImage(work, minX, minY, cropW, cropH, dx, dy, drawW, drawH);
-
-  // Desenha a imagem original nítida na mesma posição e aplica o recorte como máscara
   const srcMinX = (minX / w) * srcW;
   const srcMinY = (minY / h) * srcH;
-  const srcCropW = (cropW / w) * srcW;
-  const srcCropH = (cropH / h) * srcH;
+  const srcCropW = Math.max(1, (cropW / w) * srcW);
+  const srcCropH = Math.max(1, (cropH / h) * srcH);
+  const isLowRes = Math.max(srcCropW, srcCropH) < 580;
 
-  octx.drawImage(img, srcMinX, srcMinY, srcCropW, srcCropH, dx, dy, drawW, drawH);
-  octx.globalCompositeOperation = "destination-in";
-  octx.drawImage(maskCanvas, 0, 0);
-  octx.globalCompositeOperation = "source-over";
+  if (isLowRes) {
+    const midW = Math.max(1, Math.round(Math.sqrt(srcCropW * drawW)));
+    const midH = Math.max(1, Math.round(Math.sqrt(srcCropH * drawH)));
+    const mid = document.createElement("canvas");
+    mid.width = midW;
+    mid.height = midH;
+    const mctx = mid.getContext("2d")!;
+    mctx.imageSmoothingEnabled = true;
+    mctx.imageSmoothingQuality = "high";
+    mctx.drawImage(img, srcMinX, srcMinY, srcCropW, srcCropH, 0, 0, midW, midH);
+    octx.drawImage(mid, 0, 0, midW, midH, dx, dy, drawW, drawH);
+  } else {
+    octx.drawImage(img, srcMinX, srcMinY, srcCropW, srcCropH, dx, dy, drawW, drawH);
+  }
+
+  if (!alreadyTransparent) {
+    const maskCanvas = document.createElement("canvas");
+    maskCanvas.width = targetSize;
+    maskCanvas.height = targetSize;
+    const mctx = maskCanvas.getContext("2d")!;
+    mctx.imageSmoothingEnabled = true;
+    mctx.imageSmoothingQuality = "high";
+    mctx.drawImage(work, minX, minY, cropW, cropH, dx, dy, drawW, drawH);
+    octx.globalCompositeOperation = "destination-in";
+    octx.drawImage(maskCanvas, 0, 0);
+    octx.globalCompositeOperation = "source-over";
+  }
+
+  // Realce HD automático (corrige automaticamente qualquer imagem de Action Figure que esteja em baixa resolução!)
+  if (isLowRes) {
+    const hd = octx.getImageData(0, 0, targetSize, targetSize);
+    const sp = hd.data;
+    const dp = new Uint8ClampedArray(sp);
+    for (let y = 1; y < targetSize - 1; y++) {
+      const row = y * targetSize;
+      for (let x = 1; x < targetSize - 1; x++) {
+        const i = (row + x) * 4;
+        if ((sp[i + 3] ?? 0) < 40) continue;
+        const up = ((y - 1) * targetSize + x) * 4;
+        const dn = ((y + 1) * targetSize + x) * 4;
+        const lt = i - 4;
+        const rt = i + 4;
+        if (
+          (sp[up + 3] ?? 0) > 160 &&
+          (sp[dn + 3] ?? 0) > 160 &&
+          (sp[lt + 3] ?? 0) > 160 &&
+          (sp[rt + 3] ?? 0) > 160
+        ) {
+          for (let c = 0; c < 3; c++) {
+            const cen = sp[i + c] ?? 0;
+            const avg =
+              ((sp[up + c] ?? cen) +
+                (sp[dn + c] ?? cen) +
+                (sp[lt + c] ?? cen) +
+                (sp[rt + c] ?? cen)) *
+              0.25;
+            const v = cen + (cen - avg) * 0.58;
+            dp[i + c] = Math.max(0, Math.min(255, Math.round((v - 128) * 1.07 + 128)));
+          }
+        }
+      }
+    }
+    hd.data.set(dp);
+    octx.putImageData(hd, 0, 0);
+  }
 
   return { canvas: out, aspect };
 }
@@ -361,10 +411,10 @@ function populateExtrudedCutout3D(
 
   const figSize = 0.245; // Altura total ~24.5cm virtuais em cima do pedestal!
   const halfSpan = figSize / 2;
-  const halfZ = 0.011; // Espessura 3D real (~2.2cm de relevo colecionável suave e nítido!)
+  const halfZ = 0.0085; // Relevo 3D fino e elegante (~1.7cm, sem blocos grossos em efeitos translúcidos!)
 
-  // 1. Amostra a grade fina (112×112) pra extrudar as paredes laterais 3D super lisas seguindo a silhueta!
-  const grid = 112;
+  // 1. Amostra a grade fina (120×120) pra extrudar as paredes laterais 3D super lisas seguindo a silhueta!
+  const grid = 120;
   const sampleCanvas = document.createElement("canvas");
   sampleCanvas.width = grid;
   sampleCanvas.height = grid;
@@ -374,7 +424,7 @@ function populateExtrudedCutout3D(
   const px = sctx.getImageData(0, 0, grid, grid).data;
 
   const opaque = (x: number, y: number) =>
-    x >= 0 && y >= 0 && x < grid && y < grid && (px[(y * grid + x) * 4 + 3] ?? 0) > 135;
+    x >= 0 && y >= 0 && x < grid && y < grid && (px[(y * grid + x) * 4 + 3] ?? 0) > 155;
 
   const positions: number[] = [];
   const normals: number[] = [];
@@ -547,7 +597,7 @@ export function buildActionFigureGroup(
   }
   img.onload = () => {
     try {
-      const { canvas } = createAlignedCutoutCanvas(img, 512);
+      const { canvas } = createAlignedCutoutCanvas(img, 1024);
       populateExtrudedCutout3D(
         cutoutHolder,
         canvas,

@@ -139,13 +139,81 @@ function obbOverlap2D(
   return true;
 }
 
-/** Verifica se uma estante em (x, z, rotY, width) cabe sem bater nas paredes, cama, mesa, porta ou outras estantes. */
-export function checkBookcaseCollision(
-  candidate: { id?: number; x: number; z: number; rotY: number; width: number },
-  existing: BookcaseUnit[],
+export type MovableFurnitureId = "bed" | "nightstand" | "desk" | "chair";
+
+export interface FurnitureTransform {
+  x: number;
+  z: number;
+  rotY: number;
+}
+
+export type RoomFurnitureLayout = Record<MovableFurnitureId, FurnitureTransform>;
+
+export interface FurnitureSpec {
+  id: MovableFurnitureId;
+  label: string;
+  hw: number;
+  hd: number;
+  defaultPos: FurnitureTransform;
+}
+
+export const FURNITURE_SPECS: Record<MovableFurnitureId, FurnitureSpec> = {
+  bed: {
+    id: "bed",
+    label: "Cama",
+    hw: 0.88,
+    hd: 1.15,
+    defaultPos: { x: -3.75, z: 5.02, rotY: 0 },
+  },
+  nightstand: {
+    id: "nightstand",
+    label: "Criado-mudo",
+    hw: 0.28,
+    hd: 0.25,
+    defaultPos: { x: -2.55, z: 5.86, rotY: 0 },
+  },
+  desk: {
+    id: "desk",
+    label: "Mesa do PC",
+    hw: 0.46,
+    hd: 1.06,
+    defaultPos: { x: 5.11, z: 3.35, rotY: 0 },
+  },
+  chair: {
+    id: "chair",
+    label: "Cadeira Gamer",
+    hw: 0.34,
+    hd: 0.34,
+    defaultPos: { x: 4.18, z: 3.24, rotY: Math.PI / 2 - 0.18 },
+  },
+};
+
+export function createDefaultFurnitureLayout(): RoomFurnitureLayout {
+  return {
+    bed: { ...FURNITURE_SPECS.bed.defaultPos },
+    nightstand: { ...FURNITURE_SPECS.nightstand.defaultPos },
+    desk: { ...FURNITURE_SPECS.desk.defaultPos },
+    chair: { ...FURNITURE_SPECS.chair.defaultPos },
+  };
+}
+
+/** Verifica colisão 2D (OBB) para QUALQUER móvel (cama, mesa, cadeira, criado-mudo) ou estante! */
+export function checkRoomItemCollision(
+  candidate: {
+    kind: "bookcase" | "furniture";
+    bookcaseId?: number;
+    furnitureId?: MovableFurnitureId;
+    x: number;
+    z: number;
+    rotY: number;
+    hw: number;
+    hd: number;
+  },
+  existingBookcases: BookcaseUnit[],
+  furniture: RoomFurnitureLayout = createDefaultFurnitureLayout(),
 ): { blocked: boolean; reason?: string } {
-  const hw = candidate.width / 2 + 0.04;
-  const hd = BOOKCASE_D / 2 + 0.04;
+  const hw = candidate.hw + 0.03;
+  const hd = candidate.hd + 0.03;
   const c = Math.cos(candidate.rotY);
   const s = Math.sin(candidate.rotY);
   const wx = c * hw;
@@ -161,31 +229,46 @@ export function checkBookcaseCollision(
 
   // Limites internos das 4 paredes do quarto (ROOM_HALF_W=5.65, ROOM_BACK_Z=-0.28, ROOM_FRONT_Z=6.2)
   for (const pt of corners) {
-    if (pt.x < -5.56 || pt.x > 5.56 || pt.z < -0.27 || pt.z > 6.12) {
+    if (pt.x < -5.58 || pt.x > 5.58 || pt.z < -0.27 || pt.z > 6.14) {
       return { blocked: true, reason: "Fora dos limites das paredes do quarto" };
     }
   }
 
   const candBox = { x: candidate.x, z: candidate.z, hw, hd, rotY: candidate.rotY };
 
-  // Colisão com a Cama + Criado-mudo (canto esquerdo traseiro)
-  if (obbOverlap2D(candBox, { x: -3.55, z: 5.0, hw: 1.55, hd: 1.24, rotY: 0 })) {
-    return { blocked: true, reason: "Espaço ocupado pela cama" };
-  }
-
-  // Colisão com a Mesa do PC gamer (parede direita)
-  if (obbOverlap2D(candBox, { x: 5.05, z: 3.35, hw: 0.62, hd: 1.22, rotY: 0 })) {
-    return { blocked: true, reason: "Espaço ocupado pela mesa do PC" };
-  }
-
   // Área livre de abertura da porta do quarto
-  if (obbOverlap2D(candBox, { x: 2.55, z: 5.7, hw: 0.72, hd: 0.54, rotY: 0 })) {
+  if (obbOverlap2D(candBox, { x: 2.55, z: 5.7, hw: 0.68, hd: 0.52, rotY: 0 })) {
     return { blocked: true, reason: "Área de abertura da porta" };
   }
 
-  // Colisão com as outras estantes do quarto
-  for (const other of existing) {
-    if (candidate.id != null && other.id === candidate.id) continue;
+  // Colisão com móveis do quarto (cama, criado-mudo, mesa, cadeira)
+  for (const fid of ["bed", "nightstand", "desk", "chair"] as MovableFurnitureId[]) {
+    if (candidate.kind === "furniture" && candidate.furnitureId === fid) continue;
+    const fPos = furniture[fid];
+    const spec = FURNITURE_SPECS[fid];
+    // Permite aproximar a cadeira bem rente à frente da mesa do PC!
+    const chairDeskPair =
+      candidate.kind === "furniture" &&
+      ((candidate.furnitureId === "chair" && fid === "desk") ||
+        (candidate.furnitureId === "desk" && fid === "chair"));
+    const pad = chairDeskPair ? -0.06 : 0.02;
+    const otherBox = {
+      x: fPos.x,
+      z: fPos.z,
+      hw: Math.max(0.18, spec.hw + pad),
+      hd: Math.max(0.18, spec.hd + pad),
+      rotY: fPos.rotY,
+    };
+    if (obbOverlap2D(candBox, otherBox)) {
+      return { blocked: true, reason: `Espaço ocupado por: ${spec.label}` };
+    }
+  }
+
+  // Colisão com as estantes do quarto
+  for (const other of existingBookcases) {
+    if (candidate.kind === "bookcase" && candidate.bookcaseId != null && other.id === candidate.bookcaseId) {
+      continue;
+    }
     const otherBox = {
       x: other.x,
       z: other.z,
@@ -194,11 +277,32 @@ export function checkBookcaseCollision(
       rotY: other.rotY,
     };
     if (obbOverlap2D(candBox, otherBox)) {
-      return { blocked: true, reason: "Encostando em outra estante" };
+      return { blocked: true, reason: "Encostando em uma estante" };
     }
   }
 
   return { blocked: false };
+}
+
+/** Verifica se uma estante em (x, z, rotY, width) cabe sem bater nas paredes, móveis, porta ou outras estantes. */
+export function checkBookcaseCollision(
+  candidate: { id?: number; x: number; z: number; rotY: number; width: number },
+  existing: BookcaseUnit[],
+  furniture?: RoomFurnitureLayout,
+): { blocked: boolean; reason?: string } {
+  return checkRoomItemCollision(
+    {
+      kind: "bookcase",
+      bookcaseId: candidate.id,
+      x: candidate.x,
+      z: candidate.z,
+      rotY: candidate.rotY,
+      hw: candidate.width / 2 + 0.01,
+      hd: BOOKCASE_D / 2 + 0.01,
+    },
+    existing,
+    furniture,
+  );
 }
 
 /** Alturas das superfícies superiores das tábuas (índice 0 = topo .. N-1 = base). */
@@ -384,6 +488,8 @@ export interface RoomState {
   wallPosters: WallPoster[];
   /** Action Figures 3D colecionáveis no quarto (inicia com Agumon realista na mesa do PC!). */
   actionFigures: ActionFigureItem[];
+  /** Posições e rotações livres dos móveis do quarto (cama, criado-mudo, mesa do PC, cadeira gamer!). */
+  furniture: RoomFurnitureLayout;
   /** Brilho geral da iluminação do quarto (0 .. 100). */
   roomBrightness: number;
   /** Intensidade das fitas LED da estante (0 .. 100). */
@@ -490,6 +596,35 @@ export function normalizeRoomState(
       ? parsed.actionFigures
       : [createDefaultAgumonFigure()];
 
+    const defFurn = createDefaultFurnitureLayout();
+    const rawFurn = parsed.furniture as Partial<RoomFurnitureLayout> | undefined;
+    const furniture: RoomFurnitureLayout = {
+      bed:
+        rawFurn?.bed && Number.isFinite(rawFurn.bed.x) && Number.isFinite(rawFurn.bed.z)
+          ? { x: rawFurn.bed.x, z: rawFurn.bed.z, rotY: Number.isFinite(rawFurn.bed.rotY) ? rawFurn.bed.rotY : 0 }
+          : defFurn.bed,
+      nightstand:
+        rawFurn?.nightstand && Number.isFinite(rawFurn.nightstand.x) && Number.isFinite(rawFurn.nightstand.z)
+          ? {
+              x: rawFurn.nightstand.x,
+              z: rawFurn.nightstand.z,
+              rotY: Number.isFinite(rawFurn.nightstand.rotY) ? rawFurn.nightstand.rotY : 0,
+            }
+          : defFurn.nightstand,
+      desk:
+        rawFurn?.desk && Number.isFinite(rawFurn.desk.x) && Number.isFinite(rawFurn.desk.z)
+          ? { x: rawFurn.desk.x, z: rawFurn.desk.z, rotY: Number.isFinite(rawFurn.desk.rotY) ? rawFurn.desk.rotY : 0 }
+          : defFurn.desk,
+      chair:
+        rawFurn?.chair && Number.isFinite(rawFurn.chair.x) && Number.isFinite(rawFurn.chair.z)
+          ? {
+              x: rawFurn.chair.x,
+              z: rawFurn.chair.z,
+              rotY: Number.isFinite(rawFurn.chair.rotY) ? rawFurn.chair.rotY : defFurn.chair.rotY,
+            }
+          : defFurn.chair,
+    };
+
     const parsedQuality: MobileQualityMode =
       parsed.mobileQuality === "low" ||
       parsed.mobileQuality === "medium" ||
@@ -516,6 +651,7 @@ export function normalizeRoomState(
       shelfDividers: Array.isArray(parsed.shelfDividers) ? parsed.shelfDividers : [],
       wallPosters: Array.isArray(parsed.wallPosters) ? parsed.wallPosters : [],
       actionFigures,
+      furniture,
       roomBrightness:
         typeof parsed.roomBrightness === "number"
           ? Math.max(0, Math.min(100, parsed.roomBrightness))
@@ -629,6 +765,7 @@ function createSeededRoomState(collectionGames: Game[]): RoomState {
     shelfDividers: [],
     wallPosters: [],
     actionFigures: [createDefaultAgumonFigure()],
+    furniture: createDefaultFurnitureLayout(),
     roomBrightness: 65,
     ledBrightness: 80,
     pcWallpaperUrl: null,

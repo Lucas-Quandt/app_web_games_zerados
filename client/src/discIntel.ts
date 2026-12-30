@@ -682,10 +682,11 @@ export async function searchPosterImagesMany(
  */
 export async function enhanceImageToHD(
   sourceUrlOrData: string,
-  opts: { targetMaxDim?: number; sharpen?: number } = {},
+  opts: { targetMaxDim?: number; sharpen?: number; cropBottomRatio?: number } = {},
 ): Promise<string> {
   const targetMax = opts.targetMaxDim ?? 1440;
   const sharpenAmt = opts.sharpen ?? 0.48;
+  const cropBottom = Math.max(0, Math.min(0.2, opts.cropBottomRatio ?? 0));
   const trimmed = sourceUrlOrData.trim();
   if (!trimmed) return trimmed;
 
@@ -722,9 +723,9 @@ export async function enhanceImageToHD(
   });
   if (!img) return safeSrc;
 
-  // 3. Calcula dimensão HD alvo (faz upscale suave em 2 etapas se a imagem original for pequena!)
+  // 3. Calcula dimensão HD alvo (com recorte inferior opcional pra remover marca d'água + upscale suave em 2 etapas!)
   const origW = img.naturalWidth;
-  const origH = img.naturalHeight;
+  const origH = Math.max(1, Math.round(img.naturalHeight * (1 - cropBottom)));
   const maxOrig = Math.max(origW, origH);
   const desiredMax = Math.min(targetMax, Math.max(1080, maxOrig));
   const scale = desiredMax / maxOrig;
@@ -732,16 +733,18 @@ export async function enhanceImageToHD(
   const dstH = Math.max(1, Math.round(origH * scale));
 
   let srcCanvas: HTMLCanvasElement | HTMLImageElement = img;
-  if (scale > 1.35) {
-    // Passo intermediário pra upscaling bem mais suave (menos serrilhado!)
+  let drawFullSource = cropBottom === 0;
+  if (scale > 1.35 || cropBottom > 0) {
     const mid = document.createElement("canvas");
-    mid.width = Math.round(origW * Math.sqrt(scale));
-    mid.height = Math.round(origH * Math.sqrt(scale));
+    const midScale = scale > 1.35 ? Math.sqrt(scale) : 1;
+    mid.width = Math.max(1, Math.round(origW * midScale));
+    mid.height = Math.max(1, Math.round(origH * midScale));
     const mctx = mid.getContext("2d")!;
     mctx.imageSmoothingEnabled = true;
     mctx.imageSmoothingQuality = "high";
-    mctx.drawImage(img, 0, 0, mid.width, mid.height);
+    mctx.drawImage(img, 0, 0, origW, origH, 0, 0, mid.width, mid.height);
     srcCanvas = mid;
+    drawFullSource = true;
   }
 
   const canvas = document.createElement("canvas");
@@ -750,7 +753,11 @@ export async function enhanceImageToHD(
   const ctx = canvas.getContext("2d")!;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(srcCanvas, 0, 0, dstW, dstH);
+  if (drawFullSource) {
+    ctx.drawImage(srcCanvas, 0, 0, dstW, dstH);
+  } else {
+    ctx.drawImage(img, 0, 0, origW, origH, 0, 0, dstW, dstH);
+  }
 
   // 4. Filtro de nitidez Unsharp Mask (kernel 3×3) + leve boost de contraste/cor HD!
   try {

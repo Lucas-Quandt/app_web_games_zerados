@@ -18,10 +18,19 @@ import { realCaseDimensions3D, type BoxFormatSpec } from "./boxFormats";
 import { physicalMediaInfo } from "./media3d";
 import { detectDefaultShellAppearance, loadMediaOverride } from "./mediaConfig";
 import {
+  buildInteractiveGuideBook3D,
+  buildRiseGamingChair3D,
+  buildRoundedDeskPeripherals3D,
+  type GuideBook3DHandle,
+} from "./roomFurniture3d";
+import {
   BOOKCASE_D,
   checkBookcaseCollision,
+  checkRoomItemCollision,
+  createDefaultFurnitureLayout,
   DEFAULT_SHELF_COUNT,
   defaultBookcaseUnit,
+  FURNITURE_SPECS,
   getBookcaseHeight,
   getBookcaseInnerHalfW,
   getShelfTopYs,
@@ -32,6 +41,8 @@ import {
   type BookcaseStyleKey,
   type BookcaseUnit,
   type MobileQualityMode,
+  type MovableFurnitureId,
+  type RoomFurnitureLayout,
   type RoomLedKey,
   type RoomPlacement,
   type RoomWallId,
@@ -78,7 +89,9 @@ export interface RoomEditableHover {
     | "label"
     | "divider"
     | "poster"
-    | "figure";
+    | "figure"
+    | "book"
+    | "furniture";
   label: string;
   screenX: number;
   screenY: number;
@@ -129,6 +142,16 @@ export interface RoomSceneCallbacks {
   onPosterClick?: (posterId: string) => void;
   onPosterMove?: (posterId: string, next: { wall: RoomWallId; u: number; y: number }) => void;
   onPcScreenClick?: () => void;
+  onGuideBookClick?: () => void;
+  onFurnitureClick?: (id: MovableFurnitureId) => void;
+  onPlaceFurnitureAt?: (target: {
+    id: MovableFurnitureId;
+    x: number;
+    z: number;
+    rotY: number;
+  }) => void;
+  onFurnitureCollisionFeedback?: (reason: string | null) => void;
+  onTourBeaconScreenPos?: (pos: { x: number; y: number; visible: boolean } | null) => void;
   onQualityTierChange?: (tier: "low" | "medium" | "high") => void;
 }
 
@@ -372,6 +395,18 @@ function drawPosterCanvas(
   });
 }
 
+function getUserLocalClock(): { time: string; date: string; key: string } {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  const mo = String(now.getMonth() + 1).padStart(2, "0");
+  const yyyy = String(now.getFullYear());
+  const time = `${hh}:${mm}`;
+  const date = `${dd}/${mo}/${yyyy}`;
+  return { time, date, key: `${date} ${time}` };
+}
+
 function drawPcScreenCanvas(
   canvas: HTMLCanvasElement,
   wallpaperImg: HTMLImageElement | null,
@@ -471,12 +506,16 @@ function drawPcScreenCanvas(
       ctx.fill();
     });
 
-    // Relógio no canto direito
-    ctx.fillStyle = "rgba(255,255,255,0.9)";
-    ctx.font = '700 18px "Segoe UI", system-ui, sans-serif';
+    // Relógio e data em tempo real do usuário (estilo Windows 11!)
+    const clk = getUserLocalClock();
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    ctx.fillText("22:40", W - 26, H - barH / 2);
+    ctx.fillStyle = "rgba(255,255,255,0.95)";
+    ctx.font = '700 17px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(clk.time, W - 22, H - barH + 16);
+    ctx.fillStyle = "rgba(255,255,255,0.72)";
+    ctx.font = '600 12px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(clk.date, W - 22, H - barH + 34);
   }
 }
 
@@ -1828,6 +1867,34 @@ export class RoomThreeController {
   private figureSurfaceMeshes: THREE.Mesh[] = [];
   private bookcaseTopMeshes: THREE.Mesh[] = [];
 
+  // Móveis livres do quarto (Cama, Criado-mudo, Mesa do PC, Cadeira Gamer Rise Mode!)
+  private furnitureLayout: RoomFurnitureLayout = createDefaultFurnitureLayout();
+  private furnitureGroups!: Record<MovableFurnitureId, THREE.Group>;
+  private furnitureHitMeshes: Array<{ id: MovableFurnitureId; mesh: THREE.Object3D }> = [];
+  private furnitureHighlightGroup!: THREE.Group;
+  private placingFurnitureDraft: {
+    id: MovableFurnitureId;
+    x: number;
+    z: number;
+    rotY: number;
+    blocked: boolean;
+    reason?: string;
+  } | null = null;
+
+  // Livro Guia 3D interativo na mesa do PC (abre na mão com páginas ilustradas!)
+  private guideBook!: GuideBook3DHandle;
+  private bookHighlightMesh!: THREE.Mesh;
+  private readingGuideBook = false;
+  private guideBookOpenProgress = 0;
+  private bookHandRotX = 0.0;
+  private bookHandRotY = 0.0;
+
+  // Marcador 3D pulsante do Tutorial Guiado ao Vivo
+  private tourBeaconGroup!: THREE.Group;
+  private tourBeaconWorld: THREE.Vector3 | null = null;
+  private tourBeaconRing!: THREE.Mesh;
+  private tourBeaconArrow!: THREE.Mesh;
+
   // Tela do PC gamer (papel de parede + brilho real de monitor ligado!)
   private pcScreenCanvas!: HTMLCanvasElement;
   private pcScreenTex!: THREE.CanvasTexture;
@@ -1838,6 +1905,8 @@ export class RoomThreeController {
   private pcGlowColor = "#38bdf8";
   private pcShowTaskbar = true;
   private pcLoadedImg: HTMLImageElement | null = null;
+  private pcLastClockKey = "";
+  private pcClockCheckAccum = 0;
 
   private cases = new Map<string, CaseObject>();
   private ledBars: THREE.MeshBasicMaterial[] = [];
@@ -1928,6 +1997,7 @@ export class RoomThreeController {
       | "hand-box"
       | "hand-media"
       | "hand-figure"
+      | "hand-book"
       | "drag-shelf"
       | "drag-divider"
       | "drag-poster"
@@ -2090,11 +2160,11 @@ export class RoomThreeController {
     this.placementCursor.visible = false;
     this.scene.add(this.placementCursor);
 
+    // Constrói o quarto fechado 360° (incluindo móveis e livro 3D) antes dos destaques editáveis!
+    this.buildEnclosedBedroom();
+
     // Constrói os destaques verdes 3D de áreas editáveis
     this.buildEditableHighlights();
-
-    // Constrói o quarto fechado 360° e as estantes dinâmicas
-    this.buildEnclosedBedroom();
     this.scene.add(this.bookcasesGroup);
     this.scene.add(this.labelsGroup);
     this.scene.add(this.dividersGroup);
@@ -2302,6 +2372,7 @@ export class RoomThreeController {
     deskGroup.add(monFrame);
 
     this.pcScreenCanvas = document.createElement("canvas");
+    this.pcLastClockKey = getUserLocalClock().key;
     drawPcScreenCanvas(
       this.pcScreenCanvas,
       null,
@@ -2353,38 +2424,40 @@ export class RoomThreeController {
       deskGroup.add(fan);
     }
 
-    // Mousepad, teclado RGB e mouse gamer
-    const pad = new THREE.Mesh(
-      new THREE.BoxGeometry(0.32, 0.006, 0.84),
-      new THREE.MeshStandardMaterial({ color: 0x141720, roughness: 0.9 }),
+    // Mousepad arredondado, teclado mecânico RGB e mouse gamer ergonômico arredondado!
+    const deskPeripherals = buildRoundedDeskPeripherals3D(this.maxAniso);
+    deskGroup.add(deskPeripherals);
+    deskGroup.position.set(
+      this.furnitureLayout.desk.x,
+      FLOOR_Y,
+      this.furnitureLayout.desk.z,
     );
-    pad.position.set(-0.14, 0.788, -0.12);
-    deskGroup.add(pad);
-    const kb = new THREE.Mesh(
-      new THREE.BoxGeometry(0.15, 0.022, 0.44),
-      new THREE.MeshStandardMaterial({
-        color: 0x1c1f29,
-        emissive: 0x38bdf8,
-        emissiveIntensity: 0.42,
-      }),
-    );
-    kb.position.set(-0.14, 0.8, -0.2);
-    deskGroup.add(kb);
-    const mouse = new THREE.Mesh(
-      new THREE.BoxGeometry(0.1, 0.024, 0.064),
-      new THREE.MeshStandardMaterial({
-        color: 0x1c1f29,
-        emissive: 0xa855f7,
-        emissiveIntensity: 0.4,
-      }),
-    );
-    mouse.position.set(-0.14, 0.8, 0.16);
-    deskGroup.add(mouse);
+    deskGroup.rotation.y = this.furnitureLayout.desk.rotY;
     this.scene.add(deskGroup);
 
-    // CAMA 3D ACONCHEGANTE (canto esquerdo da parede oposta às estantes!)
+    // CADEIRA GAMER RISE MODE 3D (azul denim + preto, arredondada, almofadas RISE e apoio de pés!)
+    const chairGroup = buildRiseGamingChair3D(this.maxAniso);
+    chairGroup.position.set(
+      this.furnitureLayout.chair.x,
+      FLOOR_Y,
+      this.furnitureLayout.chair.z,
+    );
+    chairGroup.rotation.y = this.furnitureLayout.chair.rotY;
+    this.scene.add(chairGroup);
+
+    // LIVRO GUIA 3D INTERATIVO ("Guia do Quarto 3D" em cima da mesa do PC — abre em 3D!)
+    this.guideBook = buildInteractiveGuideBook3D(this.maxAniso);
+    this.scene.add(this.guideBook.root);
+    this.snapGuideBookToDesk(true);
+
+    // CAMA 3D ACONCHEGANTE (móvel livre pra mudar de lugar no quarto!)
     const bedGroup = new THREE.Group();
-    bedGroup.position.set(-3.75, FLOOR_Y, ROOM_FRONT_Z - 1.18);
+    bedGroup.position.set(
+      this.furnitureLayout.bed.x,
+      FLOOR_Y,
+      this.furnitureLayout.bed.z,
+    );
+    bedGroup.rotation.y = this.furnitureLayout.bed.rotY;
 
     const bedFrame = new THREE.Mesh(
       new THREE.BoxGeometry(1.68, 0.3, 2.22),
@@ -2464,41 +2537,69 @@ export class RoomThreeController {
       bedGroup.add(pillow);
     }
 
-    // Criado-mudo de madeira escura ao lado da cama com abajur aconchegante!
+    this.scene.add(bedGroup);
+
+    // CRIADO-MUDO 3D INDEPENDENTE (pode mover separado da cama pra qualquer canto do quarto!)
+    const nightstandGroup = new THREE.Group();
+    nightstandGroup.position.set(
+      this.furnitureLayout.nightstand.x,
+      FLOOR_Y,
+      this.furnitureLayout.nightstand.z,
+    );
+    nightstandGroup.rotation.y = this.furnitureLayout.nightstand.rotY;
+
     const nightstand = new THREE.Mesh(
       new THREE.BoxGeometry(0.52, 0.54, 0.46),
       this.woodMatH,
     );
-    nightstand.position.set(1.2, 0.27, 0.84);
+    nightstand.position.set(0, 0.27, 0);
     nightstand.castShadow = true;
     nightstand.receiveShadow = true;
     nightstand.userData.figureSurface = "nightstand";
     this.figureSurfaceMeshes.push(nightstand);
-    bedGroup.add(nightstand);
+    nightstandGroup.add(nightstand);
     const nsHandle = new THREE.Mesh(
       new THREE.BoxGeometry(0.14, 0.018, 0.02),
       new THREE.MeshStandardMaterial({ color: 0xd4a553, roughness: 0.3, metalness: 0.8 }),
     );
-    nsHandle.position.set(1.2, 0.38, 0.605);
-    bedGroup.add(nsHandle);
+    nsHandle.position.set(0, 0.38, -0.235);
+    nightstandGroup.add(nsHandle);
     const nsLampBase = new THREE.Mesh(
       new THREE.CylinderGeometry(0.05, 0.07, 0.06, 16),
       new THREE.MeshStandardMaterial({ color: 0x20232d, roughness: 0.4, metalness: 0.5 }),
     );
-    nsLampBase.position.set(1.2, 0.57, 0.84);
-    bedGroup.add(nsLampBase);
+    nsLampBase.position.set(0, 0.57, 0);
+    nightstandGroup.add(nsLampBase);
     const nsLampShade = new THREE.Mesh(
       new THREE.CylinderGeometry(0.09, 0.12, 0.16, 18),
       new THREE.MeshBasicMaterial({ color: 0xffe4b0 }),
     );
-    nsLampShade.position.set(1.2, 0.68, 0.84);
-    bedGroup.add(nsLampShade);
+    nsLampShade.position.set(0, 0.68, 0);
+    nightstandGroup.add(nsLampShade);
     const nsLight = new THREE.PointLight(0xffcf82, 0.75, 3.2, 1.6);
-    nsLight.position.set(1.2, 0.74, 0.74);
+    nsLight.position.set(0, 0.74, -0.1);
     nsLight.visible = !this.isMobile || this.mobileTier === "high";
-    bedGroup.add(nsLight);
+    nightstandGroup.add(nsLight);
     this.accentLights.push(nsLight);
-    this.scene.add(bedGroup);
+    this.scene.add(nightstandGroup);
+
+    // Registra todos os móveis livres pra destaque verde e movimentação pelo quarto!
+    this.furnitureGroups = {
+      bed: bedGroup,
+      nightstand: nightstandGroup,
+      desk: deskGroup,
+      chair: chairGroup,
+    };
+    this.furnitureHitMeshes = [];
+    for (const fid of ["chair", "nightstand", "bed", "desk"] as MovableFurnitureId[]) {
+      const grp = this.furnitureGroups[fid];
+      grp.traverse((child) => {
+        if (child instanceof THREE.Mesh && !child.userData.pcMonitor) {
+          child.userData.movableFurnitureId = fid;
+          this.furnitureHitMeshes.push({ id: fid, mesh: child });
+        }
+      });
+    }
 
     // PORTA 3D DO QUARTO (parede oposta às estantes, lado direito!)
     const doorGroup = new THREE.Group();
@@ -2632,11 +2733,63 @@ export class RoomThreeController {
     this.shelfTopHighlight.visible = false;
     this.scene.add(this.shelfTopHighlight);
 
-    // 4. Destaque verde em volta da tela do PC gamer
+    // 4. Destaque verde em volta da tela do PC gamer (filho da mesa pra acompanhar quando mover!)
     this.pcHighlightGroup = buildFrameOutline(1.09, 0.51, 0.026);
-    this.pcHighlightGroup.position.set(ROOM_HALF_W - 0.54 + 0.165, FLOOR_Y + 1.16, 3.35 - 0.14);
+    this.pcHighlightGroup.position.set(0.165, 1.16, -0.14);
     this.pcHighlightGroup.rotation.y = -Math.PI / 2;
-    this.scene.add(this.pcHighlightGroup);
+    this.furnitureGroups.desk.add(this.pcHighlightGroup);
+
+    // 4b. Destaque verde ao redor do Livro Guia 3D na mesa do PC
+    this.bookHighlightMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.25, 0.06, 0.32),
+      new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        transparent: true,
+        opacity: 0.28,
+        wireframe: false,
+        depthWrite: false,
+      }),
+    );
+    this.bookHighlightMesh.visible = false;
+    this.scene.add(this.bookHighlightMesh);
+
+    // 4c. Destaque verde de bordas em torno de móveis livres (Cama, Mesa, Cadeira, Criado-mudo!)
+    this.furnitureHighlightGroup = new THREE.Group();
+    const fBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const fFill = new THREE.Mesh(
+      fBoxGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x22c55e,
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false,
+      }),
+    );
+    const fEdge = new THREE.LineSegments(
+      new THREE.EdgesGeometry(fBoxGeo),
+      new THREE.LineBasicMaterial({ color: 0x34d399 }),
+    );
+    this.furnitureHighlightGroup.add(fFill, fEdge);
+    this.furnitureHighlightGroup.visible = false;
+    this.scene.add(this.furnitureHighlightGroup);
+
+    // 4d. Marcador 3D pulsante do Tutorial Guiado ao Vivo (anel dourado + seta flutuante!)
+    this.tourBeaconGroup = new THREE.Group();
+    const beaconRingGeo = new THREE.TorusGeometry(0.18, 0.018, 12, 32);
+    beaconRingGeo.rotateX(Math.PI / 2);
+    this.tourBeaconRing = new THREE.Mesh(
+      beaconRingGeo,
+      new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.95 }),
+    );
+    this.tourBeaconArrow = new THREE.Mesh(
+      new THREE.ConeGeometry(0.065, 0.16, 12),
+      new THREE.MeshBasicMaterial({ color: 0x34d399 }),
+    );
+    this.tourBeaconArrow.rotation.x = Math.PI;
+    this.tourBeaconArrow.position.y = 0.22;
+    this.tourBeaconGroup.add(this.tourBeaconRing, this.tourBeaconArrow);
+    this.tourBeaconGroup.visible = false;
+    this.scene.add(this.tourBeaconGroup);
 
     // 5. Destaque verde em anel ao redor de Action Figures 3D editáveis
     const figRingGeo = new THREE.RingGeometry(0.092, 0.118, 32);
@@ -2691,7 +2844,31 @@ export class RoomThreeController {
     this.shelfTopHighlight.visible = false;
     this.pcHighlightGroup.visible = false;
     this.figureHighlightRing.visible = false;
+    this.bookHighlightMesh.visible = false;
+    this.furnitureHighlightGroup.visible = false;
     this.callbacks.onEditableHover?.(null);
+  }
+
+  private getDeskGuideBookRestTransform(): { pos: THREE.Vector3; quat: THREE.Quaternion } {
+    const d = this.furnitureLayout.desk;
+    const localPos = new THREE.Vector3(-0.22, 0.788, 0.56);
+    localPos.applyAxisAngle(new THREE.Vector3(0, 1, 0), d.rotY);
+    const pos = new THREE.Vector3(d.x + localPos.x, FLOOR_Y + localPos.y, d.z + localPos.z);
+    const quat = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      d.rotY - Math.PI / 2 - 0.16,
+    );
+    return { pos, quat };
+  }
+
+  private snapGuideBookToDesk(immediate = false) {
+    if (!this.guideBook) return;
+    const { pos, quat } = this.getDeskGuideBookRestTransform();
+    if (immediate) {
+      this.guideBook.root.position.copy(pos);
+      this.guideBook.root.quaternion.copy(quat);
+      this.guideBook.root.scale.setScalar(1);
+    }
   }
 
   private updateEditableHighlight(clientX: number, clientY: number) {
@@ -2704,8 +2881,29 @@ export class RoomThreeController {
     this.shelfTopHighlight.visible = false;
     this.pcHighlightGroup.visible = false;
     this.figureHighlightRing.visible = false;
+    this.bookHighlightMesh.visible = false;
+    this.furnitureHighlightGroup.visible = false;
 
     this.raycaster.setFromCamera(this.pointer, this.camera);
+
+    // 0a. Livro Guia 3D em cima da mesa do PC!
+    if (this.guideBook && !this.readingGuideBook) {
+      const bHits = this.raycaster.intersectObjects(this.guideBook.hitMeshes, false);
+      if (bHits.length > 0) {
+        const rest = this.getDeskGuideBookRestTransform();
+        this.bookHighlightMesh.position.set(rest.pos.x, rest.pos.y + 0.025, rest.pos.z);
+        this.bookHighlightMesh.quaternion.copy(rest.quat);
+        this.bookHighlightMesh.visible = true;
+        this.renderer.domElement.style.cursor = "pointer";
+        this.callbacks.onEditableHover?.({
+          kind: "book",
+          label: "Livro Guia 3D · Clique pra abrir o manual ilustrado!",
+          screenX,
+          screenY,
+        });
+        return;
+      }
+    }
 
     // 0. Action Figure 3D (Agumon na mesa do PC ou qualquer figure criado!)
     if (this.figuresGroup.children.length > 0) {
@@ -2846,6 +3044,30 @@ export class RoomThreeController {
             screenY,
           });
         }
+        return;
+      }
+    }
+
+    // 5b. Móveis livres do quarto (Cadeira Gamer, Cama, Criado-mudo, Mesa do PC!)
+    if (this.furnitureHitMeshes.length > 0) {
+      const fMeshes = this.furnitureHitMeshes.map((x) => x.mesh);
+      const furnHits = this.raycaster.intersectObjects(fMeshes, false);
+      const fid = furnHits[0]?.object.userData.movableFurnitureId as MovableFurnitureId | undefined;
+      if (fid) {
+        const spec = FURNITURE_SPECS[fid];
+        const pos = this.furnitureLayout[fid];
+        const boxH = fid === "chair" ? 1.24 : fid === "bed" ? 1.1 : fid === "desk" ? 1.38 : 0.78;
+        this.furnitureHighlightGroup.position.set(pos.x, FLOOR_Y + boxH / 2, pos.z);
+        this.furnitureHighlightGroup.rotation.y = pos.rotY;
+        this.furnitureHighlightGroup.scale.set(spec.hw * 2 + 0.06, boxH + 0.04, spec.hd * 2 + 0.06);
+        this.furnitureHighlightGroup.visible = true;
+        this.renderer.domElement.style.cursor = "pointer";
+        this.callbacks.onEditableHover?.({
+          kind: "furniture",
+          label: `${spec.label} · Clique pra mover ou girar`,
+          screenX,
+          screenY,
+        });
         return;
       }
     }
@@ -3497,6 +3719,7 @@ export class RoomThreeController {
     const check = checkBookcaseCollision(
       { id: draft.id, x: startX, z: startZ, rotY: draft.rotY, width: draft.width },
       this.bookcases,
+      this.furnitureLayout,
     );
     this.placingBookcaseDraft = {
       ...draft,
@@ -3521,11 +3744,209 @@ export class RoomThreeController {
         width: this.placingBookcaseDraft.width,
       },
       this.bookcases,
+      this.furnitureLayout,
     );
     this.placingBookcaseDraft.blocked = check.blocked;
     this.placingBookcaseDraft.reason = check.reason;
     this.updateBookcaseGhostVisual();
     this.callbacks.onBookcaseCollisionFeedback?.(check.blocked ? (check.reason ?? "Local bloqueado") : null);
+  }
+
+  public setFurnitureLayout(layout: RoomFurnitureLayout) {
+    this.furnitureLayout = layout;
+    if (!this.furnitureGroups) return;
+    for (const fid of ["bed", "nightstand", "desk", "chair"] as MovableFurnitureId[]) {
+      const grp = this.furnitureGroups[fid];
+      const pos = layout[fid];
+      if (!grp || !pos) continue;
+      grp.position.set(pos.x, FLOOR_Y, pos.z);
+      grp.rotation.y = pos.rotY;
+    }
+    if (!this.readingGuideBook) {
+      this.snapGuideBookToDesk(true);
+    }
+  }
+
+  public setPlacingFurniture(draft: { id: MovableFurnitureId; rotY: number } | null) {
+    if (!draft) {
+      this.placingFurnitureDraft = null;
+      if (!this.placingBookcaseDraft) this.bookcaseGhostGroup.visible = false;
+      this.callbacks.onFurnitureCollisionFeedback?.(null);
+      return;
+    }
+    const curr = this.furnitureLayout[draft.id];
+    const spec = FURNITURE_SPECS[draft.id];
+    const check = checkRoomItemCollision(
+      {
+        kind: "furniture",
+        furnitureId: draft.id,
+        x: curr.x,
+        z: curr.z,
+        rotY: draft.rotY,
+        hw: spec.hw,
+        hd: spec.hd,
+      },
+      this.bookcases,
+      this.furnitureLayout,
+    );
+    this.placingFurnitureDraft = {
+      id: draft.id,
+      x: curr.x,
+      z: curr.z,
+      rotY: draft.rotY,
+      blocked: check.blocked,
+      reason: check.reason,
+    };
+    this.updateFurnitureGhostVisual();
+    this.callbacks.onFurnitureCollisionFeedback?.(
+      check.blocked ? (check.reason ?? "Local bloqueado") : null,
+    );
+  }
+
+  public rotatePlacingFurniture(deltaRad: number) {
+    if (!this.placingFurnitureDraft) return;
+    this.placingFurnitureDraft.rotY += deltaRad;
+    const spec = FURNITURE_SPECS[this.placingFurnitureDraft.id];
+    const check = checkRoomItemCollision(
+      {
+        kind: "furniture",
+        furnitureId: this.placingFurnitureDraft.id,
+        x: this.placingFurnitureDraft.x,
+        z: this.placingFurnitureDraft.z,
+        rotY: this.placingFurnitureDraft.rotY,
+        hw: spec.hw,
+        hd: spec.hd,
+      },
+      this.bookcases,
+      this.furnitureLayout,
+    );
+    this.placingFurnitureDraft.blocked = check.blocked;
+    this.placingFurnitureDraft.reason = check.reason;
+    this.updateFurnitureGhostVisual();
+    this.callbacks.onFurnitureCollisionFeedback?.(
+      check.blocked ? (check.reason ?? "Local bloqueado") : null,
+    );
+  }
+
+  private updateFurnitureGhostVisual() {
+    const d = this.placingFurnitureDraft;
+    if (!d) {
+      if (!this.placingBookcaseDraft) this.bookcaseGhostGroup.visible = false;
+      return;
+    }
+    const spec = FURNITURE_SPECS[d.id];
+    const h = d.id === "chair" ? 1.2 : d.id === "bed" ? 1.05 : d.id === "desk" ? 1.2 : 0.72;
+    this.bookcaseGhostGroup.position.set(d.x, FLOOR_Y + h / 2, d.z);
+    this.bookcaseGhostGroup.rotation.y = d.rotY;
+    this.bookcaseGhostGroup.scale.set(spec.hw * 2, h, (spec.hd * 2) / BOOKCASE_D);
+    const col = d.blocked ? 0xef4444 : 0x22c55e;
+    this.bookcaseGhostFillMat.color.setHex(col);
+    this.bookcaseGhostEdgeMat.color.setHex(d.blocked ? 0xf87171 : 0x34d399);
+    this.bookcaseGhostGroup.visible = true;
+  }
+
+  public setReadingGuideBook(open: boolean) {
+    this.readingGuideBook = open;
+    this.bookHandRotX = 0;
+    this.bookHandRotY = 0;
+    if (open) {
+      this.inspectingUid = null;
+      this.inspectingFigureId = null;
+      this.clearEditableHighlights();
+    }
+  }
+
+  public setGuideBookSpread(spreadIndex: number, flipDir?: 1 | -1) {
+    if (!this.guideBook) return;
+    this.guideBook.setSpread(spreadIndex);
+    if (flipDir) this.guideBook.triggerPageFlip(flipDir);
+  }
+
+  public focusTourStep(
+    step: {
+      camPos: [number, number, number];
+      lookAt: [number, number, number];
+      beaconWorld?: [number, number, number];
+    } | null,
+  ) {
+    if (!step) {
+      this.tourBeaconWorld = null;
+      this.tourBeaconGroup.visible = false;
+      this.callbacks.onTourBeaconScreenPos?.(null);
+      return;
+    }
+    this.desiredPos.set(step.camPos[0], step.camPos[1], step.camPos[2]);
+    this.clampCameraPosition(this.desiredPos);
+    const dx = step.lookAt[0] - this.desiredPos.x;
+    const dy = step.lookAt[1] - this.desiredPos.y;
+    const dz = step.lookAt[2] - this.desiredPos.z;
+    const horiz = Math.hypot(dx, dz) || 0.001;
+    this.desiredYaw = Math.atan2(-dx, -dz);
+    this.desiredPitch = Math.max(-1.15, Math.min(1.15, Math.atan2(dy, horiz)));
+
+    if (step.beaconWorld) {
+      this.tourBeaconWorld = new THREE.Vector3(
+        step.beaconWorld[0],
+        step.beaconWorld[1],
+        step.beaconWorld[2],
+      );
+      this.tourBeaconGroup.position.copy(this.tourBeaconWorld);
+      this.tourBeaconGroup.visible = true;
+    } else {
+      this.tourBeaconWorld = null;
+      this.tourBeaconGroup.visible = false;
+      this.callbacks.onTourBeaconScreenPos?.(null);
+    }
+  }
+
+  public getTourWorldAnchors() {
+    const bc = this.bookcases[0] ?? defaultBookcaseUnit(0, DEFAULT_SHELF_COUNT);
+    const shelfTopYs = getShelfTopYs(bc.shelfCount);
+    const firstCase = [...this.cases.values()][0];
+    const caseWorld = firstCase
+      ? firstCase.targetPos.clone()
+      : bookcaseLocalToWorld(bc, -0.5, (shelfTopYs[0] ?? 1.66) + 0.14, 0.06);
+    const shelfPlankWorld = bookcaseLocalToWorld(
+      bc,
+      0.22,
+      (shelfTopYs[1] ?? 1.12) - 0.01,
+      BOOKCASE_D / 2,
+    );
+    const wallWorld = new THREE.Vector3(-2.6, 1.65, ROOM_BACK_Z + 0.04);
+
+    // Posições reais do monitor, livro guia e cadeira (mesmo se o usuário já tiver movido!)
+    const desk = this.furnitureLayout.desk;
+    const monLocal = new THREE.Vector3(0.16, 1.16, -0.14).applyAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      desk.rotY,
+    );
+    const monitorWorld = new THREE.Vector3(desk.x + monLocal.x, FLOOR_Y + monLocal.y, desk.z + monLocal.z);
+    const deskFrontDir = new THREE.Vector3(-1, 0, 0).applyAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      desk.rotY,
+    );
+    const bookRest = this.getDeskGuideBookRestTransform().pos;
+    const chair = this.furnitureLayout.chair;
+    const chairWorld = new THREE.Vector3(chair.x, FLOOR_Y + 0.78, chair.z);
+
+    return {
+      caseWorld: [caseWorld.x, caseWorld.y, caseWorld.z] as [number, number, number],
+      shelfPlankWorld: [shelfPlankWorld.x, shelfPlankWorld.y, shelfPlankWorld.z] as [number, number, number],
+      wallWorld: [wallWorld.x, wallWorld.y, wallWorld.z] as [number, number, number],
+      monitorWorld: [monitorWorld.x, monitorWorld.y, monitorWorld.z] as [number, number, number],
+      deskCamPos: [
+        Math.max(-4.8, Math.min(4.8, desk.x + deskFrontDir.x * 1.48)),
+        1.28,
+        Math.max(0.4, Math.min(5.2, desk.z + deskFrontDir.z * 1.48)),
+      ] as [number, number, number],
+      bookWorld: [bookRest.x, bookRest.y + 0.06, bookRest.z] as [number, number, number],
+      chairWorld: [chairWorld.x, chairWorld.y, chairWorld.z] as [number, number, number],
+      chairCamPos: [
+        Math.max(-4.6, Math.min(4.6, chair.x - 1.65)),
+        1.32,
+        Math.max(0.6, Math.min(5.1, chair.z - 0.85)),
+      ] as [number, number, number],
+    };
   }
 
   public setPlacingFigure(active: boolean) {
@@ -4113,6 +4534,15 @@ export class RoomThreeController {
       return;
     }
 
+    // 0a. Livro Guia 3D na mesa do PC -> abre o manual ilustrado em 3D!
+    if (this.guideBook && !this.readingGuideBook) {
+      const bHits = this.raycaster.intersectObjects(this.guideBook.hitMeshes, false);
+      if (bHits.length > 0) {
+        this.callbacks.onGuideBookClick?.();
+        return;
+      }
+    }
+
     // 1. Plaquinha de texto na prateleira
     if (this.labelsGroup.children.length > 0) {
       const lHits = this.raycaster.intersectObjects(this.labelsGroup.children, false);
@@ -4164,6 +4594,17 @@ export class RoomThreeController {
       }
     }
 
+    // 4b. Móvel livre do quarto (Cadeira Gamer, Cama, Criado-mudo, Mesa do PC!)
+    if (this.furnitureHitMeshes.length > 0) {
+      const fMeshes = this.furnitureHitMeshes.map((x) => x.mesh);
+      const furnHits = this.raycaster.intersectObjects(fMeshes, false);
+      const fid = furnHits[0]?.object.userData.movableFurnitureId as MovableFurnitureId | undefined;
+      if (fid) {
+        this.callbacks.onFurnitureClick?.(fid);
+        return;
+      }
+    }
+
     // 5. Qualquer uma das 4 paredes ou atrás da porta!
     const wallHit = this.raycastWallPoint();
     if (wallHit) {
@@ -4197,6 +4638,18 @@ export class RoomThreeController {
           this.lastPinchDist = Math.hypot(pts[0]!.x - pts[1]!.x, pts[0]!.y - pts[1]!.y);
           return;
         }
+      }
+
+      if (this.readingGuideBook) {
+        this.camDrag = {
+          pointerId: e.pointerId,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          moved: 0,
+          button: e.button,
+          mode: "hand-book",
+        };
+        return;
       }
 
       if (this.inspectingFigureId) {
@@ -4247,6 +4700,44 @@ export class RoomThreeController {
         return;
       }
 
+      if (this.placingFurnitureDraft && e.button === 0) {
+        const floorPt = this.raycastFloorPoint();
+        if (floorPt) {
+          const spec = FURNITURE_SPECS[this.placingFurnitureDraft.id];
+          const check = checkRoomItemCollision(
+            {
+              kind: "furniture",
+              furnitureId: this.placingFurnitureDraft.id,
+              x: floorPt.x,
+              z: floorPt.z,
+              rotY: this.placingFurnitureDraft.rotY,
+              hw: spec.hw,
+              hd: spec.hd,
+            },
+            this.bookcases,
+            this.furnitureLayout,
+          );
+          this.placingFurnitureDraft.x = floorPt.x;
+          this.placingFurnitureDraft.z = floorPt.z;
+          this.placingFurnitureDraft.blocked = check.blocked;
+          this.placingFurnitureDraft.reason = check.reason;
+          this.updateFurnitureGhostVisual();
+          if (!check.blocked) {
+            this.callbacks.onPlaceFurnitureAt?.({
+              id: this.placingFurnitureDraft.id,
+              x: floorPt.x,
+              z: floorPt.z,
+              rotY: this.placingFurnitureDraft.rotY,
+            });
+          } else {
+            this.callbacks.onFurnitureCollisionFeedback?.(
+              check.reason ?? "Não cabe aqui (encostando em outro móvel)",
+            );
+          }
+          return;
+        }
+      }
+
       if (this.placingBookcaseDraft && e.button === 0) {
         const floorPt = this.raycastFloorPoint();
         if (floorPt) {
@@ -4259,6 +4750,7 @@ export class RoomThreeController {
               width: this.placingBookcaseDraft.width,
             },
             this.bookcases,
+            this.furnitureLayout,
           );
           this.placingBookcaseDraft.x = floorPt.x;
           this.placingBookcaseDraft.z = floorPt.z;
@@ -4461,6 +4953,9 @@ export class RoomThreeController {
         } else if (this.camDrag.mode === "hand-figure") {
           this.figureHandRotY += dx * 0.012;
           this.figureHandRotX = Math.max(-0.95, Math.min(0.95, this.figureHandRotX + dy * 0.009));
+        } else if (this.camDrag.mode === "hand-book") {
+          this.bookHandRotY = Math.max(-0.65, Math.min(0.65, this.bookHandRotY + dx * 0.007));
+          this.bookHandRotX = Math.max(-0.45, Math.min(0.45, this.bookHandRotX + dy * 0.007));
         } else if (this.camDrag.mode === "hand-box") {
           this.handRotY += dx * 0.011;
           this.handRotX = Math.max(-1.05, Math.min(1.05, this.handRotX + dy * 0.009));
@@ -4566,10 +5061,41 @@ export class RoomThreeController {
         return;
       }
 
-      if (this.inspectingUid || this.inspectingFigureId) {
+      if (this.inspectingUid || this.inspectingFigureId || this.readingGuideBook) {
         this.hoveredUid = null;
         this.callbacks.onHover?.(null);
         this.clearEditableHighlights();
+        return;
+      }
+
+      if (this.placingFurnitureDraft) {
+        this.clearEditableHighlights();
+        const floorPt = this.raycastFloorPoint();
+        if (floorPt) {
+          const spec = FURNITURE_SPECS[this.placingFurnitureDraft.id];
+          const check = checkRoomItemCollision(
+            {
+              kind: "furniture",
+              furnitureId: this.placingFurnitureDraft.id,
+              x: floorPt.x,
+              z: floorPt.z,
+              rotY: this.placingFurnitureDraft.rotY,
+              hw: spec.hw,
+              hd: spec.hd,
+            },
+            this.bookcases,
+            this.furnitureLayout,
+          );
+          this.placingFurnitureDraft.x = floorPt.x;
+          this.placingFurnitureDraft.z = floorPt.z;
+          this.placingFurnitureDraft.blocked = check.blocked;
+          this.placingFurnitureDraft.reason = check.reason;
+          this.updateFurnitureGhostVisual();
+          this.callbacks.onFurnitureCollisionFeedback?.(
+            check.blocked ? (check.reason ?? "Encostando em outro móvel") : null,
+          );
+          el.style.cursor = check.blocked ? "not-allowed" : "copy";
+        }
         return;
       }
 
@@ -4586,6 +5112,7 @@ export class RoomThreeController {
               width: this.placingBookcaseDraft.width,
             },
             this.bookcases,
+            this.furnitureLayout,
           );
           this.placingBookcaseDraft.x = floorPt.x;
           this.placingBookcaseDraft.z = floorPt.z;
@@ -4742,7 +5269,7 @@ export class RoomThreeController {
     };
 
     const onWheel = (e: WheelEvent) => {
-      if (this.inspectingUid || this.inspectingFigureId) return;
+      if (this.inspectingUid || this.inspectingFigureId || this.readingGuideBook) return;
       e.preventDefault();
       // Scroll caminha suavemente na direção que o jogador está olhando!
       const step = e.deltaY * 0.0024;
@@ -4764,6 +5291,12 @@ export class RoomThreeController {
         }
       }
       this.keysPressed.add(k);
+
+      if (this.placingFurnitureDraft) {
+        if (k === "q") this.rotatePlacingFurniture(-Math.PI / 4);
+        if (k === "e") this.rotatePlacingFurniture(Math.PI / 4);
+        if (k === "r") this.rotatePlacingFurniture(Math.PI / 2);
+      }
 
       if (this.placingBookcaseDraft) {
         if (k === "q") this.rotatePlacingBookcase(-Math.PI / 4);
@@ -4854,6 +5387,26 @@ export class RoomThreeController {
     this.lastTime = now;
     const damp = 1 - Math.exp(-dt * 10);
 
+    // Atualiza o relógio em tempo real do usuário na telinha do PC gamer!
+    if (this.pcShowTaskbar && this.pcScreenCanvas && this.pcScreenTex) {
+      this.pcClockCheckAccum += dt;
+      if (this.pcClockCheckAccum >= 1.0) {
+        this.pcClockCheckAccum = 0;
+        const clk = getUserLocalClock();
+        if (clk.key !== this.pcLastClockKey) {
+          this.pcLastClockKey = clk.key;
+          drawPcScreenCanvas(
+            this.pcScreenCanvas,
+            this.pcLoadedImg,
+            this.pcGlowColor,
+            this.pcShowTaskbar,
+            this.isMobile,
+          );
+          this.pcScreenTex.needsUpdate = true;
+        }
+      }
+    }
+
     // Governador adaptativo de FPS no celular (ajusta a qualidade sozinho conforme a potência real!)
     if (this.isMobile && this.qualityMode === "auto" && !document.hidden) {
       this.fpsFrames++;
@@ -4896,7 +5449,7 @@ export class RoomThreeController {
     }
 
     // Caminhada livre em primeira pessoa pelo quarto todo (WASD / Setas + Subir/Descer altura!)
-    if (!this.inspectingUid && !this.inspectingFigureId) {
+    if (!this.inspectingUid && !this.inspectingFigureId && !this.readingGuideBook) {
       const walkSpeed = (this.isMobile ? 2.75 : 2.35) * dt;
       const turnYawSpeed = 2.2 * dt;
       const turnPitchSpeed = 1.55 * dt;
@@ -5143,6 +5696,58 @@ export class RoomThreeController {
       }
     }
 
+    // Animação suave do Livro Guia 3D (abre na mão em 3D com páginas ilustradas ou pousa na mesa!)
+    if (this.guideBook) {
+      this.guideBook.tick(dt);
+      const bookDamp = 1 - Math.exp(-dt * 11);
+      const targetOpen = this.readingGuideBook ? 1 : 0;
+      this.guideBookOpenProgress += (targetOpen - this.guideBookOpenProgress) * bookDamp;
+      this.guideBook.setOpenProgress(this.guideBookOpenProgress);
+
+      if (this.readingGuideBook) {
+        const handDist = this.isMobile ? 0.56 : 0.49;
+        const handPos = this.camera.position
+          .clone()
+          .addScaledVector(camForward, handDist)
+          .addScaledVector(camUp, -0.025);
+        // Rotação: páginas (+Y local do livro) apontam direto pra câmera (+Z local da câmera)
+        const handQuat = this.camera.quaternion
+          .clone()
+          .multiply(
+            new THREE.Quaternion().setFromEuler(
+              new THREE.Euler(Math.PI / 2 - 0.14 + this.bookHandRotX, this.bookHandRotY, 0, "YXZ"),
+            ),
+          );
+        this.guideBook.root.position.lerp(handPos, bookDamp);
+        this.guideBook.root.quaternion.slerp(handQuat, bookDamp);
+        const targetSc = this.isMobile ? 0.96 : 1.06;
+        this.guideBook.root.scale.lerp(new THREE.Vector3(targetSc, targetSc, targetSc), bookDamp);
+      } else {
+        const rest = this.getDeskGuideBookRestTransform();
+        this.guideBook.root.position.lerp(rest.pos, bookDamp);
+        this.guideBook.root.quaternion.slerp(rest.quat, bookDamp);
+        this.guideBook.root.scale.lerp(new THREE.Vector3(1, 1, 1), bookDamp);
+      }
+    }
+
+    // Animação e projeção em tela do marcador 3D do Tutorial Guiado ao Vivo!
+    if (this.tourBeaconWorld && this.tourBeaconGroup.visible) {
+      const pulse = 1 + Math.sin(now * 0.0065) * 0.18;
+      this.tourBeaconRing.scale.setScalar(pulse);
+      this.tourBeaconArrow.position.y = 0.22 + Math.sin(now * 0.0075) * 0.055;
+      this.tourBeaconArrow.rotation.y = now * 0.0024;
+
+      const proj = this.tourBeaconWorld.clone().project(this.camera);
+      const inFront = proj.z < 1 && proj.z > -1;
+      const w = this.container.clientWidth;
+      const h = this.container.clientHeight;
+      this.callbacks.onTourBeaconScreenPos?.({
+        x: (proj.x * 0.5 + 0.5) * w,
+        y: (-proj.y * 0.5 + 0.5) * h,
+        visible: inFront,
+      });
+    }
+
     this.renderer.render(this.scene, this.camera);
   };
 
@@ -5151,6 +5756,7 @@ export class RoomThreeController {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     this.unbindEvents();
+    this.guideBook?.dispose();
     for (const d of this.bookcasesDisposables) d.dispose();
     for (const d of this.labelsDisposables) d.dispose();
     for (const d of this.dividersDisposables) d.dispose();

@@ -8,6 +8,8 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpen,
+  ChevronLeft,
+  ChevronRight,
   Cloud,
   CloudOff,
   Columns2,
@@ -48,10 +50,10 @@ import { api } from "./api";
 import {
   downloadArtImage,
   fileToArtJpeg,
-  fileToReferenceJpeg,
+  fileToHdFigureCutout,
   isPublicHttpUrl,
   searchArtClient,
-  urlToReferenceJpeg,
+  urlToHdFigureCutout,
 } from "./artClient";
 import { BOX_FORMATS, boxFormatSpec, detectBoxFormat } from "./boxFormats";
 import {
@@ -68,13 +70,17 @@ import {
 } from "./discIntel";
 import { physicalMediaInfo } from "./media3d";
 import { importLabelFromUrl } from "./mediaConfig";
+import { GUIDE_BOOK_SPREAD_COUNT } from "./roomFurniture3d";
 import {
   BOOKCASE_STYLES,
   BOOKCASE_W,
   checkBookcaseCollision,
+  checkRoomItemCollision,
   createDefaultAgumonFigure,
+  createDefaultFurnitureLayout,
   createUid,
   detectPosePreset,
+  FURNITURE_SPECS,
   getBookcaseLabel,
   hasLocalRoomSaved,
   loadRoomState,
@@ -96,6 +102,7 @@ import {
   type BookcaseUnit,
   type DividerStyle,
   type MobileQualityMode,
+  type MovableFurnitureId,
   type PosterSizeKey,
   type RoomLedKey,
   type RoomPlacement,
@@ -247,14 +254,25 @@ export function RoomShelf3D({
   const [lookJoyKnob, setLookJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const lookJoyOriginRef = useRef<{ pointerId: number; cx: number; cy: number } | null>(null);
   const [editableHover, setEditableHover] = useState<RoomEditableHover | null>(null);
-  const [tutorialOpen, setTutorialOpen] = useState(false);
-  const [tutorialTab, setTutorialTab] = useState<"pc" | "mobile">(() =>
-    typeof window !== "undefined" &&
-    ((window.matchMedia?.("(pointer: coarse)")?.matches ?? false) ||
-      (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024))
-      ? "mobile"
-      : "pc",
-  );
+  // Tutorial Guiado ao Vivo (mostra na prática onde clicar no quarto 3D, sem textão!)
+  const [tourStep, setTourStep] = useState<number | null>(null);
+  const [tourBeaconPos, setTourBeaconPos] = useState<{
+    x: number;
+    y: number;
+    visible: boolean;
+  } | null>(null);
+
+  // Livro Guia 3D interativo em cima da mesa do PC (abre em 3D com páginas ilustradas!)
+  const [readingBook, setReadingBook] = useState(false);
+  const [bookSpread, setBookSpread] = useState(0);
+
+  // Móveis livres do quarto (Cama, Criado-mudo, Mesa do PC, Cadeira Gamer!)
+  const [furnitureDialog, setFurnitureDialog] = useState<MovableFurnitureId | null>(null);
+  const [placingFurniture, setPlacingFurniture] = useState<{
+    id: MovableFurnitureId;
+    rotY: number;
+  } | null>(null);
+  const [furnitureCollisionMsg, setFurnitureCollisionMsg] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [activeBookcase, setActiveBookcase] = useState<number>(0);
   const [activeFocus, setActiveFocus] = useState<"all" | number>("all");
@@ -281,6 +299,7 @@ export function RoomShelf3D({
   const [posterAiPrompt, setPosterAiPrompt] = useState("");
   const [posterAiStyle, setPosterAiStyle] = useState<PosterAiStyle>("realista");
   const [posterGeneratingAi, setPosterGeneratingAi] = useState(false);
+  const [posterAiEngine, setPosterAiEngine] = useState<"nano-banana" | "free" | null>(null);
   const [posterGoogleSearching, setPosterGoogleSearching] = useState(false);
   const [posterImageUrl, setPosterImageUrl] = useState("");
   const [posterSize, setPosterSize] = useState<PosterSizeKey>("medium");
@@ -769,6 +788,7 @@ export function RoomShelf3D({
           setPosterMode("search");
           setPosterQuery("");
           setPosterAiPrompt("");
+          setPosterAiEngine(null);
           setPosterImageUrl("");
           setPosterSize(wall === "door" ? "small" : "medium");
           setPosterFramed(true);
@@ -789,6 +809,7 @@ export function RoomShelf3D({
           setPosterMode("search");
           setPosterQuery(found.title);
           setPosterAiPrompt("");
+          setPosterAiEngine(null);
           setPosterImageUrl(found.imageUrl ?? "");
           setPosterSize(found.size);
           setPosterFramed(found.framed);
@@ -816,6 +837,7 @@ export function RoomShelf3D({
           setHoverInfo(null);
           setShelfDialog(null);
           setPosterDialog(null);
+          setFurnitureDialog(null);
           setPcDraftUrl(roomRef.current.pcWallpaperUrl ?? "");
           setPcDraftGlow(roomRef.current.pcGlowColor ?? "#38bdf8");
           setPcDraftTaskbar(roomRef.current.pcShowTaskbar ?? true);
@@ -824,6 +846,70 @@ export function RoomShelf3D({
           setPcError(null);
           setPcDialogOpen(true);
         },
+        onGuideBookClick: () => {
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setPosterDialog(null);
+          setFigureDialog(null);
+          setFurnitureDialog(null);
+          setPcDialogOpen(false);
+          setInspectingUid(null);
+          setInspectingFigureId(null);
+          setTourStep(null);
+          setBookSpread(0);
+          setReadingBook(true);
+        },
+        onFurnitureClick: (fid) => {
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setPosterDialog(null);
+          setFigureDialog(null);
+          setPcDialogOpen(false);
+          setFurnitureDialog(fid);
+        },
+        onPlaceFurnitureAt: ({ id, x, z, rotY }) => {
+          setRoom((prev) => {
+            const oldPos = prev.furniture[id];
+            const nextFurniture = {
+              ...prev.furniture,
+              [id]: { x, z, rotY },
+            };
+            // Se mover a Mesa do PC ou Criado-mudo, Action Figures apoiados em cima acompanham junto!
+            let nextFigures = prev.actionFigures;
+            if ((id === "desk" || id === "nightstand") && oldPos) {
+              const spec = FURNITURE_SPECS[id];
+              const surfaceY = id === "desk" ? 0.725 : 0.48;
+              const cosOld = Math.cos(-oldPos.rotY);
+              const sinOld = Math.sin(-oldPos.rotY);
+              const dRot = rotY - oldPos.rotY;
+              const cosNew = Math.cos(rotY);
+              const sinNew = Math.sin(rotY);
+              nextFigures = prev.actionFigures.map((fig) => {
+                if (Math.abs(fig.y - surfaceY) > 0.14) return fig;
+                const rx = fig.x - oldPos.x;
+                const rz = fig.z - oldPos.z;
+                const lx = rx * cosOld - rz * sinOld;
+                const lz = rx * sinOld + rz * cosOld;
+                if (Math.abs(lx) <= spec.hw + 0.12 && Math.abs(lz) <= spec.hd + 0.12) {
+                  const nx = x + (lx * cosNew + lz * sinNew);
+                  const nz = z + (-lx * sinNew + lz * cosNew);
+                  return { ...fig, x: nx, z: nz, rotY: fig.rotY + dRot };
+                }
+                return fig;
+              });
+            }
+            return {
+              ...prev,
+              furniture: nextFurniture,
+              actionFigures: nextFigures,
+            };
+          });
+          setPlacingFurniture(null);
+          setFurnitureCollisionMsg(null);
+          setRoomToast(`${FURNITURE_SPECS[id].label} reposicionado(a) no quarto!`);
+        },
+        onFurnitureCollisionFeedback: (reason) => setFurnitureCollisionMsg(reason),
+        onTourBeaconScreenPos: (pos) => setTourBeaconPos(pos),
         onQualityTierChange: (tier) => setLiveMobileTier(tier),
       });
       controllerRef.current = ctrl;
@@ -843,6 +929,128 @@ export function RoomShelf3D({
   useEffect(() => {
     controllerRef.current?.setBookcases(room.bookcases);
   }, [room.bookcases]);
+
+  // Sincroniza posições livres dos móveis do quarto (Cama, Criado-mudo, Mesa do PC, Cadeira Gamer!)
+  useEffect(() => {
+    controllerRef.current?.setFurnitureLayout(room.furniture);
+  }, [room.furniture]);
+
+  // Sincroniza modo movendo móvel do quarto no chão
+  useEffect(() => {
+    controllerRef.current?.setPlacingFurniture(placingFurniture);
+  }, [placingFurniture]);
+
+  // Sincroniza abertura em 3D do Livro Guia da mesa do PC!
+  useEffect(() => {
+    controllerRef.current?.setReadingGuideBook(readingBook);
+    if (readingBook) {
+      controllerRef.current?.setGuideBookSpread(bookSpread);
+    }
+  }, [readingBook]);
+
+  // Atalhos de teclado ao ler o Livro Guia 3D (setas viram página, Esc fecha!)
+  useEffect(() => {
+    if (!readingBook) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setReadingBook(false);
+      } else if (e.key === "ArrowRight") {
+        setBookSpread((s) => {
+          const next = Math.min(GUIDE_BOOK_SPREAD_COUNT - 1, s + 1);
+          if (next !== s) controllerRef.current?.setGuideBookSpread(next, 1);
+          return next;
+        });
+      } else if (e.key === "ArrowLeft") {
+        setBookSpread((s) => {
+          const next = Math.max(0, s - 1);
+          if (next !== s) controllerRef.current?.setGuideBookSpread(next, -1);
+          return next;
+        });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [readingBook]);
+
+  // Sincroniza câmera + marcador 3D pulsante do Tutorial Guiado ao Vivo!
+  useEffect(() => {
+    const ctrl = controllerRef.current;
+    if (!ctrl) return;
+    if (tourStep == null) {
+      ctrl.focusTourStep(null);
+      return;
+    }
+    const anchors = ctrl.getTourWorldAnchors();
+    if (tourStep === 0) {
+      ctrl.focusTourStep({
+        camPos: [anchors.caseWorld[0] * 0.65, Math.max(1.0, anchors.caseWorld[1] - 0.04), 1.65],
+        lookAt: anchors.caseWorld,
+        beaconWorld: anchors.caseWorld,
+      });
+    } else if (tourStep === 1) {
+      ctrl.focusTourStep({
+        camPos: [anchors.shelfPlankWorld[0], 1.18, 1.85],
+        lookAt: anchors.shelfPlankWorld,
+        beaconWorld: anchors.shelfPlankWorld,
+      });
+    } else if (tourStep === 2) {
+      ctrl.focusTourStep({
+        camPos: [-2.2, 1.5, 2.35],
+        lookAt: anchors.wallWorld,
+        beaconWorld: anchors.wallWorld,
+      });
+    } else if (tourStep === 3) {
+      ctrl.focusTourStep({
+        camPos: anchors.deskCamPos,
+        lookAt: anchors.monitorWorld,
+        beaconWorld: anchors.monitorWorld,
+      });
+    } else if (tourStep === 4) {
+      ctrl.focusTourStep({
+        camPos: [anchors.deskCamPos[0], 1.38, anchors.deskCamPos[2] + 0.35],
+        lookAt: anchors.bookWorld,
+        beaconWorld: anchors.bookWorld,
+      });
+    } else if (tourStep === 5) {
+      ctrl.focusTourStep({
+        camPos: anchors.chairCamPos,
+        lookAt: anchors.chairWorld,
+        beaconWorld: anchors.chairWorld,
+      });
+    } else {
+      ctrl.focusTourStep({
+        camPos: [0, 1.32, 3.25],
+        lookAt: [0, 1.15, 0],
+      });
+    }
+  }, [tourStep]);
+
+  // Se durante o tour guiado a pessoa clicar no item pra testar na prática, encerra o banner do tour pra não atrapalhar!
+  useEffect(() => {
+    if (
+      tourStep !== null &&
+      (inspectingUid ||
+        inspectingFigureId ||
+        readingBook ||
+        shelfDialog ||
+        posterDialog ||
+        pcDialogOpen ||
+        furnitureDialog ||
+        drawerOpen)
+    ) {
+      setTourStep(null);
+    }
+  }, [
+    tourStep,
+    inspectingUid,
+    inspectingFigureId,
+    readingBook,
+    shelfDialog,
+    posterDialog,
+    pcDialogOpen,
+    furnitureDialog,
+    drawerOpen,
+  ]);
 
   // Sincroniza Action Figures 3D (Agumon na mesa do PC + figures criados!)
   useEffect(() => {
@@ -1313,6 +1521,7 @@ export function RoomShelf3D({
     }
     setPosterGeneratingAi(true);
     setPosterError(null);
+    setPosterAiEngine(null);
     try {
       const out = await api.gerarPosterIA({
         prompt,
@@ -1320,9 +1529,23 @@ export function RoomShelf3D({
         aspect: posterSize === "wide" ? "landscape" : "portrait",
       });
       if (out.imageDataUrl) {
-        setPosterImageUrl(out.imageDataUrl);
+        const isNanoBanana = Boolean(out.model && out.model.includes("gemini"));
+        const isPollinations = Boolean(out.model && out.model.startsWith("pollinations"));
+        const cleanedUrl = isPollinations
+          ? await enhanceImageToHD(out.imageDataUrl, {
+              targetMaxDim: 1440,
+              sharpen: 0.52,
+              cropBottomRatio: 0.075,
+            })
+          : out.imageDataUrl;
+        setPosterImageUrl(cleanedUrl);
+        setPosterAiEngine(isNanoBanana ? "nano-banana" : "free");
         if (!posterQuery.trim()) setPosterQuery(prompt.slice(0, 50));
-        setRoomToast("Pôster exclusivo criado pela Gemini IA! Clica em Pendurar na parede.");
+        setRoomToast(
+          isNanoBanana
+            ? "Pôster exclusivo criado com Nano Banana (Gemini) em HD! Clica em Pendurar."
+            : "Pôster criado em HD (sem marca d'água)! Clica em Pendurar na parede.",
+        );
       } else {
         setPosterError(
           out.message ||
@@ -1376,11 +1599,11 @@ export function RoomShelf3D({
     setFigureProcessingImg(true);
     setFigureError(null);
     try {
-      const prepared = await urlToReferenceJpeg(url, api.baixarImagemExterna, 640);
-      setFigureCutoutUrl(prepared.cutoutDataUrl);
+      const hdCutout = await urlToHdFigureCutout(url, api.baixarImagemExterna);
+      setFigureCutoutUrl(hdCutout);
       setFigureLinkInput("");
     } catch {
-      // Fallback: usa a URL direta se CORS/proxy falhar (Three.js ainda tenta recortar ao montar)
+      // Fallback: usa a URL direta se CORS/proxy falhar (o motor 3D ainda amplia e aplica nitidez HD ao montar!)
       setFigureCutoutUrl(url);
     } finally {
       setFigureProcessingImg(false);
@@ -1392,8 +1615,8 @@ export function RoomShelf3D({
     setFigureProcessingImg(true);
     setFigureError(null);
     try {
-      const prepared = await fileToReferenceJpeg(file, 640);
-      setFigureCutoutUrl(prepared.cutoutDataUrl);
+      const hdCutout = await fileToHdFigureCutout(file);
+      setFigureCutoutUrl(hdCutout);
       if (!figurePrompt.trim()) {
         const cleanName = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
         if (cleanName) {
@@ -1459,7 +1682,7 @@ export function RoomShelf3D({
       ),
     };
     if (patch.width != null || patch.rotY != null) {
-      const check = checkBookcaseCollision(nextBc, room.bookcases);
+      const check = checkBookcaseCollision(nextBc, room.bookcases, room.furniture);
       if (check.blocked) {
         setRoomToast(`Não dá pra esticar/girar mais aqui: ${check.reason ?? "encostando em outro móvel"}!`);
         return;
@@ -1643,6 +1866,149 @@ export function RoomShelf3D({
     setRoomToast(
       `Caixinha atualizada para ${nextCount} ${nextCount === 1 ? "disco" : "discos"}!`,
     );
+  }
+
+  function handleStartLiveTour() {
+    handleCloseInspection();
+    setInspectingFigureId(null);
+    setReadingBook(false);
+    setShelfDialog(null);
+    setPosterDialog(null);
+    setFigureDialog(null);
+    setFurnitureDialog(null);
+    setPcDialogOpen(false);
+    setDrawerOpen(false);
+    setPlacingBookcase(null);
+    setPlacingFurniture(null);
+    setPendingNew(null);
+    setPendingFigure(null);
+    setTourStep(0);
+  }
+
+  function handleBookPageTurn(dir: 1 | -1) {
+    setBookSpread((curr) => {
+      const next = Math.max(0, Math.min(GUIDE_BOOK_SPREAD_COUNT - 1, curr + dir));
+      if (next !== curr) {
+        controllerRef.current?.setGuideBookSpread(next, dir);
+      }
+      return next;
+    });
+  }
+
+  function handleRotateFurnitureQuick(fid: MovableFurnitureId, deltaRad: number) {
+    const curr = room.furniture[fid];
+    const spec = FURNITURE_SPECS[fid];
+    const nextRot = curr.rotY + deltaRad;
+    const check = checkRoomItemCollision(
+      {
+        kind: "furniture",
+        furnitureId: fid,
+        x: curr.x,
+        z: curr.z,
+        rotY: nextRot,
+        hw: spec.hw,
+        hd: spec.hd,
+      },
+      room.bookcases,
+      room.furniture,
+    );
+    if (check.blocked) {
+      setRoomToast(`Não coube girar aqui (${check.reason ?? "encostou"}). Use “Mover pelo quarto” pra girar num espaço livre!`);
+      return;
+    }
+    setRoom((prev) => {
+      const oldPos = prev.furniture[fid];
+      let nextFigures = prev.actionFigures;
+      if (fid === "desk" || fid === "nightstand") {
+        const surfaceY = fid === "desk" ? 0.725 : 0.48;
+        const cosOld = Math.cos(-oldPos.rotY);
+        const sinOld = Math.sin(-oldPos.rotY);
+        const cosNew = Math.cos(nextRot);
+        const sinNew = Math.sin(nextRot);
+        nextFigures = prev.actionFigures.map((fig) => {
+          if (Math.abs(fig.y - surfaceY) > 0.14) return fig;
+          const rx = fig.x - oldPos.x;
+          const rz = fig.z - oldPos.z;
+          const lx = rx * cosOld - rz * sinOld;
+          const lz = rx * sinOld + rz * cosOld;
+          if (Math.abs(lx) <= spec.hw + 0.12 && Math.abs(lz) <= spec.hd + 0.12) {
+            return {
+              ...fig,
+              x: oldPos.x + (lx * cosNew + lz * sinNew),
+              z: oldPos.z + (-lx * sinNew + lz * cosNew),
+              rotY: fig.rotY + deltaRad,
+            };
+          }
+          return fig;
+        });
+      }
+      return {
+        ...prev,
+        furniture: {
+          ...prev.furniture,
+          [fid]: { ...oldPos, rotY: nextRot },
+        },
+        actionFigures: nextFigures,
+      };
+    });
+    setRoomToast(`${spec.label} girado(a)!`);
+  }
+
+  function handleResetFurniturePosition(fid: MovableFurnitureId) {
+    const def = createDefaultFurnitureLayout()[fid];
+    const spec = FURNITURE_SPECS[fid];
+    const check = checkRoomItemCollision(
+      {
+        kind: "furniture",
+        furnitureId: fid,
+        x: def.x,
+        z: def.z,
+        rotY: def.rotY,
+        hw: spec.hw,
+        hd: spec.hd,
+      },
+      room.bookcases,
+      room.furniture,
+    );
+    if (check.blocked) {
+      setRoomToast(`O lugar original está ocupado (${check.reason ?? "outro móvel"}). Afaste antes!`);
+      return;
+    }
+    setRoom((prev) => {
+      const oldPos = prev.furniture[fid];
+      let nextFigures = prev.actionFigures;
+      if (fid === "desk" || fid === "nightstand") {
+        const surfaceY = fid === "desk" ? 0.725 : 0.48;
+        const cosOld = Math.cos(-oldPos.rotY);
+        const sinOld = Math.sin(-oldPos.rotY);
+        const dRot = def.rotY - oldPos.rotY;
+        const cosNew = Math.cos(def.rotY);
+        const sinNew = Math.sin(def.rotY);
+        nextFigures = prev.actionFigures.map((fig) => {
+          if (Math.abs(fig.y - surfaceY) > 0.14) return fig;
+          const rx = fig.x - oldPos.x;
+          const rz = fig.z - oldPos.z;
+          const lx = rx * cosOld - rz * sinOld;
+          const lz = rx * sinOld + rz * cosOld;
+          if (Math.abs(lx) <= spec.hw + 0.12 && Math.abs(lz) <= spec.hd + 0.12) {
+            return {
+              ...fig,
+              x: def.x + (lx * cosNew + lz * sinNew),
+              z: def.z + (-lx * sinNew + lz * cosNew),
+              rotY: fig.rotY + dRot,
+            };
+          }
+          return fig;
+        });
+      }
+      return {
+        ...prev,
+        furniture: { ...prev.furniture, [fid]: { ...def } },
+        actionFigures: nextFigures,
+      };
+    });
+    setFurnitureDialog(null);
+    setRoomToast(`${spec.label} voltou pro lugar original!`);
   }
 
   function handleCloseInspection() {
@@ -2129,13 +2495,10 @@ export function RoomShelf3D({
 
           <button
             type="button"
-            onClick={() => {
-              setTutorialTab(isTouchMobile ? "mobile" : "pc");
-              setTutorialOpen(true);
-            }}
+            onClick={handleStartLiveTour}
             className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-2 text-xs font-extrabold text-emerald-300 ring-1 ring-emerald-400/40 transition hover:bg-emerald-500/25"
           >
-            <HelpCircle size={14} /> Tutorial
+            <HelpCircle size={14} /> Tutorial Guiado
           </button>
 
           <button
@@ -2498,11 +2861,8 @@ export function RoomShelf3D({
                 </button>
                 <button
                   type="button"
-                  title="Ver tutorial completo de controles e edição"
-                  onClick={() => {
-                    setTutorialTab(isTouchMobile ? "mobile" : "pc");
-                    setTutorialOpen(true);
-                  }}
+                  title="Iniciar tour guiado ao vivo mostrando onde clicar!"
+                  onClick={handleStartLiveTour}
                   className="inline-flex items-center gap-1 rounded-full bg-emerald-500/25 px-2.5 py-1.5 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/40 backdrop-blur-sm hover:bg-emerald-500/35"
                 >
                   <HelpCircle size={13} /> Tutorial
@@ -2720,19 +3080,173 @@ export function RoomShelf3D({
           </div>
         )}
 
+        {/* Aviso flutuante quando está movendo um MÓVEL DO QUARTO (Cama, Mesa, Cadeira, Criado-mudo!) */}
+        {placingFurniture && (
+          <div className="absolute top-14 right-3 left-3 z-35 mx-auto flex max-w-xl flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#120c09]/92 px-3.5 py-2.5 text-xs text-white shadow-2xl ring-1 ring-emerald-400/55 backdrop-blur-md">
+            <div className="min-w-0 flex-1">
+              <p className="font-extrabold text-emerald-300">
+                Movendo {FURNITURE_SPECS[placingFurniture.id].label} · Clique no chão pra posicionar
+              </p>
+              {furnitureCollisionMsg ? (
+                <p className="mt-0.5 text-[11px] font-bold text-rose-400">
+                  ⚠ {furnitureCollisionMsg} — afaste um pouco ou gire!
+                </p>
+              ) : (
+                <p className="mt-0.5 text-[11px] text-white/70">
+                  Verde = espaço livre · Q/E gira · clique em qualquer ponto livre pra fixar!
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.rotatePlacingFurniture(-Math.PI / 4)}
+                className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold hover:bg-white/25"
+              >
+                <RotateCcw size={12} /> -45°
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.rotatePlacingFurniture(Math.PI / 4)}
+                className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold hover:bg-white/25"
+              >
+                <RotateCw size={12} /> +45°
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.rotatePlacingFurniture(Math.PI / 2)}
+                className="rounded-full bg-[#ffb627] px-2.5 py-1 text-[11px] font-extrabold text-[#141a38]"
+              >
+                Girar 90°
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlacingFurniture(null);
+                  setFurnitureCollisionMsg(null);
+                }}
+                className="rounded-full bg-rose-500/25 px-2.5 py-1 text-[11px] font-bold text-rose-200"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Menu rápido ao clicar num móvel do quarto (Cadeira Gamer, Mesa do PC, Cama, Criado-mudo!) */}
+        {furnitureDialog && !placingFurniture && (
+          <div className="absolute right-3 bottom-4 left-3 z-35 mx-auto flex max-w-lg flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#14101c]/94 px-4 py-3 text-xs text-white shadow-2xl ring-1 ring-emerald-400/50 backdrop-blur-md">
+            <div className="min-w-0">
+              <p className="font-extrabold text-emerald-300">
+                {FURNITURE_SPECS[furnitureDialog].label}
+              </p>
+              <p className="text-[11px] text-white/65">
+                Mude de lugar pelo quarto ou gire livremente!
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const id = furnitureDialog;
+                  setFurnitureDialog(null);
+                  setPlacingFurniture({ id, rotY: room.furniture[id].rotY });
+                  setRoomToast(
+                    `Clique em qualquer lugar livre do chão pra mover ${FURNITURE_SPECS[id].label}. Use Q/E pra girar!`,
+                  );
+                }}
+                className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-3 py-1.5 text-[11px] font-extrabold text-[#141a38]"
+              >
+                <Move size={13} /> Mover pelo quarto
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRotateFurnitureQuick(furnitureDialog, Math.PI / 2)}
+                className="inline-flex items-center gap-1 rounded-full bg-white/12 px-2.5 py-1.5 text-[11px] font-bold hover:bg-white/20"
+              >
+                <RotateCw size={12} /> Girar 90°
+              </button>
+              <button
+                type="button"
+                onClick={() => handleResetFurniturePosition(furnitureDialog)}
+                className="rounded-full bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-white/80 hover:bg-white/20"
+              >
+                Resetar
+              </button>
+              <button
+                type="button"
+                onClick={() => setFurnitureDialog(null)}
+                className="rounded-full bg-white/10 p-1.5 text-white/70 hover:text-white"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* CONTROLES DO LIVRO GUIA 3D ABERTO NA MÃO (páginas ilustradas virando em 3D!) */}
+        {readingBook && (
+          <>
+            <div className="pointer-events-none absolute top-3 left-3 z-35 flex items-center gap-2 rounded-2xl bg-[#120c09]/88 px-3.5 py-2 text-xs text-white shadow-xl ring-1 ring-amber-400/45 backdrop-blur-md">
+              <BookOpen size={16} className="text-[#ffb627]" />
+              <div>
+                <p className="font-extrabold text-[#fde68a]">Guia Ilustrado do Quarto 3D</p>
+                <p className="text-[10.5px] text-white/70">
+                  Arraste pra inclinar o livro · Use as setas ou botões abaixo pra virar as páginas
+                </p>
+              </div>
+            </div>
+
+            <div className="absolute right-3 bottom-4 left-3 z-35 mx-auto flex max-w-md items-center justify-between gap-2 rounded-full bg-[#120c09]/92 px-3 py-2 text-xs text-white shadow-2xl ring-1 ring-amber-400/50 backdrop-blur-md">
+              <button
+                type="button"
+                disabled={bookSpread <= 0}
+                onClick={() => handleBookPageTurn(-1)}
+                className="inline-flex items-center gap-1 rounded-full bg-white/12 px-3 py-1.5 font-bold hover:bg-white/20 disabled:opacity-35"
+              >
+                <ChevronLeft size={14} /> Anterior
+              </button>
+
+              <span className="text-[11px] font-extrabold text-[#ffd166]">
+                Págs. {bookSpread * 2 + 1}–{bookSpread * 2 + 2} de {GUIDE_BOOK_SPREAD_COUNT * 2}
+              </span>
+
+              <button
+                type="button"
+                disabled={bookSpread >= GUIDE_BOOK_SPREAD_COUNT - 1}
+                onClick={() => handleBookPageTurn(1)}
+                className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-3 py-1.5 font-extrabold text-[#141a38] disabled:opacity-35"
+              >
+                Próxima <ChevronRight size={14} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setReadingBook(false)}
+                className="inline-flex items-center gap-1 rounded-full bg-rose-500/25 px-3 py-1.5 font-bold text-rose-200 hover:bg-rose-500/35"
+              >
+                <X size={13} /> Fechar
+              </button>
+            </div>
+          </>
+        )}
+
         {/* Tooltip verde seguindo o mouse/toque nos locais editáveis (parede, porta, prateleira, PC, Action Figures...) */}
         {editableHover &&
           !hoverInfo &&
           !inspectingItem &&
           !inspectingFigure &&
+          !readingBook &&
           !pendingNew &&
           !placingBookcase &&
+          !placingFurniture &&
+          !furnitureDialog &&
           !pendingFigure &&
           !shelfDialog &&
           !posterDialog &&
           !figureDialog &&
           !pcDialogOpen &&
-          !tutorialOpen &&
+          tourStep === null &&
           !drawerOpen && (
             <div
               className="pointer-events-none absolute z-30 flex items-center gap-1.5 rounded-full bg-emerald-950/92 px-3 py-1 text-xs font-bold whitespace-nowrap text-emerald-200 shadow-xl ring-1 ring-emerald-400/60 backdrop-blur-sm"
@@ -3091,11 +3605,13 @@ export function RoomShelf3D({
         {isTouchMobile &&
           !inspectingItem &&
           !inspectingFigure &&
+          !readingBook &&
           !shelfDialog &&
           !posterDialog &&
           !figureDialog &&
+          !furnitureDialog &&
           !pcDialogOpen &&
-          !tutorialOpen &&
+          tourStep === null &&
           !drawerOpen && (
             <>
               {/* Alavanca ESQUERDA: andar frente, trás e lados */}
@@ -3211,139 +3727,162 @@ export function RoomShelf3D({
             </>
           )}
 
-        {/* MODAL TUTORIAL COMPLETO DO QUARTO 3D (funciona normal e em Tela Cheia!) */}
-        {tutorialOpen && (
-          <div
-            className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-5"
-            onClick={() => setTutorialOpen(false)}
-          >
-            <div
-              className="flex max-h-[92%] w-full max-w-lg flex-col overflow-hidden rounded-3xl bg-[#15131f] text-white shadow-2xl ring-1 ring-white/15"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
-                <div className="flex items-center gap-2">
-                  <HelpCircle size={20} className="text-emerald-400" />
+        {/* TUTORIAL GUIADO AO VIVO NO QUARTO 3D (aponta exatamente onde clicar, sem textão!) */}
+        {tourStep !== null && (() => {
+          const steps = [
+            {
+              tag: "PASSO 1 DE 7",
+              title: "Clique ou arraste suas Caixinhas 3D",
+              hint: "Clique curto abre a caixinha e puxa o CD/cartucho · Arraste pra organizar na prateleira!",
+              pointer: "👆 Clique numa caixinha!",
+            },
+            {
+              tag: "PASSO 2 DE 7",
+              title: "Clique na Prateleira pra editar a Estante",
+              hint: "Escreva plaquinhas, coloque divisórias, estique a largura, mude o estilo ou crie novas estantes!",
+              pointer: "👆 Clique na tábua!",
+            },
+            {
+              tag: "PASSO 3 DE 7",
+              title: "Clique em qualquer Parede ou na Porta",
+              hint: "Pendure pôsteres em HD buscando no Google, subindo foto ou pedindo pra IA criar — e arraste depois!",
+              pointer: "👆 Clique na parede!",
+            },
+            {
+              tag: "PASSO 4 DE 7",
+              title: "Clique na Tela do PC Gamer",
+              hint: "Troque o papel de parede HD, a cor do brilho neon e acompanhe a hora real no monitor!",
+              pointer: "👆 Clique na tela!",
+            },
+            {
+              tag: "PASSO 5 DE 7",
+              title: "Livro Guia 3D & Action Figures na Mesa",
+              hint: "Clique no Livro pra abrir o manual ilustrado em 3D · Clique nos Action Figures pra girar em 360°!",
+              pointer: "👆 Clique no Livro 3D!",
+            },
+            {
+              tag: "PASSO 6 DE 7",
+              title: "Mova TODOS os Móveis do Quarto!",
+              hint: "Clique na Cadeira Gamer, Mesa do PC, Cama ou Criado-mudo pra mudar de lugar e girar com Q/E!",
+              pointer: "👆 Clique no móvel!",
+            },
+            {
+              tag: "PASSO 7 DE 7",
+              title: "Botões Rápidos no Topo",
+              hint: "Use “+ Guardar jogo”, “Figure 3D” e “Luz” lá em cima pra completar seu quarto dos sonhos!",
+              pointer: "👆 Veja os botões lá em cima!",
+            },
+          ];
+          const curr = steps[tourStep] ?? steps[0]!;
+          const isLast = tourStep >= steps.length - 1;
+
+          return (
+            <>
+              {/* Seta / marcador visual apontando exatamente pro objeto 3D destacado! */}
+              {tourBeaconPos && tourBeaconPos.visible && tourStep < 6 && (
+                <div
+                  className="pointer-events-none absolute z-40 -translate-x-1/2 -translate-y-full"
+                  style={{
+                    left: Math.max(90, Math.min(tourBeaconPos.x, 900)),
+                    top: Math.max(66, tourBeaconPos.y - 16),
+                  }}
+                >
+                  <div className="flex animate-bounce flex-col items-center">
+                    <span className="rounded-full bg-[#ffb627] px-3 py-1 text-xs font-extrabold whitespace-nowrap text-[#141a38] shadow-2xl ring-2 ring-white">
+                      {curr.pointer}
+                    </span>
+                    <span className="mt-0.5 h-0 w-0 border-x-[7px] border-t-[9px] border-x-transparent border-t-[#ffb627]" />
+                  </div>
+                </div>
+              )}
+
+              {/* Destaque no passo 7 apontando pros botões do topo! */}
+              {tourStep === 6 && (
+                <div className="pointer-events-none absolute top-14 right-4 z-40 flex animate-bounce flex-col items-end">
+                  <span className="mr-10 h-0 w-0 border-x-[7px] border-b-[9px] border-x-transparent border-b-[#ffb627]" />
+                  <span className="rounded-full bg-[#ffb627] px-3 py-1 text-xs font-extrabold text-[#141a38] shadow-2xl ring-2 ring-white">
+                    {curr.pointer}
+                  </span>
+                </div>
+              )}
+
+              {/* Cartão compacto e leve na base (sem textão!) */}
+              <div className="absolute right-3 bottom-4 left-3 z-45 mx-auto max-w-lg rounded-2xl bg-[#13111e]/94 px-4 py-3 text-white shadow-2xl ring-1 ring-[#ffb627]/60 backdrop-blur-md">
+                <div className="flex items-start justify-between gap-2">
                   <div>
-                    <h3 className="font-[family-name:var(--font-display)] text-base font-extrabold">
-                      Tutorial do Meu Quarto 3D
-                    </h3>
-                    <p className="text-[11px] text-white/60">
-                      Tudo o que você pode explorar, organizar e personalizar no seu quarto!
-                    </p>
+                    <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300 ring-1 ring-emerald-400/40">
+                      {curr.tag}
+                    </span>
+                    <h4 className="mt-1 font-[family-name:var(--font-display)] text-sm font-extrabold text-[#ffd166]">
+                      {curr.title}
+                    </h4>
+                    <p className="mt-0.5 text-xs text-white/80">{curr.hint}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTourStep(null)}
+                    className="rounded-full bg-white/10 p-1 text-white/70 hover:text-white"
+                    title="Fechar tour"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1">
+                    {steps.map((_, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setTourStep(idx)}
+                        className={`h-2 rounded-full transition-all ${
+                          idx === tourStep ? "w-5 bg-[#ffb627]" : "w-2 bg-white/25 hover:bg-white/45"
+                        }`}
+                        aria-label={`Ir para passo ${idx + 1}`}
+                      />
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTourStep(null);
+                        setBookSpread(0);
+                        setReadingBook(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-white/18"
+                    >
+                      <BookOpen size={12} /> Livro 3D
+                    </button>
+                    {tourStep > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setTourStep((s) => (s != null ? Math.max(0, s - 1) : null))}
+                        className="rounded-full bg-white/12 px-2.5 py-1.5 text-[11px] font-bold hover:bg-white/20"
+                      >
+                        Voltar
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isLast) {
+                          setTourStep(null);
+                        } else {
+                          setTourStep((s) => (s != null ? s + 1 : null));
+                        }
+                      }}
+                      className="rounded-full bg-[#ffb627] px-3.5 py-1.5 text-[11px] font-extrabold text-[#141a38]"
+                    >
+                      {isLast ? "Começar a explorar!" : "Próximo →"}
+                    </button>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setTutorialOpen(false)}
-                  className="rounded-full bg-white/10 p-1.5 text-white/75 hover:text-white"
-                >
-                  <X size={16} />
-                </button>
               </div>
-
-              <div className="grid grid-cols-2 gap-2 px-5 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setTutorialTab("pc")}
-                  className={`rounded-xl py-2 text-xs font-extrabold transition ${
-                    tutorialTab === "pc"
-                      ? "bg-[#ffb627] text-[#141a38]"
-                      : "bg-white/10 text-white/75 hover:bg-white/15"
-                  }`}
-                >
-                  No Computador (PC)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTutorialTab("mobile")}
-                  className={`rounded-xl py-2 text-xs font-extrabold transition ${
-                    tutorialTab === "mobile"
-                      ? "bg-[#ffb627] text-[#141a38]"
-                      : "bg-white/10 text-white/75 hover:bg-white/15"
-                  }`}
-                >
-                  No Celular (Touch)
-                </button>
-              </div>
-
-              <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4 text-xs leading-relaxed text-white/85">
-                {tutorialTab === "pc" ? (
-                  <div className="space-y-2 rounded-2xl bg-white/6 p-3.5 ring-1 ring-white/10">
-                    <p className="text-xs font-extrabold text-[#ffd166]">
-                      1. Andar e olhar pelo quarto (PC)
-                    </p>
-                    <ul className="space-y-1 text-[11.5px] text-white/80">
-                      <li>• <b>WASD ou Setas:</b> anda livremente pelo quarto inteiro.</li>
-                      <li>• <b>Arrastar o fundo (ou botão direito):</b> olha 360° pros lados, pra cima e pra baixo.</li>
-                      <li>• <b>E / Espaço e Q / Shift:</b> sobe e desce a altura da câmera nas prateleiras.</li>
-                      <li>• <b>Scroll do mouse:</b> aproxima ou afasta na direção do olhar.</li>
-                    </ul>
-                  </div>
-                ) : (
-                  <div className="space-y-2 rounded-2xl bg-white/6 p-3.5 ring-1 ring-white/10">
-                    <p className="text-xs font-extrabold text-[#ffd166]">
-                      1. Controles no Celular (Duas alavancas)
-                    </p>
-                    <ul className="space-y-1 text-[11.5px] text-white/80">
-                      <li>• <b>Alavanca esquerda (Andar):</b> anda pra frente, pra trás e pros lados.</li>
-                      <li>• <b>Alavanca direita (Olhar / Girar):</b> gira 360° no próprio eixo e olha pra cima/baixo (pode usar as duas juntas!).</li>
-                      <li>• <b>Botões ▲ / ▼:</b> segure pra subir ou descer a altura da visão.</li>
-                      <li>• <b>Pinça com 2 dedos:</b> aproxima ou afasta suavemente.</li>
-                      <li>• <b>Tela cheia:</b> vire o celular na horizontal pra melhor visão. A qualidade se adapta sozinha à potência do aparelho!</li>
-                    </ul>
-                  </div>
-                )}
-
-                <div className="space-y-2 rounded-2xl bg-emerald-500/10 p-3.5 ring-1 ring-emerald-400/30">
-                  <p className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-300">
-                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                    2. Locais editáveis (Destaque Verde!)
-                  </p>
-                  <p className="text-[11.5px] text-white/80">
-                    Sempre que passar o mouse (ou tocar no celular) num lugar personalizável, aparece um <b>destaque verde</b> avisando o que dá pra fazer ali:
-                  </p>
-                  <ul className="space-y-1 text-[11.5px] text-white/80">
-                    <li>• <b>Prateleira / Estante:</b> escreva plaquinhas (ex.: <i>“Jogos de PS2”</i>), coloque <b>divisórias 3D</b>, <b>estique a largura</b>, troque entre <b>6 estilos de estante</b> ou coloque <b>novas estantes em qualquer lugar do quarto (inclusive no meio!)</b>.</li>
-                    <li>• <b>Qualquer parede ou atrás da porta (moldura verde):</b> pendure <b>pôsteres ou quadros iluminados em HD</b> — busque no <b>Google</b>, peça pra <b>IA criar uma arte exclusiva</b> (Realista, Desenho ou Original!) ou envie uma foto, e arraste depois!</li>
-                    <li>• <b>Action Figure 3D (Agumon na mesa do PC):</b> clique no <b>Agumon</b> ou no botão <b>+ Action Figure 3D</b> pra pedir pra IA esculpir qualquer personagem e colocar na mesa, prateleiras, criado-mudo ou topo das estantes!</li>
-                    <li>• <b>Tela do PC gamer:</b> clique na tela do monitor pra trocar o <b>papel de parede</b> e a cor do brilho!</li>
-                  </ul>
-                </div>
-
-                <div className="space-y-2 rounded-2xl bg-white/6 p-3.5 ring-1 ring-white/10">
-                  <p className="text-xs font-extrabold text-[#ffd166]">
-                    3. Caixinhas de jogos 3D, discos e "Quero zerar"
-                  </p>
-                  <ul className="space-y-1 text-[11.5px] text-white/80">
-                    <li>• <b>Arrastar uma caixinha:</b> mova livremente, encoste rente na lateral da estante ou na divisória, ou leve pra outra prateleira/estante. (No PC, <b>Q/E</b> gira e <b>R</b> deita/empilha.)</li>
-                    <li>• <b>Clique / toque curto na caixinha:</b> pega na mão em 360°, <b>abre a caixinha</b> (PS1 1 CD e dupla, PS2 azul 1 e 2 DVDs com Memory Card!) e <b>tira o CD/DVD/cartucho</b> pra ver de perto!</li>
-                    <li>• <b>Guardar jogo / Quero zerar:</b> adicione jogos da sua coleção ou crie jogos que ainda quer zerar (com busca automática de capa, contracapa, nº de discos e arte do disco pela IA).</li>
-                  </ul>
-                </div>
-
-                <div className="space-y-1.5 rounded-2xl bg-white/6 p-3.5 ring-1 ring-white/10">
-                  <p className="text-xs font-extrabold text-[#ffd166]">
-                    4. Estantes livres, Estilos, Iluminação e Tela Cheia
-                  </p>
-                  <p className="text-[11.5px] text-white/80">
-                    Coloque até <b>6 estantes</b> em qualquer área livre do quarto (com proteção automática contra colisão com cama, mesa e porta!), estique a largura, escolha entre <b>6 estilos</b>, regule os <b>LEDs</b> e a <b>Luz do quarto</b> e explore em <b>Tela cheia</b>.
-                  </p>
-                </div>
-              </div>
-
-              <div className="border-t border-white/10 px-5 py-3 text-right">
-                <button
-                  type="button"
-                  onClick={() => setTutorialOpen(false)}
-                  className="rounded-full bg-[#ffb627] px-5 py-2 text-xs font-extrabold text-[#141a38]"
-                >
-                  Entendi, bora explorar!
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+            </>
+          );
+        })()}
 
         {/* MODAL INTERATIVO DA PRATELEIRA / ESTANTE: Escrever · Divisória · Esticar / Estilo · Nova estante */}
         {shelfDialog && shelfDialogBookcase && (
@@ -3954,8 +4493,17 @@ export function RoomShelf3D({
                         className="h-20 w-16 rounded-lg object-cover ring-1 ring-purple-400/50"
                       />
                       <div className="text-[11px] text-white/80">
-                        <p className="font-extrabold text-emerald-300">Arte pronta em HD!</p>
-                        <p className="text-white/60">
+                        <p className="font-extrabold text-emerald-300">
+                          {posterAiEngine === "nano-banana"
+                            ? "Arte pronta em HD · Nano Banana (Gemini)!"
+                            : "Arte pronta em HD (sem marca d'água)!"}
+                        </p>
+                        {posterAiEngine === "free" && (
+                          <p className="mt-0.5 text-[10px] leading-snug text-amber-200/85">
+                            Modo gratuito usado porque o Nano Banana do Google AI exige faturamento ativo na chave Gemini.
+                          </p>
+                        )}
+                        <p className="mt-0.5 text-white/60">
                           Escolha tamanho, moldura e luz abaixo e clique em Pendurar.
                         </p>
                       </div>
@@ -4335,7 +4883,7 @@ export function RoomShelf3D({
                   {/* Prévia do recorte 3D + Plaquinha do pedestal + Cor da base */}
                   {figureProcessingImg && (
                     <p className="text-center text-xs font-bold text-amber-300">
-                      Recortando fundo e preparando efeito 3D...
+                      Tratando imagem em HD (1024px) e recortando fundo...
                     </p>
                   )}
 

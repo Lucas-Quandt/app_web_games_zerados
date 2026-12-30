@@ -1,0 +1,1684 @@
+// Modelos 3D detalhados e arredondados para o Quarto 3D:
+// 1. Cadeira Gamer Rise Mode (azul denim + preto, costuras losangos, almofadas RISE, apoio de pés retrátil, base 5 rodinhas)
+// 2. Mouse gamer ergonômico arredondado + teclado mecânico RGB + mousepad arredondado
+// 3. Livro 3D interativo ("Guia do Quarto 3D") com abertura real da capa, páginas virando em 3D e ilustrações completas!
+
+import * as THREE from "three";
+
+function configureTex(tex: THREE.CanvasTexture, aniso: number) {
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.max(1, aniso);
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+}
+
+/* ==========================================================================
+   1. CADEIRA GAMER RISE MODE (AZUL + PRETO, ARREDONDADA E REALISTA)
+   ========================================================================== */
+
+function createBlueQuiltedBackTexture(aniso: number): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 768;
+  const ctx = c.getContext("2d")!;
+
+  // Tecido azul royal/denim texturizado (igual à foto da Rise Mode!)
+  const baseGrad = ctx.createLinearGradient(0, 0, 512, 768);
+  baseGrad.addColorStop(0, "#244d8f");
+  baseGrad.addColorStop(0.5, "#1f4482");
+  baseGrad.addColorStop(1, "#18376b");
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, 512, 768);
+
+  // Micro-trama de tecido denim
+  ctx.fillStyle = "rgba(255,255,255,0.035)";
+  for (let y = 0; y < 768; y += 3) {
+    ctx.fillRect(0, y, 512, 1);
+  }
+  ctx.fillStyle = "rgba(0,0,0,0.06)";
+  for (let x = 0; x < 512; x += 4) {
+    ctx.fillRect(x, 0, 1, 768);
+  }
+
+  // Costura matelassê em losangos no centro do encosto (detalhe marcante da foto!)
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(86, 220, 340, 340);
+  ctx.clip();
+  ctx.strokeStyle = "rgba(9, 20, 44, 0.55)";
+  ctx.lineWidth = 3.2;
+  const step = 44;
+  for (let i = -400; i < 900; i += step) {
+    ctx.beginPath();
+    ctx.moveTo(i, 210);
+    ctx.lineTo(i + 360, 570);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(i + 360, 210);
+    ctx.lineTo(i, 570);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = "rgba(130, 175, 245, 0.16)";
+  ctx.lineWidth = 1.4;
+  for (let i = -400; i < 900; i += step) {
+    ctx.beginPath();
+    ctx.moveTo(i + 2, 210);
+    ctx.lineTo(i + 362, 570);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Bordas pretas laterais (friso lateral)
+  ctx.fillStyle = "#16181f";
+  ctx.fillRect(0, 0, 44, 768);
+  ctx.fillRect(468, 0, 44, 768);
+
+  // Faixa preta central vertical com o texto "RISE" na vertical (igual à foto!)
+  const stripX = 216;
+  const stripW = 80;
+  ctx.fillStyle = "#171921";
+  ctx.beginPath();
+  ctx.roundRect(stripX, 110, stripW, 250, [0, 0, 18, 18]);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,0.12)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.save();
+  ctx.translate(256, 255);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillStyle = "#f4f6fb";
+  ctx.font = "800 38px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("RISE", 0, 0);
+  ctx.restore();
+
+  // Costuras laterais sutis
+  ctx.strokeStyle = "rgba(12, 22, 46, 0.55)";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(86, 40);
+  ctx.lineTo(86, 720);
+  ctx.moveTo(426, 40);
+  ctx.lineTo(426, 720);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(c);
+  configureTex(tex, aniso);
+  return tex;
+}
+
+function createBlueSeatTexture(aniso: number): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext("2d")!;
+
+  const g = ctx.createLinearGradient(0, 0, 0, 512);
+  g.addColorStop(0, "#1c3e78");
+  g.addColorStop(0.5, "#254f93");
+  g.addColorStop(1, "#1c3c72");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Micro-trama de tecido
+  ctx.fillStyle = "rgba(255,255,255,0.035)";
+  for (let y = 0; y < 512; y += 3) ctx.fillRect(0, y, 512, 1);
+  ctx.fillStyle = "rgba(0,0,0,0.06)";
+  for (let x = 0; x < 512; x += 4) ctx.fillRect(x, 0, 1, 512);
+
+  // Faixa preta central do assento (igual à foto!)
+  ctx.fillStyle = "#171921";
+  ctx.fillRect(204, 0, 104, 512);
+
+  // Costuras verticais do assento
+  ctx.strokeStyle = "rgba(10, 20, 42, 0.55)";
+  ctx.lineWidth = 4;
+  for (const sx of [112, 204, 308, 400]) {
+    ctx.beginPath();
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(sx, 512);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  configureTex(tex, aniso);
+  return tex;
+}
+
+function createNeckPillowTexture(aniso: number): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 320;
+  const ctx = c.getContext("2d")!;
+
+  const g = ctx.createRadialGradient(256, 150, 30, 256, 160, 290);
+  g.addColorStop(0, "#232630");
+  g.addColorStop(1, "#12141a");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 512, 320);
+
+  // Micro-trama de tecido preto
+  ctx.fillStyle = "rgba(255,255,255,0.025)";
+  for (let y = 0; y < 320; y += 3) ctx.fillRect(0, y, 512, 1);
+
+  // Logo chama branca estilizada da Rise Mode no centro da almofada de pescoço
+  ctx.save();
+  ctx.translate(256, 160);
+  ctx.fillStyle = "#f5f7fb";
+  ctx.beginPath();
+  ctx.moveTo(-4, -74);
+  ctx.bezierCurveTo(22, -40, 42, -8, 36, 30);
+  ctx.bezierCurveTo(30, 62, 2, 76, -24, 62);
+  ctx.bezierCurveTo(-48, 48, -50, 14, -34, -10);
+  ctx.bezierCurveTo(-30, 14, -18, 28, -4, 30);
+  ctx.bezierCurveTo(10, 24, 14, 0, 2, -24);
+  ctx.bezierCurveTo(-6, -42, -10, -58, -4, -74);
+  ctx.closePath();
+  ctx.fill();
+
+  // Recorte interno da chama
+  ctx.fillStyle = "#191c24";
+  ctx.beginPath();
+  ctx.moveTo(-6, -2);
+  ctx.bezierCurveTo(10, 12, 16, 34, 4, 48);
+  ctx.bezierCurveTo(-8, 54, -22, 44, -20, 26);
+  ctx.bezierCurveTo(-18, 14, -12, 6, -6, -2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(c);
+  configureTex(tex, aniso);
+  return tex;
+}
+
+function createLumbarPillowTexture(aniso: number): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 256;
+  const ctx = c.getContext("2d")!;
+
+  const g = ctx.createRadialGradient(256, 128, 24, 256, 128, 280);
+  g.addColorStop(0, "#242731");
+  g.addColorStop(1, "#13151c");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 512, 256);
+
+  ctx.fillStyle = "rgba(255,255,255,0.025)";
+  for (let y = 0; y < 256; y += 3) ctx.fillRect(0, y, 512, 1);
+
+  // Texto "RISE" estilizado branco centralizado (igual à almofada lombar da foto!)
+  ctx.fillStyle = "#f4f6fb";
+  ctx.font = "800 84px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("RISE", 256, 132);
+
+  const tex = new THREE.CanvasTexture(c);
+  configureTex(tex, aniso);
+  return tex;
+}
+
+function createRoundedRectShape(w: number, h: number, r: number): THREE.Shape {
+  const s = new THREE.Shape();
+  const hw = w / 2;
+  const hh = h / 2;
+  const cr = Math.min(r, hw * 0.9, hh * 0.9);
+  s.moveTo(-hw + cr, -hh);
+  s.lineTo(hw - cr, -hh);
+  s.quadraticCurveTo(hw, -hh, hw, -hh + cr);
+  s.lineTo(hw, hh - cr);
+  s.quadraticCurveTo(hw, hh, hw - cr, hh);
+  s.lineTo(-hw + cr, hh);
+  s.quadraticCurveTo(-hw, hh, -hw, hh - cr);
+  s.lineTo(-hw, -hh + cr);
+  s.quadraticCurveTo(-hw, -hh, -hw + cr, -hh);
+  return s;
+}
+
+/** Constrói a Cadeira Gamer Rise Mode 3D arredondada (frente apontando para +Z). */
+export function buildRiseGamingChair3D(aniso = 4): THREE.Group {
+  const group = new THREE.Group();
+
+  const blueTex = createBlueQuiltedBackTexture(aniso);
+  const seatTex = createBlueSeatTexture(aniso);
+  const neckTex = createNeckPillowTexture(aniso);
+  const lumbarTex = createLumbarPillowTexture(aniso);
+
+  const blueFabricMat = new THREE.MeshStandardMaterial({
+    color: 0x22498a,
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+  const blueBackFrontMat = new THREE.MeshStandardMaterial({
+    map: blueTex,
+    roughness: 0.86,
+    metalness: 0.04,
+  });
+  const blueSeatTopMat = new THREE.MeshStandardMaterial({
+    map: seatTex,
+    roughness: 0.86,
+    metalness: 0.04,
+  });
+  const blackFabricMat = new THREE.MeshStandardMaterial({
+    color: 0x181a22,
+    roughness: 0.88,
+    metalness: 0.05,
+  });
+  const blackPlasticMat = new THREE.MeshStandardMaterial({
+    color: 0x1b1d24,
+    roughness: 0.42,
+    metalness: 0.28,
+  });
+  const chromeMat = new THREE.MeshStandardMaterial({
+    color: 0xd8dee9,
+    roughness: 0.2,
+    metalness: 0.92,
+  });
+
+  // 1. Base estrela com 5 braços curvos e 5 rodinhas duplas arredondadas
+  const baseHub = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.052, 0.06, 0.065, 22),
+    blackPlasticMat,
+  );
+  baseHub.position.y = 0.095;
+  baseHub.castShadow = true;
+  group.add(baseHub);
+
+  const casterWheelGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.016, 18);
+  casterWheelGeo.rotateZ(Math.PI / 2);
+  const casterHoodGeo = new THREE.SphereGeometry(0.028, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58);
+
+  for (let i = 0; i < 5; i++) {
+    const ang = (i / 5) * Math.PI * 2 + Math.PI / 5;
+    const armGroup = new THREE.Group();
+    armGroup.rotation.y = ang;
+
+    // Braço arqueado suave (curva real de cadeira gamer!)
+    const legCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.105, 0.04),
+      new THREE.Vector3(0, 0.092, 0.17),
+      new THREE.Vector3(0, 0.068, 0.305),
+    ]);
+    const legGeo = new THREE.TubeGeometry(legCurve, 14, 0.022, 10, false);
+    legGeo.scale(1.05, 0.72, 1);
+    const legMesh = new THREE.Mesh(legGeo, blackPlasticMat);
+    legMesh.castShadow = true;
+    armGroup.add(legMesh);
+
+    // Pino metálico + rodinha dupla arredondada
+    const stem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.008, 0.008, 0.036, 10),
+      chromeMat,
+    );
+    stem.position.set(0, 0.048, 0.302);
+    armGroup.add(stem);
+
+    const hood = new THREE.Mesh(casterHoodGeo, blackPlasticMat);
+    hood.position.set(0, 0.027, 0.302);
+    armGroup.add(hood);
+
+    for (const sx of [-0.012, 0.012]) {
+      const wheel = new THREE.Mesh(casterWheelGeo, blackPlasticMat);
+      wheel.position.set(sx, 0.025, 0.302);
+      wheel.castShadow = true;
+      armGroup.add(wheel);
+    }
+
+    group.add(armGroup);
+  }
+
+  // 2. Pistão hidráulico central + capa telescópica + mecanismo basculante
+  const pistonLower = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.032, 0.038, 0.16, 20),
+    blackPlasticMat,
+  );
+  pistonLower.position.y = 0.195;
+  pistonLower.castShadow = true;
+  group.add(pistonLower);
+
+  const pistonUpper = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.026, 0.031, 0.14, 20),
+    blackPlasticMat,
+  );
+  pistonUpper.position.y = 0.33;
+  group.add(pistonUpper);
+
+  const mechBox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.18, 0.055, 0.22),
+    blackPlasticMat,
+  );
+  mechBox.position.set(0, 0.415, -0.01);
+  group.add(mechBox);
+
+  // Duas alavancas inclinadas sob o assento (altura + reclinação, igual à foto!)
+  for (const [lx, lz, rz] of [
+    [-0.14, -0.01, -0.58],
+    [-0.11, -0.075, -0.52],
+  ] as const) {
+    const rod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.005, 0.005, 0.13, 8),
+      chromeMat,
+    );
+    rod.position.set(lx, 0.37, lz);
+    rod.rotation.z = rz;
+    group.add(rod);
+
+    const paddle = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.012, 0.042, 6, 10),
+      blackPlasticMat,
+    );
+    paddle.position.set(lx - 0.045, 0.335, lz);
+    paddle.rotation.z = rz;
+    group.add(paddle);
+  }
+
+  // 3. Apoio de pés retrátil azul sob a frente do assento (detalhe idêntico à foto!)
+  for (const rx of [-0.12, 0.12]) {
+    const rail = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.007, 0.007, 0.34, 10),
+      chromeMat,
+    );
+    rail.rotation.x = Math.PI / 2;
+    rail.position.set(rx, 0.405, 0.08);
+    group.add(rail);
+  }
+  const footBar = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.007, 0.007, 0.26, 10),
+    chromeMat,
+  );
+  footBar.rotation.z = Math.PI / 2;
+  footBar.position.set(0, 0.405, 0.245);
+  group.add(footBar);
+
+  const footrestShape = createRoundedRectShape(0.32, 0.17, 0.04);
+  const footrestGeo = new THREE.ExtrudeGeometry(footrestShape, {
+    depth: 0.042,
+    bevelEnabled: true,
+    bevelSize: 0.014,
+    bevelThickness: 0.014,
+    bevelSegments: 4,
+  });
+  footrestGeo.rotateX(Math.PI / 2);
+  const footrestMesh = new THREE.Mesh(footrestGeo, blueFabricMat);
+  footrestMesh.position.set(0, 0.39, 0.13);
+  footrestMesh.castShadow = true;
+  group.add(footrestMesh);
+
+  // 4. Assento acolchoado arredondado com abas laterais esportivas
+  const seatShape = createRoundedRectShape(0.49, 0.47, 0.09);
+  const seatGeo = new THREE.ExtrudeGeometry(seatShape, {
+    depth: 0.068,
+    bevelEnabled: true,
+    bevelSize: 0.024,
+    bevelThickness: 0.022,
+    bevelSegments: 5,
+  });
+  seatGeo.rotateX(Math.PI / 2);
+  const seatMesh = new THREE.Mesh(seatGeo, blueFabricMat);
+  seatMesh.position.set(0, 0.505, 0.02);
+  seatMesh.castShadow = true;
+  seatMesh.receiveShadow = true;
+  group.add(seatMesh);
+
+  // Superfície superior texturizada com a faixa preta central do assento
+  const seatTopPad = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.45, 0.43),
+    blueSeatTopMat,
+  );
+  seatTopPad.rotation.x = -Math.PI / 2;
+  seatTopPad.position.set(0, 0.529, 0.02);
+  group.add(seatTopPad);
+
+  // Abas laterais arredondadas do assento (bolsters)
+  for (const sx of [-1, 1]) {
+    const bolster = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.048, 0.34, 8, 14),
+      blueFabricMat,
+    );
+    bolster.rotation.x = Math.PI / 2;
+    bolster.rotation.z = sx * 0.14;
+    bolster.position.set(sx * 0.235, 0.51, 0.015);
+    bolster.castShadow = true;
+    group.add(bolster);
+  }
+
+  // 5. Encosto anatômico esportivo com silhueta curva (ombros largos + cintura estreita!)
+  const backGroup = new THREE.Group();
+  backGroup.position.set(0, 0.51, -0.2);
+  backGroup.rotation.x = -0.14; // Leve inclinação confortável pra trás
+
+  const backOutline = new THREE.Shape();
+  backOutline.moveTo(-0.21, 0.0);
+  backOutline.quadraticCurveTo(-0.25, 0.18, -0.22, 0.38);
+  backOutline.quadraticCurveTo(-0.265, 0.51, -0.25, 0.61); // Ombro esquerdo
+  backOutline.quadraticCurveTo(-0.21, 0.71, -0.13, 0.755);
+  backOutline.quadraticCurveTo(0, 0.79, 0.13, 0.755); // Topo arredondado
+  backOutline.quadraticCurveTo(0.21, 0.71, 0.25, 0.61); // Ombro direito
+  backOutline.quadraticCurveTo(0.265, 0.51, 0.22, 0.38);
+  backOutline.quadraticCurveTo(0.25, 0.18, 0.21, 0.0);
+  backOutline.closePath();
+
+  const backGeo = new THREE.ExtrudeGeometry(backOutline, {
+    depth: 0.068,
+    bevelEnabled: true,
+    bevelSize: 0.026,
+    bevelThickness: 0.024,
+    bevelSegments: 5,
+  });
+  backGeo.translate(0, 0, -0.034);
+  const backCore = new THREE.Mesh(backGeo, blueFabricMat);
+  backCore.castShadow = true;
+  backCore.receiveShadow = true;
+  backGroup.add(backCore);
+
+  // Face frontal texturizada com losangos matelassê + faixa "RISE" vertical!
+  const backFaceShape = new THREE.Shape();
+  backFaceShape.moveTo(-0.2, 0.02);
+  backFaceShape.quadraticCurveTo(-0.235, 0.18, -0.205, 0.38);
+  backFaceShape.quadraticCurveTo(-0.245, 0.51, -0.232, 0.6);
+  backFaceShape.quadraticCurveTo(-0.195, 0.695, -0.12, 0.735);
+  backFaceShape.quadraticCurveTo(0, 0.768, 0.12, 0.735);
+  backFaceShape.quadraticCurveTo(0.195, 0.695, 0.232, 0.6);
+  backFaceShape.quadraticCurveTo(0.245, 0.51, 0.205, 0.38);
+  backFaceShape.quadraticCurveTo(0.235, 0.18, 0.2, 0.02);
+  backFaceShape.closePath();
+  const backFaceGeo = new THREE.ShapeGeometry(backFaceShape, 20);
+  // Normaliza UVs de 0..1 pra textura encaixar certinho na silhueta
+  const posAttr = backFaceGeo.attributes.position;
+  if (posAttr) {
+    const uvArr = new Float32Array(posAttr.count * 2);
+    for (let i = 0; i < posAttr.count; i++) {
+      const px = posAttr.getX(i);
+      const py = posAttr.getY(i);
+      uvArr[i * 2] = (px + 0.25) / 0.5;
+      uvArr[i * 2 + 1] = py / 0.78;
+    }
+    backFaceGeo.setAttribute("uv", new THREE.BufferAttribute(uvArr, 2));
+  }
+  const backFace = new THREE.Mesh(backFaceGeo, blueBackFrontMat);
+  backFace.position.z = 0.059;
+  backGroup.add(backFace);
+
+  // Abas laterais curvas do encosto (bolsters esportivos que abraçam as costas)
+  for (const sx of [-1, 1]) {
+    const wingCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(sx * 0.22, 0.06, 0.04),
+      new THREE.Vector3(sx * 0.23, 0.28, 0.05),
+      new THREE.Vector3(sx * 0.255, 0.54, 0.055),
+      new THREE.Vector3(sx * 0.18, 0.7, 0.03),
+    ]);
+    const wingGeo = new THREE.TubeGeometry(wingCurve, 18, 0.042, 12, false);
+    const wing = new THREE.Mesh(wingGeo, blueFabricMat);
+    wing.castShadow = true;
+    backGroup.add(wing);
+
+    // Friso preto externo na borda das asas
+    const trimCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(sx * 0.245, 0.06, 0.015),
+      new THREE.Vector3(sx * 0.255, 0.28, 0.02),
+      new THREE.Vector3(sx * 0.28, 0.54, 0.025),
+      new THREE.Vector3(sx * 0.2, 0.71, 0.008),
+    ]);
+    const trim = new THREE.Mesh(
+      new THREE.TubeGeometry(trimCurve, 16, 0.015, 8, false),
+      blackFabricMat,
+    );
+    backGroup.add(trim);
+  }
+
+  // 6. Almofada de pescoço preta arredondada com logo chama branca da Rise Mode!
+  const neckGeo = new THREE.SphereGeometry(0.14, 22, 16);
+  neckGeo.scale(1.12, 0.74, 0.44);
+  const neckPillow = new THREE.Mesh(neckGeo, blackFabricMat);
+  neckPillow.position.set(0, 0.665, 0.095);
+  neckPillow.castShadow = true;
+  backGroup.add(neckPillow);
+
+  const neckLogoPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.24, 0.15),
+    new THREE.MeshStandardMaterial({
+      map: neckTex,
+      roughness: 0.85,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    }),
+  );
+  neckLogoPlane.position.set(0, 0.665, 0.158);
+  backGroup.add(neckLogoPlane);
+
+  // Elásticos pretos prendendo a almofada no topo do encosto
+  for (const sx of [-0.14, 0.14]) {
+    const strap = new THREE.Mesh(
+      new THREE.BoxGeometry(0.018, 0.026, 0.13),
+      blackFabricMat,
+    );
+    strap.position.set(sx, 0.665, 0.03);
+    backGroup.add(strap);
+  }
+
+  // 7. Almofada lombar preta arredondada com "RISE" branco!
+  const lumbarShape = createRoundedRectShape(0.32, 0.18, 0.055);
+  const lumbarGeo = new THREE.ExtrudeGeometry(lumbarShape, {
+    depth: 0.045,
+    bevelEnabled: true,
+    bevelSize: 0.022,
+    bevelThickness: 0.024,
+    bevelSegments: 5,
+  });
+  const lumbarPillow = new THREE.Mesh(lumbarGeo, blackFabricMat);
+  lumbarPillow.position.set(0, 0.195, 0.068);
+  lumbarPillow.castShadow = true;
+  backGroup.add(lumbarPillow);
+
+  const lumbarLogoPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.29, 0.145),
+    new THREE.MeshStandardMaterial({
+      map: lumbarTex,
+      roughness: 0.85,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    }),
+  );
+  lumbarLogoPlane.position.set(0, 0.195, 0.139);
+  backGroup.add(lumbarLogoPlane);
+
+  group.add(backGroup);
+
+  // 8. Braços ergonômicos curvos com almofada azul arredondada no topo (idênticos à foto!)
+  for (const sx of [-1, 1]) {
+    const armCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(sx * 0.255, 0.48, 0.02),
+      new THREE.Vector3(sx * 0.305, 0.56, 0.08),
+      new THREE.Vector3(sx * 0.31, 0.695, 0.05),
+      new THREE.Vector3(sx * 0.305, 0.695, -0.14),
+      new THREE.Vector3(sx * 0.245, 0.635, -0.22),
+    ]);
+    const armTube = new THREE.Mesh(
+      new THREE.TubeGeometry(armCurve, 22, 0.02, 10, false),
+      blackPlasticMat,
+    );
+    armTube.castShadow = true;
+    group.add(armTube);
+
+    // Pino articulado redondo na curva do braço (detalhe da foto!)
+    const pivot = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.028, 0.028, 0.036, 16),
+      blackPlasticMat,
+    );
+    pivot.rotation.z = Math.PI / 2;
+    pivot.position.set(sx * 0.31, 0.63, 0.065);
+    group.add(pivot);
+
+    // Almofada azul arredondada apoiando o antebraço
+    const armPad = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.032, 0.22, 8, 14),
+      blueFabricMat,
+    );
+    armPad.rotation.x = Math.PI / 2;
+    armPad.scale.set(1.05, 0.68, 1);
+    armPad.position.set(sx * 0.31, 0.722, -0.045);
+    armPad.castShadow = true;
+    group.add(armPad);
+  }
+
+  return group;
+}
+
+/* ==========================================================================
+   2. MOUSE GAMER ARREDONDADO + TECLADO MECÂNICO RGB + MOUSEPAD ARREDONDADO
+   ========================================================================== */
+
+function createKeyboardTexture(aniso: number): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 192;
+  const ctx = c.getContext("2d")!;
+
+  ctx.fillStyle = "#151822";
+  ctx.fillRect(0, 0, 512, 192);
+
+  // Backlight RGB suave por trás das teclas
+  const rgb = ctx.createLinearGradient(0, 0, 512, 0);
+  rgb.addColorStop(0, "rgba(56, 189, 248, 0.65)");
+  rgb.addColorStop(0.5, "rgba(168, 85, 247, 0.65)");
+  rgb.addColorStop(1, "rgba(34, 211, 238, 0.65)");
+  ctx.fillStyle = rgb;
+  ctx.fillRect(14, 14, 484, 164);
+
+  // Fileiras de teclas mecânicas escuras com destaque WASD
+  const rows = 5;
+  const cols = 15;
+  const padX = 18;
+  const padY = 18;
+  const cellW = (512 - padX * 2) / cols;
+  const cellH = (192 - padY * 2) / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let col = 0; col < cols; col++) {
+      if (r === 4 && col >= 4 && col <= 9) {
+        if (col === 4) {
+          // Barra de espaço
+          ctx.fillStyle = "#1e2330";
+          ctx.beginPath();
+          ctx.roundRect(padX + col * cellW + 2, padY + r * cellH + 2, cellW * 6 - 4, cellH - 4, 4);
+          ctx.fill();
+        }
+        continue;
+      }
+      const isWasd = (r === 1 && col === 2) || (r === 2 && (col === 1 || col === 2 || col === 3));
+      ctx.fillStyle = isWasd ? "#233c5c" : "#1b1f2b";
+      ctx.beginPath();
+      ctx.roundRect(padX + col * cellW + 2, padY + r * cellH + 2, cellW - 4, cellH - 4, 4);
+      ctx.fill();
+      // Mini legenda luminosa no centro da tecla
+      ctx.fillStyle = isWasd ? "#38bdf8" : "rgba(210, 230, 255, 0.45)";
+      ctx.fillRect(padX + col * cellW + cellW * 0.36, padY + r * cellH + cellH * 0.42, cellW * 0.28, 3);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  configureTex(tex, aniso);
+  return tex;
+}
+
+/** Constrói Mousepad arredondado + Teclado Mecânico + Mouse Gamer 3D arredondado (espaço local da mesa). */
+export function buildRoundedDeskPeripherals3D(aniso = 4): THREE.Group {
+  const group = new THREE.Group();
+
+  // 1. Mousepad arredondado com borda costurada
+  const padShape = createRoundedRectShape(0.32, 0.86, 0.032);
+  const padGeo = new THREE.ExtrudeGeometry(padShape, {
+    depth: 0.005,
+    bevelEnabled: true,
+    bevelSize: 0.002,
+    bevelThickness: 0.002,
+    bevelSegments: 3,
+  });
+  padGeo.rotateX(Math.PI / 2);
+  const pad = new THREE.Mesh(
+    padGeo,
+    new THREE.MeshStandardMaterial({ color: 0x131620, roughness: 0.92, metalness: 0.05 }),
+  );
+  pad.position.set(-0.14, 0.789, -0.11);
+  pad.receiveShadow = true;
+  group.add(pad);
+
+  // 2. Teclado mecânico gamer arredondado + faixa RGB embaixo
+  const kbGroup = new THREE.Group();
+  kbGroup.position.set(-0.14, 0.793, -0.2);
+
+  const kbShape = createRoundedRectShape(0.148, 0.43, 0.014);
+  const kbBodyGeo = new THREE.ExtrudeGeometry(kbShape, {
+    depth: 0.015,
+    bevelEnabled: true,
+    bevelSize: 0.004,
+    bevelThickness: 0.004,
+    bevelSegments: 3,
+  });
+  kbBodyGeo.rotateX(Math.PI / 2);
+  const kbBody = new THREE.Mesh(
+    kbBodyGeo,
+    new THREE.MeshStandardMaterial({ color: 0x1a1e29, roughness: 0.42, metalness: 0.45 }),
+  );
+  kbBody.position.y = 0.018;
+  kbBody.castShadow = true;
+  kbGroup.add(kbBody);
+
+  // Top face com teclas mecânicas + backlight RGB
+  const kbTex = createKeyboardTexture(aniso);
+  const kbTop = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.415, 0.136),
+    new THREE.MeshStandardMaterial({
+      map: kbTex,
+      emissive: 0xffffff,
+      emissiveMap: kbTex,
+      emissiveIntensity: 0.55,
+      roughness: 0.55,
+    }),
+  );
+  kbTop.rotation.x = -Math.PI / 2;
+  kbTop.rotation.z = -Math.PI / 2;
+  kbTop.position.y = 0.0235;
+  kbGroup.add(kbTop);
+
+  // Filete RGB inferior do teclado
+  const kbGlow = new THREE.Mesh(
+    new THREE.BoxGeometry(0.15, 0.004, 0.43),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+  );
+  kbGlow.position.y = 0.003;
+  kbGroup.add(kbGlow);
+  group.add(kbGroup);
+
+  // 3. MOUSE GAMER ERGONÔMICO ARREDONDADO (esculpido igual um mouse real!)
+  const mouseGroup = new THREE.Group();
+  mouseGroup.position.set(-0.14, 0.79, 0.16);
+  // Orientado apontando pro monitor (+X local da mesa)
+  mouseGroup.rotation.y = Math.PI / 2;
+
+  // Casco ergonômico arredondado (meia esfera esculpida em formato de gota/palma!)
+  const shellGeo = new THREE.SphereGeometry(0.056, 26, 18, 0, Math.PI * 2, 0, Math.PI * 0.52);
+  const sPos = shellGeo.attributes.position;
+  if (sPos) {
+    for (let i = 0; i < sPos.count; i++) {
+      let vx = sPos.getX(i);
+      let vy = sPos.getY(i);
+      let vz = sPos.getZ(i);
+      // Estica no comprimento (Z), afina largura (X) e achata a altura (Y)
+      vx *= 0.64;
+      vz *= 1.12;
+      vy *= 0.62;
+      // Parte frontal (+Z) desce mais suave e afunila levemente; traseira (-Z) é mais arredondada pra palma
+      if (vz > 0) {
+        vy *= 1 - (vz / 0.075) * 0.32;
+        vx *= 1 - (vz / 0.095) * 0.12;
+      } else {
+        vx *= 1 + Math.sin(Math.min(1, Math.abs(vz) / 0.062) * Math.PI) * 0.06;
+      }
+      // Cintura anatômica suave nas laterais (grip do polegar!)
+      const waist = Math.exp(-Math.pow((vz - 0.006) / 0.025, 2));
+      vx *= 1 - waist * 0.08;
+      sPos.setXYZ(i, vx, vy, vz);
+    }
+  }
+  shellGeo.computeVertexNormals();
+
+  const mouseShellMat = new THREE.MeshStandardMaterial({
+    color: 0x1b1f2b,
+    roughness: 0.32,
+    metalness: 0.25,
+  });
+  const mouseShell = new THREE.Mesh(shellGeo, mouseShellMat);
+  mouseShell.position.y = 0.005;
+  mouseShell.castShadow = true;
+  mouseGroup.add(mouseShell);
+
+  // Base arredondada inferior + faixa RGB neon contornando a base do mouse
+  const baseRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.036, 0.0032, 10, 28),
+    new THREE.MeshBasicMaterial({ color: 0xa855f7 }),
+  );
+  baseRing.rotation.x = Math.PI / 2;
+  baseRing.scale.set(0.92, 1.62, 1);
+  baseRing.position.set(0, 0.004, -0.002);
+  mouseGroup.add(baseRing);
+
+  // Rodinha de scroll luminosa entre os botões esquerdo e direito
+  const scrollWheel = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0095, 0.0095, 0.007, 16),
+    new THREE.MeshStandardMaterial({
+      color: 0x11131a,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.9,
+      roughness: 0.3,
+    }),
+  );
+  scrollWheel.rotation.z = Math.PI / 2;
+  scrollWheel.position.set(0, 0.026, 0.032);
+  mouseGroup.add(scrollWheel);
+
+  // Vinco sutil separando os cliques esquerdo/direito + logo RGB na traseira da palma
+  const clickSeam = new THREE.Mesh(
+    new THREE.BoxGeometry(0.0018, 0.003, 0.036),
+    new THREE.MeshBasicMaterial({ color: 0x0b0d12 }),
+  );
+  clickSeam.position.set(0, 0.0265, 0.038);
+  mouseGroup.add(clickSeam);
+
+  const palmLogo = new THREE.Mesh(
+    new THREE.CircleGeometry(0.0075, 16),
+    new THREE.MeshBasicMaterial({ color: 0xa855f7 }),
+  );
+  palmLogo.rotation.x = -Math.PI / 2 - 0.25;
+  palmLogo.position.set(0, 0.0335, -0.025);
+  mouseGroup.add(palmLogo);
+
+  // Dois botõezinhos laterais arredondados de polegar
+  for (const bz of [0.004, 0.022]) {
+    const sideBtn = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.0025, 0.008, 4, 8),
+      new THREE.MeshStandardMaterial({ color: 0x343a4c, roughness: 0.35, metalness: 0.4 }),
+    );
+    sideBtn.rotation.x = Math.PI / 2;
+    sideBtn.position.set(0.031, 0.017, bz);
+    mouseGroup.add(sideBtn);
+  }
+
+  group.add(mouseGroup);
+  return group;
+}
+
+/* ==========================================================================
+   3. LIVRO 3D INTERATIVO ("GUIA DO QUARTO 3D") COM PÁGINAS ILUSTRADAS!
+   ========================================================================== */
+
+export const GUIDE_BOOK_SPREAD_COUNT = 5;
+
+interface BookPageContent {
+  pageNum: number;
+  badge: string;
+  title: string;
+  accent: string;
+  artKind:
+    | "move"
+    | "cases"
+    | "open-case"
+    | "shelves"
+    | "posters"
+    | "figures"
+    | "pc-light"
+    | "furniture"
+    | "cloud"
+    | "shortcuts";
+  highlights: Array<{ icon: string; heading: string; desc: string }>;
+  footerTip: string;
+}
+
+const GUIDE_SPREADS: Array<[BookPageContent, BookPageContent]> = [
+  [
+    {
+      pageNum: 1,
+      badge: "CAPÍTULO 1 · EXPLORAÇÃO",
+      title: "Andar e Olhar pelo Quarto",
+      accent: "#f59e0b",
+      artKind: "move",
+      highlights: [
+        { icon: "⌨", heading: "No PC: W A S D + E / Q", desc: "Ande livremente pelo quarto e suba ou desça a câmera." },
+        { icon: "🖱", heading: "Arraste o fundo pra olhar 360°", desc: "Gire a visão pra qualquer parede, teto, mesa ou porta." },
+        { icon: "📱", heading: "No Celular: 2 Joysticks + Pinça", desc: "Esquerdo anda, direito gira 360° e pinça com 2 dedos aproxima." },
+      ],
+      footerTip: "Dica: passe o mouse nos objetos pra ver o brilho verde editável!",
+    },
+    {
+      pageNum: 2,
+      badge: "CAPÍTULO 2 · COLEÇÃO",
+      title: "Guardar e Organizar Jogos",
+      accent: "#38bdf8",
+      artKind: "cases",
+      highlights: [
+        { icon: "➕", heading: "Botão “+ Guardar jogo”", desc: "Coloque seus jogos zerados ou cadastre jogos em “Quero zerar”." },
+        { icon: "✋", heading: "Arraste direto na prateleira", desc: "Deslize caixinhas livremente, junte lado a lado ou deixe espaço." },
+        { icon: "📐", heading: "4 Poses + Empilhar Deitadas", desc: "De lombada, meio de lado, vitrine ou empilhadas na tábua!" },
+      ],
+      footerTip: "Cada console tem proporção real: PS1, PS2, Switch, SNES, GBA e mais!",
+    },
+  ],
+  [
+    {
+      pageNum: 3,
+      badge: "CAPÍTULO 3 · MÍDIA FÍSICA",
+      title: "Abrir Caixinha, CDs e Fitas",
+      accent: "#a855f7",
+      artKind: "open-case",
+      highlights: [
+        { icon: "🔎", heading: "Clique na caixinha pra pegar na mão", desc: "Gire em 360° bem de perto com capa, lombada e contracapa HD." },
+        { icon: "💿", heading: "Abra a caixa e puxe o disco/fita", desc: "Cartuchos reais de SNES/N64/GBA/Switch e CDs/DVDs fininhos!" },
+        { icon: "📀", heading: "Multi-discos inteligentes (IA)", desc: "Jogos de PS1/PS2 com 2, 3 ou 4 discos ganham estojo próprio!" },
+      ],
+      footerTip: "Dica: clique no CD dentro da caixa aberta pra puxá-lo direto pra mão!",
+    },
+    {
+      pageNum: 4,
+      badge: "CAPÍTULO 4 · ESTANTES",
+      title: "Plaquinhas, Divisórias e Estantes",
+      accent: "#10b981",
+      artKind: "shelves",
+      highlights: [
+        { icon: "🏷", heading: "Clique na frente da prateleira", desc: "Escreva plaquinhas (ex.: “Jogos de PS2”) com vários estilos." },
+        { icon: "📏", heading: "Clique em cima da tábua", desc: "Coloque divisórias arrastáveis, estique a estante ou mude o estilo." },
+        { icon: "🪵", heading: "Crie novas estantes livres", desc: "Coloque estantes extras até no meio do quarto com 6 acabamentos!" },
+      ],
+      footerTip: "Use Q e E pra girar a nova estante antes de clicar no chão!",
+    },
+  ],
+  [
+    {
+      pageNum: 5,
+      badge: "CAPÍTULO 5 · PAREDES & PORTA",
+      title: "Pôsteres, Quadros e Porta",
+      accent: "#ec4899",
+      artKind: "posters",
+      highlights: [
+        { icon: "🖼", heading: "Clique em qualquer parede ou na porta", desc: "Escolha tamanho, moldura e luz dedicada — até atrás da porta!" },
+        { icon: "🌐", heading: "Google Imagens ou Foto do PC", desc: "Busque dezenas de artes reais ou envie imagem do seu aparelho." },
+        { icon: "✨", heading: "Criar pôster exclusivo com IA", desc: "Descreva qualquer cena e arraste o quadro pela parede depois!" },
+      ],
+      footerTip: "Todas as imagens de pôsteres passam por tratamento automático em HD!",
+    },
+    {
+      pageNum: 6,
+      badge: "CAPÍTULO 6 · COLECIONÁVEIS",
+      title: "Action Figures 3D em HD",
+      accent: "#f97316",
+      artKind: "figures",
+      highlights: [
+        { icon: "🗿", heading: "Botão “Figure 3D” ou clique num boneco", desc: "Busque qualquer personagem na web, envie foto ou cole um link." },
+        { icon: "⚡", heading: "Recorte HD 1024px automático", desc: "Fundo removido e nitidez melhorada automaticamente em 3D!" },
+        { icon: "🎯", heading: "Coloque em qualquer lugar", desc: "Na mesa do PC, prateleiras, criado-mudo ou topo das estantes." },
+      ],
+      footerTip: "Clique em qualquer Action Figure pra inspecionar em 360° e ajustar tamanho!",
+    },
+  ],
+  [
+    {
+      pageNum: 7,
+      badge: "CAPÍTULO 7 · AMBIENTE",
+      title: "PC Gamer e Iluminação",
+      accent: "#06b6d4",
+      artKind: "pc-light",
+      highlights: [
+        { icon: "🖥", heading: "Clique na tela do monitor", desc: "Troque o papel de parede HD, a cor do brilho e a barra com hora real." },
+        { icon: "💡", heading: "Botão “Luz” no topo", desc: "Regule o brilho do quarto, a força dos LEDs e escolha entre 6 cores." },
+        { icon: "📖", heading: "Este Livro Guia sempre na mesa", desc: "Clique nele quando quiser reler qualquer recurso do seu quarto!" },
+      ],
+      footerTip: "O relógio no canto do PC acompanha a hora real do seu dispositivo!",
+    },
+    {
+      pageNum: 8,
+      badge: "CAPÍTULO 8 · LAYOUT LIVRE",
+      title: "Mude Todos os Móveis de Lugar",
+      accent: "#84cc16",
+      artKind: "furniture",
+      highlights: [
+        { icon: "🛏", heading: "Cama, Criado-mudo, Mesa e Cadeira", desc: "Passe o mouse em qualquer móvel e clique pra mover ou girar!" },
+        { icon: "🔄", heading: "Gire com Q / E ou nos botões", desc: "Encaixe na parede ou no meio do quarto com proteção anti-colisão." },
+        { icon: "🧲", heading: "Objetos da mesa acompanham!", desc: "Ao mover a Mesa do PC, o monitor, livro e Action Figures vão juntos!" },
+      ],
+      footerTip: "Você pode restaurar o layout original quando quiser no menu do móvel!",
+    },
+  ],
+  [
+    {
+      pageNum: 9,
+      badge: "CAPÍTULO 9 · NUVEM & CELULAR",
+      title: "Salvo na Sua Conta Sempre",
+      accent: "#6366f1",
+      artKind: "cloud",
+      highlights: [
+        { icon: "☁", heading: "Sincronização automática na conta", desc: "Tudo fica salvo na nuvem: abra no PC ou celular e está igualzinho!" },
+        { icon: "🚀", heading: "Qualidade adaptativa no celular", desc: "O motor 3D se adapta sozinho à potência do celular pra rodar liso." },
+        { icon: "⛶", heading: "Modo Tela Cheia (Fullscreen)", desc: "Expanda o quarto pra ocupar toda a tela e mergulhar na coleção." },
+      ],
+      footerTip: "O selo “Salvo na conta” no topo confirma que tudo está seguro na nuvem!",
+    },
+    {
+      pageNum: 10,
+      badge: "CAPÍTULO 10 · RESUMO",
+      title: "Atalhos Rápidos de Ouro",
+      accent: "#eab308",
+      artKind: "shortcuts",
+      highlights: [
+        { icon: "🟢", heading: "Brilho Verde = Pode Editar!", desc: "Sempre que algo acender em verde ao passar o mouse, dá pra clicar!" },
+        { icon: "🎯", heading: "Botão “Tutorial” Guiado ao Vivo", desc: "A câmera te leva até cada objeto e aponta exatamente onde clicar!" },
+        { icon: "🎮", heading: "Monte o quarto gamer dos sonhos", desc: "Misture jogos, pôsteres, estantes, figures e móveis do seu jeito!" },
+      ],
+      footerTip: "Fim do guia — clique em “Fechar livro” pra voltar pro seu quarto!",
+    },
+  ],
+];
+
+function drawPageIllustration(
+  ctx: CanvasRenderingContext2D,
+  kind: BookPageContent["artKind"],
+  accent: string,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+) {
+  ctx.save();
+  // Moldura ilustrada em fundo escuro elegante pra destacar os ícones/diagramas
+  const bg = ctx.createLinearGradient(x, y, x + w, y + h);
+  bg.addColorStop(0, "#141a2e");
+  bg.addColorStop(1, "#1e2742");
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 24);
+  ctx.fill();
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+
+  if (kind === "move") {
+    // Teclas WASD desenhadas + ícone de mouse/joystick
+    const keys = [
+      { k: "W", kx: cx - 180, ky: cy - 42 },
+      { k: "A", kx: cx - 238, ky: cy + 16 },
+      { k: "S", kx: cx - 180, ky: cy + 16 },
+      { k: "D", kx: cx - 122, ky: cy + 16 },
+      { k: "Q", kx: cx - 238, ky: cy - 42 },
+      { k: "E", kx: cx - 122, ky: cy - 42 },
+    ];
+    for (const item of keys) {
+      ctx.fillStyle = item.k === "Q" || item.k === "E" ? "#263354" : "#2f3d63";
+      ctx.beginPath();
+      ctx.roundRect(item.kx - 24, item.ky - 24, 48, 48, 10);
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.fillStyle = "#fff";
+      ctx.font = "800 24px 'Segoe UI', sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(item.k, item.kx, item.ky + 1);
+    }
+    // 2 joysticks mobile à direita
+    for (const [jx, lbl] of [
+      [cx + 80, "ANDAR"],
+      [cx + 210, "360°"],
+    ] as const) {
+      ctx.strokeStyle = "rgba(255,255,255,0.35)";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(jx, cy - 4, 44, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(jx + 10, cy - 10, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#dbeafe";
+      ctx.font = "700 16px 'Segoe UI', sans-serif";
+      ctx.fillText(lbl, jx, cy + 62);
+    }
+  } else if (kind === "cases") {
+    // Prateleira com caixinhas em 4 poses: lombada, inclinada, vitrine e pilha deitada!
+    ctx.fillStyle = "#5c3921";
+    ctx.fillRect(x + 40, y + h - 42, w - 80, 16);
+    const colors = ["#2563eb", "#10b981", "#f59e0b", "#ef4444"];
+    for (let i = 0; i < 4; i++) {
+      ctx.fillStyle = colors[i]!;
+      ctx.beginPath();
+      ctx.roundRect(x + 70 + i * 26, y + 66, 20, 114, 4);
+      ctx.fill();
+    }
+    // Caixinha vitrine frontal
+    ctx.fillStyle = "#38bdf8";
+    ctx.beginPath();
+    ctx.roundRect(cx - 50, y + 54, 92, 126, 8);
+    ctx.fill();
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(cx - 42, y + 66, 76, 82);
+    ctx.fillStyle = "#fde68a";
+    ctx.font = "800 18px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("3D", cx - 4, y + 114);
+    // Pilha de caixinhas deitadas
+    for (let s = 0; s < 3; s++) {
+      ctx.fillStyle = s % 2 === 0 ? "#a855f7" : "#ec4899";
+      ctx.beginPath();
+      ctx.roundRect(cx + 95, y + h - 68 - s * 26, 120, 22, 5);
+      ctx.fill();
+    }
+  } else if (kind === "open-case") {
+    // Caixinha aberta com CD brilhante à direita e cartucho retrô ao lado
+    ctx.fillStyle = "#1d4ed8";
+    ctx.beginPath();
+    ctx.roundRect(cx - 170, y + 36, 130, 152, 10);
+    ctx.roundRect(cx - 32, y + 36, 130, 152, 10);
+    ctx.fill();
+    ctx.strokeStyle = "#93c5fd";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    // CD brilhante
+    const cdG = ctx.createRadialGradient(cx + 33, cy, 8, cx + 33, cy, 52);
+    cdG.addColorStop(0, "#ffffff");
+    cdG.addColorStop(0.3, "#38bdf8");
+    cdG.addColorStop(0.7, "#c084fc");
+    cdG.addColorStop(1, "#e2e8f0");
+    ctx.fillStyle = cdG;
+    ctx.beginPath();
+    ctx.arc(cx + 33, cy, 50, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath();
+    ctx.arc(cx + 33, cy, 12, 0, Math.PI * 2);
+    ctx.fill();
+    // Cartucho
+    ctx.fillStyle = "#94a3b8";
+    ctx.beginPath();
+    ctx.roundRect(cx + 128, y + 66, 98, 96, 10);
+    ctx.fill();
+    ctx.fillStyle = "#f59e0b";
+    ctx.fillRect(cx + 142, y + 84, 70, 56);
+  } else if (kind === "shelves") {
+    // Estante com plaquinha dourada + divisória + setas de esticar!
+    ctx.strokeStyle = "#8c5a34";
+    ctx.lineWidth = 10;
+    ctx.strokeRect(cx - 150, y + 34, 300, 154);
+    ctx.fillStyle = "#8c5a34";
+    ctx.fillRect(cx - 150, y + 108, 300, 12);
+    // Plaquinha dourada
+    ctx.fillStyle = "#f59e0b";
+    ctx.beginPath();
+    ctx.roundRect(cx - 72, y + 103, 144, 24, 6);
+    ctx.fill();
+    ctx.fillStyle = "#1e1b4b";
+    ctx.font = "800 15px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("JOGOS DE PS2", cx, y + 120);
+    // Divisória
+    ctx.fillStyle = "#34d399";
+    ctx.fillRect(cx + 38, y + 40, 10, 68);
+    // Setas de esticar nas laterais
+    ctx.fillStyle = "#34d399";
+    ctx.font = "800 34px 'Segoe UI', sans-serif";
+    ctx.fillText("◀", cx - 186, cy + 8);
+    ctx.fillText("▶", cx + 186, cy + 8);
+  } else if (kind === "posters") {
+    // Quadro iluminado na parede + porta com pôster atrás!
+    ctx.fillStyle = "#ec4899";
+    ctx.fillRect(cx - 145, y + 32, 130, 8);
+    ctx.fillStyle = "#1f2937";
+    ctx.strokeStyle = "#f472b6";
+    ctx.lineWidth = 6;
+    ctx.fillRect(cx - 150, y + 48, 140, 138);
+    ctx.strokeRect(cx - 150, y + 48, 140, 138);
+    ctx.fillStyle = "#fde047";
+    ctx.font = "800 22px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("✨ IA HD", cx - 80, y + 122);
+    // Porta com pôster
+    ctx.fillStyle = "#5b3720";
+    ctx.fillRect(cx + 56, y + 32, 112, 162);
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillRect(cx + 76, y + 54, 72, 92);
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath();
+    ctx.arc(cx + 150, y + 116, 6, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (kind === "figures") {
+    // Pedestal iluminado com estatueta estilizada e anel 360°
+    ctx.strokeStyle = "rgba(249, 115, 22, 0.55)";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.ellipse(cx, y + h - 42, 110, 26, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath();
+    ctx.ellipse(cx, y + h - 48, 72, 18, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    // Silhueta bonequinho HD
+    ctx.fillStyle = "#fb923c";
+    ctx.beginPath();
+    ctx.arc(cx, y + 76, 34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.roundRect(cx - 28, y + 106, 56, 58, 18);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.font = "800 18px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("HD 360°", cx, y + 82);
+  } else if (kind === "pc-light") {
+    // Monitor brilhante com relógio + controle de luz
+    const screenG = ctx.createLinearGradient(cx - 140, y + 40, cx + 80, y + 150);
+    screenG.addColorStop(0, "#0ea5e9");
+    screenG.addColorStop(1, "#7c3aed");
+    ctx.fillStyle = screenG;
+    ctx.beginPath();
+    ctx.roundRect(cx - 165, y + 40, 210, 120, 12);
+    ctx.fill();
+    ctx.strokeStyle = "#e2e8f0";
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    ctx.fillStyle = "#fff";
+    ctx.font = "800 22px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("18:45", cx - 60, y + 108);
+    // Sol / brilho à direita
+    ctx.fillStyle = "#fde047";
+    ctx.beginPath();
+    ctx.arc(cx + 135, cy, 34, 0, Math.PI * 2);
+    ctx.fill();
+    for (let a = 0; a < 8; a++) {
+      const ang = (a / 8) * Math.PI * 2;
+      ctx.strokeStyle = "#fde047";
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(cx + 135 + Math.cos(ang) * 44, cy + Math.sin(ang) * 44);
+      ctx.lineTo(cx + 135 + Math.cos(ang) * 58, cy + Math.sin(ang) * 58);
+      ctx.stroke();
+    }
+  } else if (kind === "furniture") {
+    // Planta baixa estilizada com Cama, Mesa, Cadeira e setas verdes de mover!
+    ctx.strokeStyle = "rgba(132, 204, 22, 0.5)";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(x + 48, y + 26, w - 96, h - 52);
+    // Cama
+    ctx.fillStyle = "#3b82f6";
+    ctx.beginPath();
+    ctx.roundRect(x + 70, y + 48, 92, 118, 10);
+    ctx.fill();
+    // Mesa + Cadeira
+    ctx.fillStyle = "#854d0e";
+    ctx.beginPath();
+    ctx.roundRect(x + w - 160, y + 48, 72, 118, 8);
+    ctx.fill();
+    ctx.fillStyle = "#2563eb";
+    ctx.beginPath();
+    ctx.arc(x + w - 200, cy, 26, 0, Math.PI * 2);
+    ctx.fill();
+    // Setas verdes no centro
+    ctx.fillStyle = "#84cc16";
+    ctx.font = "800 32px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("✥ Q/E", cx - 10, cy + 10);
+  } else if (kind === "cloud") {
+    // Nuvem brilhante conectando PC e celular
+    ctx.fillStyle = "#818cf8";
+    ctx.beginPath();
+    ctx.arc(cx - 34, cy - 10, 34, 0, Math.PI * 2);
+    ctx.arc(cx + 6, cy - 26, 44, 0, Math.PI * 2);
+    ctx.arc(cx + 52, cy - 8, 30, 0, Math.PI * 2);
+    ctx.fillRect(cx - 34, cy - 12, 86, 36);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.font = "800 22px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("✓ SALVO NA CONTA", cx + 6, y + h - 30);
+  } else {
+    // Shortcuts / Destaque verde
+    ctx.strokeStyle = "#22c55e";
+    ctx.lineWidth = 6;
+    ctx.fillStyle = "rgba(34, 197, 94, 0.16)";
+    ctx.beginPath();
+    ctx.roundRect(cx - 170, y + 44, 340, 128, 18);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#86efac";
+    ctx.font = "800 28px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("● BRILHO VERDE = CLIQUE!", cx, cy + 10);
+  }
+
+  ctx.restore();
+}
+
+function drawBookPageCanvas(canvas: HTMLCanvasElement, page: BookPageContent, isLeft: boolean) {
+  canvas.width = 1024;
+  canvas.height = 1024;
+  const ctx = canvas.getContext("2d")!;
+
+  // Papel creme editorial aconchegante com leve sombra na lombada
+  const paperG = ctx.createLinearGradient(0, 0, 1024, 0);
+  if (isLeft) {
+    paperG.addColorStop(0, "#f5efe2");
+    paperG.addColorStop(0.88, "#fbf8f1");
+    paperG.addColorStop(1, "#dfd5c3");
+  } else {
+    paperG.addColorStop(0, "#dfd5c3");
+    paperG.addColorStop(0.12, "#fbf8f1");
+    paperG.addColorStop(1, "#f5efe2");
+  }
+  ctx.fillStyle = paperG;
+  ctx.fillRect(0, 0, 1024, 1024);
+
+  // Moldura fina editorial
+  ctx.strokeStyle = "rgba(120, 95, 62, 0.28)";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(46, 46, 932, 932);
+
+  // Badge superior colorido
+  ctx.fillStyle = page.accent;
+  ctx.beginPath();
+  ctx.roundRect(76, 76, 430, 42, 21);
+  ctx.fill();
+  ctx.fillStyle = "#0f172a";
+  ctx.font = "800 22px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(page.badge, 100, 98);
+
+  // Número da página no canto superior oposto
+  ctx.fillStyle = "#7c6a52";
+  ctx.font = "700 26px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "right";
+  ctx.fillText(`Pág. ${page.pageNum} / ${GUIDE_BOOK_SPREAD_COUNT * 2}`, 946, 98);
+
+  // Título principal
+  ctx.fillStyle = "#181d30";
+  ctx.font = "900 46px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillText(page.title, 76, 174);
+
+  // Ilustração visual grande da página!
+  drawPageIllustration(ctx, page.artKind, page.accent, 76, 214, 872, 224);
+
+  // 3 cartões visuais super claros (ícone + título + 1 linha direta)
+  let cy = 472;
+  for (const h of page.highlights) {
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.roundRect(76, cy, 872, 128, 18);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(24, 29, 48, 0.12)";
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Ícone à esquerda
+    ctx.fillStyle = page.accent + "26";
+    ctx.beginPath();
+    ctx.roundRect(96, cy + 20, 88, 88, 16);
+    ctx.fill();
+    ctx.fillStyle = "#181d30";
+    ctx.font = "700 42px 'Segoe UI Emoji', 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(h.icon, 140, cy + 66);
+
+    // Texto limpo e bem legível
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#141a32";
+    ctx.font = "800 30px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText(h.heading, 206, cy + 48);
+
+    ctx.fillStyle = "#475569";
+    ctx.font = "600 24px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText(h.desc, 206, cy + 92);
+
+    cy += 146;
+  }
+
+  // Rodapé com dica dourada
+  ctx.fillStyle = "#fef3c7";
+  ctx.beginPath();
+  ctx.roundRect(76, 912, 872, 50, 14);
+  ctx.fill();
+  ctx.fillStyle = "#92400e";
+  ctx.font = "700 22px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(page.footerTip, 512, 938);
+}
+
+function createBookCoverTexture(aniso: number): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 700;
+  const ctx = c.getContext("2d")!;
+
+  // Capa dura couro azul-noite com detalhes dourados!
+  const g = ctx.createLinearGradient(0, 0, 512, 700);
+  g.addColorStop(0, "#172554");
+  g.addColorStop(0.5, "#1e1b4b");
+  g.addColorStop(1, "#0f172a");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 512, 700);
+
+  // Moldura dupla dourada
+  ctx.strokeStyle = "#f59e0b";
+  ctx.lineWidth = 6;
+  ctx.strokeRect(28, 28, 456, 644);
+  ctx.strokeStyle = "rgba(251, 191, 36, 0.45)";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(42, 42, 428, 616);
+
+  // Medalhão central dourado
+  ctx.fillStyle = "rgba(245, 158, 11, 0.16)";
+  ctx.beginPath();
+  ctx.arc(256, 250, 92, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#fbbf24";
+  ctx.lineWidth = 5;
+  ctx.stroke();
+
+  ctx.fillStyle = "#fde68a";
+  ctx.font = "800 72px 'Segoe UI Emoji', sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("🎮", 256, 254);
+
+  // Título em ouro
+  ctx.fillStyle = "#fde68a";
+  ctx.font = "900 44px 'Segoe UI', system-ui, sans-serif";
+  ctx.fillText("GUIA DO", 256, 412);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "900 48px 'Segoe UI', system-ui, sans-serif";
+  ctx.fillText("QUARTO 3D", 256, 468);
+
+  ctx.fillStyle = "#cbd5e1";
+  ctx.font = "600 22px 'Segoe UI', system-ui, sans-serif";
+  ctx.fillText("Manual Completo Ilustrado", 256, 535);
+  ctx.fillStyle = "#fbbf24";
+  ctx.font = "700 20px 'Segoe UI', system-ui, sans-serif";
+  ctx.fillText("Clique pra abrir e ler!", 256, 612);
+
+  const tex = new THREE.CanvasTexture(c);
+  configureTex(tex, aniso);
+  return tex;
+}
+
+export interface GuideBook3DHandle {
+  root: THREE.Group;
+  hitMeshes: THREE.Object3D[];
+  setOpenProgress: (open01: number) => void;
+  setSpread: (spreadIndex: number) => void;
+  triggerPageFlip: (dir: 1 | -1) => void;
+  tick: (dt: number) => void;
+  dispose: () => void;
+}
+
+/** Constrói o Livro Guia 3D articulado (capa que abre em 3D + páginas ilustradas + animação de virar folha!). */
+export function buildInteractiveGuideBook3D(aniso = 4): GuideBook3DHandle {
+  const root = new THREE.Group();
+  const pageW = 0.21;
+  const pageH = 0.285;
+  const coverThick = 0.008;
+  const blockThick = 0.015;
+
+  const coverTex = createBookCoverTexture(aniso);
+  const leatherMat = new THREE.MeshStandardMaterial({
+    color: 0x162044,
+    roughness: 0.55,
+    metalness: 0.18,
+  });
+  const frontCoverFaceMat = new THREE.MeshStandardMaterial({
+    map: coverTex,
+    roughness: 0.45,
+    metalness: 0.16,
+  });
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    roughness: 0.28,
+    metalness: 0.78,
+  });
+  const paperEdgeMat = new THREE.MeshStandardMaterial({
+    color: 0xefe7d6,
+    roughness: 0.88,
+  });
+
+  // Canvases das páginas esquerda e direita
+  const leftCanvas = document.createElement("canvas");
+  const rightCanvas = document.createElement("canvas");
+  drawBookPageCanvas(leftCanvas, GUIDE_SPREADS[0]![0], true);
+  drawBookPageCanvas(rightCanvas, GUIDE_SPREADS[0]![1], false);
+
+  const leftTex = new THREE.CanvasTexture(leftCanvas);
+  const rightTex = new THREE.CanvasTexture(rightCanvas);
+  configureTex(leftTex, aniso);
+  configureTex(rightTex, aniso);
+
+  const leftPageMat = new THREE.MeshStandardMaterial({
+    map: leftTex,
+    roughness: 0.84,
+    metalness: 0.02,
+  });
+  const rightPageMat = new THREE.MeshStandardMaterial({
+    map: rightTex,
+    roughness: 0.84,
+    metalness: 0.02,
+  });
+
+  // Tudo articulado a partir da lombada em x = 0!
+  // Quando fechado: capa traseira em y = 0, páginas acima, capa frontal em cima (y = blockThick*2 + coverThick).
+  const spineGroup = new THREE.Group();
+  root.add(spineGroup);
+
+  // Lombada arredondada dourada/azul
+  const spine = new THREE.Mesh(
+    new THREE.BoxGeometry(0.014, blockThick * 2 + coverThick * 2, pageH + 0.012),
+    leatherMat,
+  );
+  spine.position.set(-0.005, blockThick + coverThick, 0);
+  spine.castShadow = true;
+  spineGroup.add(spine);
+
+  for (const rz of [-0.09, 0, 0.09]) {
+    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.017, 0.006, 0.008), goldMat);
+    rib.position.set(-0.005, blockThick + coverThick, rz);
+    spineGroup.add(rib);
+  }
+
+  // Metade DIREITA (base fixa: capa traseira + bloco direito de páginas + página direita ilustrada)
+  const rightHalf = new THREE.Group();
+  spineGroup.add(rightHalf);
+
+  const backCover = new THREE.Mesh(
+    new THREE.BoxGeometry(pageW + 0.012, coverThick, pageH + 0.012),
+    leatherMat,
+  );
+  backCover.position.set((pageW + 0.012) / 2, coverThick / 2, 0);
+  backCover.castShadow = true;
+  backCover.receiveShadow = true;
+  rightHalf.add(backCover);
+
+  const rightBlock = new THREE.Mesh(
+    new THREE.BoxGeometry(pageW, blockThick, pageH),
+    paperEdgeMat,
+  );
+  rightBlock.position.set(pageW / 2 + 0.002, coverThick + blockThick / 2, 0);
+  rightBlock.castShadow = true;
+  rightHalf.add(rightBlock);
+
+  const rightPagePlane = new THREE.Mesh(new THREE.PlaneGeometry(pageW - 0.006, pageH - 0.006), rightPageMat);
+  rightPagePlane.rotation.x = -Math.PI / 2;
+  rightPagePlane.position.set(pageW / 2 + 0.002, coverThick + blockThick + 0.001, 0);
+  rightHalf.add(rightPagePlane);
+
+  // Marca-páginas de fita dourada saindo pela borda inferior!
+  const ribbon = new THREE.Mesh(
+    new THREE.BoxGeometry(0.016, 0.002, 0.052),
+    goldMat,
+  );
+  ribbon.position.set(pageW * 0.65, coverThick + blockThick + 0.001, pageH / 2 + 0.02);
+  rightHalf.add(ribbon);
+
+  // Metade ESQUERDA articulada (gira em torno da lombada em z = eixo Z!)
+  const frontPivot = new THREE.Group();
+  frontPivot.position.set(0, coverThick + blockThick, 0);
+  spineGroup.add(frontPivot);
+
+  const leftBlock = new THREE.Mesh(
+    new THREE.BoxGeometry(pageW, blockThick, pageH),
+    paperEdgeMat,
+  );
+  leftBlock.position.set(pageW / 2 + 0.002, blockThick / 2, 0);
+  leftBlock.castShadow = true;
+  frontPivot.add(leftBlock);
+
+  // Página esquerda ilustrada (fica na face INFERIOR do bloco esquerdo; quando abre 180°, fica virada pra cima e certinha!)
+  const leftPagePlane = new THREE.Mesh(new THREE.PlaneGeometry(pageW - 0.006, pageH - 0.006), leftPageMat);
+  leftPagePlane.rotation.set(-Math.PI / 2, 0, Math.PI);
+  leftPagePlane.position.set(pageW / 2 + 0.002, -0.001, 0);
+  frontPivot.add(leftPagePlane);
+
+  const frontCover = new THREE.Mesh(
+    new THREE.BoxGeometry(pageW + 0.012, coverThick, pageH + 0.012),
+    [
+      leatherMat,
+      leatherMat,
+      frontCoverFaceMat, // Topo (+Y) = arte dourada da capa!
+      leatherMat,
+      leatherMat,
+      leatherMat,
+    ],
+  );
+  frontCover.position.set((pageW + 0.012) / 2, blockThick + coverThick / 2, 0);
+  frontCover.castShadow = true;
+  frontPivot.add(frontCover);
+
+  // Folha animada que vira em 3D quando troca de página!
+  const flipPivot = new THREE.Group();
+  flipPivot.position.set(0, coverThick + blockThick + 0.0025, 0);
+  flipPivot.visible = false;
+  spineGroup.add(flipPivot);
+
+  const flipSheet = new THREE.Mesh(
+    new THREE.BoxGeometry(pageW - 0.006, 0.0018, pageH - 0.008),
+    paperEdgeMat,
+  );
+  flipSheet.position.set((pageW - 0.006) / 2, 0, 0);
+  flipPivot.add(flipSheet);
+
+  // Tag userData pra raycasting fácil!
+  const hitMeshes: THREE.Object3D[] = [backCover, frontCover, rightBlock, leftBlock, spine];
+  for (const m of hitMeshes) {
+    m.userData.guideBook = true;
+  }
+
+  let flipActive = false;
+  let flipDir: 1 | -1 = 1;
+  let flipT = 0;
+
+  return {
+    root,
+    hitMeshes,
+    setOpenProgress(open01: number) {
+      const t = Math.max(0, Math.min(1, open01));
+      // 0 = fechado em cima, 1 = aberto quase 180° (172°) como livro real!
+      frontPivot.rotation.z = t * (Math.PI * 0.96);
+      // Quando aberto, centraliza a lombada no meio pro usuário ler as duas páginas centralizadas!
+      spineGroup.position.x = -pageW * 0.5 * (1 - t);
+    },
+    setSpread(spreadIndex: number) {
+      const clamped = Math.max(0, Math.min(GUIDE_SPREADS.length - 1, spreadIndex));
+      const [left, right] = GUIDE_SPREADS[clamped]!;
+      drawBookPageCanvas(leftCanvas, left, true);
+      drawBookPageCanvas(rightCanvas, right, false);
+      leftTex.needsUpdate = true;
+      rightTex.needsUpdate = true;
+    },
+    triggerPageFlip(dir: 1 | -1) {
+      flipActive = true;
+      flipDir = dir;
+      flipT = 0;
+      flipPivot.visible = true;
+    },
+    tick(dt: number) {
+      if (!flipActive) return;
+      flipT = Math.min(1, flipT + dt * 3.2);
+      const ease = 0.5 - 0.5 * Math.cos(flipT * Math.PI);
+      const angle = flipDir === 1 ? ease * Math.PI * 0.95 : (1 - ease) * Math.PI * 0.95;
+      flipPivot.rotation.z = angle;
+      flipPivot.position.y = coverThick + blockThick + 0.0025 + Math.sin(flipT * Math.PI) * 0.018;
+      if (flipT >= 1) {
+        flipActive = false;
+        flipPivot.visible = false;
+      }
+    },
+    dispose() {
+      coverTex.dispose();
+      leftTex.dispose();
+      rightTex.dispose();
+      root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry?.dispose();
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) m?.dispose();
+        }
+      });
+    },
+  };
+}

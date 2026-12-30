@@ -1163,3 +1163,321 @@ async function blobToCutoutPngDataUrl(
     if (objectUrl) URL.revokeObjectURL(objectUrl);
   }
 }
+
+/**
+ * Pipeline HD (1024×1024) exclusivo para Action Figures 3D do Quarto:
+ * - Mantém a resolução original completa da imagem (nunca reduz pra 160px!)
+ * - Se a imagem encontrada na web for pequena/baixa qualidade, faz upscale suave
+ *   em 2 etapas + filtro Unsharp Mask de nitidez e realce de cor automaticamente!
+ * - Recorta o fundo sólido com precisão (máscara 420px + anti-halo) e alinha os pés na base.
+ */
+async function blobToHdFigureCutoutPng(
+  blob: Blob,
+  targetSize = 1024,
+): Promise<string> {
+  const bitmap = await createImageBitmap(blob).catch(() => null);
+  let width: number;
+  let height: number;
+  let source: CanvasImageSource;
+  let objectUrl: string | null = null;
+  if (bitmap) {
+    width = bitmap.width;
+    height = bitmap.height;
+    source = bitmap;
+  } else {
+    objectUrl = URL.createObjectURL(blob);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("imagem ilegível"));
+      el.src = objectUrl as string;
+    });
+    width = img.naturalWidth;
+    height = img.naturalHeight;
+    source = img;
+  }
+
+  try {
+    // 1. Máscara de recorte em alta precisão (420px)
+    const workMax = 420;
+    const sc = Math.min(1, workMax / Math.max(width, height));
+    const w = Math.max(32, Math.round(width * sc));
+    const h = Math.max(32, Math.round(height * sc));
+
+    const work = document.createElement("canvas");
+    work.width = w;
+    work.height = h;
+    const wctx = work.getContext("2d", { willReadFrequently: true });
+    if (!wctx) throw new Error("canvas indisponível");
+    wctx.clearRect(0, 0, w, h);
+    wctx.drawImage(source, 0, 0, w, h);
+
+    const imgData = wctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+
+    let borderTrans = 0;
+    let borderTotal = 0;
+    let bgR = 0;
+    let bgG = 0;
+    let bgB = 0;
+    let bgCount = 0;
+    const sampleBorder = (x: number, y: number) => {
+      const idx = (y * w + x) * 4;
+      borderTotal++;
+      if ((data[idx + 3] ?? 255) < 180) {
+        borderTrans++;
+      } else {
+        bgR += data[idx] ?? 0;
+        bgG += data[idx + 1] ?? 0;
+        bgB += data[idx + 2] ?? 0;
+        bgCount++;
+      }
+    };
+    for (let x = 0; x < w; x++) {
+      sampleBorder(x, 0);
+      sampleBorder(x, h - 1);
+    }
+    for (let y = 1; y < h - 1; y++) {
+      sampleBorder(0, y);
+      sampleBorder(w - 1, y);
+    }
+
+    const alreadyTransparent = borderTrans / Math.max(1, borderTotal) > 0.25;
+    if (!alreadyTransparent && bgCount > 0) {
+      const avgR = bgR / bgCount;
+      const avgG = bgG / bgCount;
+      const avgB = bgB / bgCount;
+      let uniform = 0;
+      const checkUniform = (x: number, y: number) => {
+        const idx = (y * w + x) * 4;
+        const d =
+          Math.abs((data[idx] ?? 0) - avgR) +
+          Math.abs((data[idx + 1] ?? 0) - avgG) +
+          Math.abs((data[idx + 2] ?? 0) - avgB);
+        if (d < 95) uniform++;
+      };
+      for (let x = 0; x < w; x++) {
+        checkUniform(x, 0);
+        checkUniform(x, h - 1);
+      }
+      for (let y = 1; y < h - 1; y++) {
+        checkUniform(0, y);
+        checkUniform(w - 1, y);
+      }
+      if (uniform / Math.max(1, borderTotal) > 0.5) {
+        const visited = new Uint8Array(w * h);
+        const queue = new Int32Array(w * h);
+        let qHead = 0;
+        let qTail = 0;
+        const isBg = (p: number) => {
+          const idx = p * 4;
+          if ((data[idx + 3] ?? 255) < 40) return true;
+          const dr = (data[idx] ?? 0) - avgR;
+          const dg = (data[idx + 1] ?? 0) - avgG;
+          const db = (data[idx + 2] ?? 0) - avgB;
+          return dr * dr + dg * dg + db * db <= 44 * 44 * 3;
+        };
+        const enqueue = (x: number, y: number) => {
+          const p = y * w + x;
+          if (visited[p] || !isBg(p)) return;
+          visited[p] = 1;
+          queue[qTail++] = p;
+        };
+        for (let x = 0; x < w; x++) {
+          enqueue(x, 0);
+          enqueue(x, h - 1);
+        }
+        for (let y = 1; y < h - 1; y++) {
+          enqueue(0, y);
+          enqueue(w - 1, y);
+        }
+        while (qHead < qTail) {
+          const p = queue[qHead++]!;
+          const x = p % w;
+          const y = (p - x) / w;
+          data[p * 4 + 3] = 0;
+          if (x > 0) enqueue(x - 1, y);
+          if (x + 1 < w) enqueue(x + 1, y);
+          if (y > 0) enqueue(x, y - 1);
+          if (y + 1 < h) enqueue(x, y + 1);
+        }
+        // Anti-halo 1px nas bordas
+        const alphaCopy = new Uint8Array(w * h);
+        for (let i = 0; i < w * h; i++) alphaCopy[i] = data[i * 4 + 3] ?? 0;
+        for (let y = 1; y < h - 1; y++) {
+          for (let x = 1; x < w - 1; x++) {
+            const p = y * w + x;
+            if ((alphaCopy[p] ?? 0) === 0) continue;
+            if (
+              (alphaCopy[p - 1] ?? 255) === 0 ||
+              (alphaCopy[p + 1] ?? 255) === 0 ||
+              (alphaCopy[p - w] ?? 255) === 0 ||
+              (alphaCopy[p + w] ?? 255) === 0
+            ) {
+              const idx = p * 4;
+              const dr = (data[idx] ?? 0) - avgR;
+              const dg = (data[idx + 1] ?? 0) - avgG;
+              const db = (data[idx + 2] ?? 0) - avgB;
+              if (dr * dr + dg * dg + db * db <= 68 * 68 * 3) data[idx + 3] = 0;
+            }
+          }
+        }
+        wctx.putImageData(imgData, 0, 0);
+      }
+    }
+
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if ((data[(y * w + x) * 4 + 3] ?? 0) > 55) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX || maxY < minY) {
+      minX = 0;
+      minY = 0;
+      maxX = w - 1;
+      maxY = h - 1;
+    }
+
+    const cropW = maxX - minX + 1;
+    const cropH = maxY - minY + 1;
+    const padX = Math.round(targetSize * 0.035);
+    const padTop = Math.round(targetSize * 0.035);
+    const innerW = targetSize - padX * 2;
+    const innerH = targetSize - padTop - 4;
+    const fit = Math.min(innerW / cropW, innerH / cropH);
+    const drawW = Math.max(1, Math.round(cropW * fit));
+    const drawH = Math.max(1, Math.round(cropH * fit));
+    const dx = Math.round((targetSize - drawW) / 2);
+    const dy = targetSize - 4 - drawH;
+
+    // 2. Desenha a imagem ORIGINAL em alta definição (com upscale suave em 2 etapas se era pequena!)
+    const srcMinX = (minX / w) * width;
+    const srcMinY = (minY / h) * height;
+    const srcCropW = Math.max(1, (cropW / w) * width);
+    const srcCropH = Math.max(1, (cropH / h) * height);
+    const isLowRes = Math.max(srcCropW, srcCropH) < 620;
+
+    const out = document.createElement("canvas");
+    out.width = targetSize;
+    out.height = targetSize;
+    const octx = out.getContext("2d", { willReadFrequently: true });
+    if (!octx) throw new Error("canvas indisponível");
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = "high";
+    octx.clearRect(0, 0, targetSize, targetSize);
+
+    if (isLowRes) {
+      // Passo intermediário reduz serrilhado ao ampliar imagens pequenas
+      const midW = Math.max(1, Math.round(Math.sqrt(srcCropW * drawW)));
+      const midH = Math.max(1, Math.round(Math.sqrt(srcCropH * drawH)));
+      const mid = document.createElement("canvas");
+      mid.width = midW;
+      mid.height = midH;
+      const mctx = mid.getContext("2d")!;
+      mctx.imageSmoothingEnabled = true;
+      mctx.imageSmoothingQuality = "high";
+      mctx.drawImage(source, srcMinX, srcMinY, srcCropW, srcCropH, 0, 0, midW, midH);
+      octx.drawImage(mid, 0, 0, midW, midH, dx, dy, drawW, drawH);
+    } else {
+      octx.drawImage(source, srcMinX, srcMinY, srcCropW, srcCropH, dx, dy, drawW, drawH);
+    }
+
+    // Aplica a máscara de recorte limpa quando o fundo precisou ser removido
+    if (!alreadyTransparent) {
+      const mask = document.createElement("canvas");
+      mask.width = targetSize;
+      mask.height = targetSize;
+      const mctx = mask.getContext("2d")!;
+      mctx.imageSmoothingEnabled = true;
+      mctx.imageSmoothingQuality = "high";
+      mctx.drawImage(work, minX, minY, cropW, cropH, dx, dy, drawW, drawH);
+      octx.globalCompositeOperation = "destination-in";
+      octx.drawImage(mask, 0, 0);
+      octx.globalCompositeOperation = "source-over";
+    }
+
+    // 3. Tratamento HD automático (Unsharp Mask 3×3 + realce de contraste/nitidez nos pixels opacos!)
+    const hd = octx.getImageData(0, 0, targetSize, targetSize);
+    const srcPx = hd.data;
+    const dstPx = new Uint8ClampedArray(srcPx);
+    const sharpAmt = isLowRes ? 0.62 : 0.34;
+    const contrast = isLowRes ? 1.08 : 1.04;
+    for (let y = 1; y < targetSize - 1; y++) {
+      const row = y * targetSize;
+      for (let x = 1; x < targetSize - 1; x++) {
+        const i = (row + x) * 4;
+        const a = srcPx[i + 3] ?? 0;
+        if (a < 25) continue;
+        // Só aplica nitidez quando vizinhos também são opacos (evita halo na borda transparente!)
+        const up = ((y - 1) * targetSize + x) * 4;
+        const dn = ((y + 1) * targetSize + x) * 4;
+        const lt = i - 4;
+        const rt = i + 4;
+        const allOpaque =
+          (srcPx[up + 3] ?? 0) > 160 &&
+          (srcPx[dn + 3] ?? 0) > 160 &&
+          (srcPx[lt + 3] ?? 0) > 160 &&
+          (srcPx[rt + 3] ?? 0) > 160;
+        for (let c = 0; c < 3; c++) {
+          const center = srcPx[i + c] ?? 0;
+          let val = center;
+          if (allOpaque) {
+            const avg =
+              ((srcPx[up + c] ?? center) +
+                (srcPx[dn + c] ?? center) +
+                (srcPx[lt + c] ?? center) +
+                (srcPx[rt + c] ?? center)) *
+              0.25;
+            val = center + (center - avg) * sharpAmt;
+          }
+          dstPx[i + c] = Math.max(0, Math.min(255, Math.round((val - 128) * contrast + 128)));
+        }
+      }
+    }
+    hd.data.set(dstPx);
+    octx.putImageData(hd, 0, 0);
+
+    return out.toDataURL("image/png");
+  } finally {
+    bitmap?.close();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function fileToHdFigureCutout(file: File): Promise<string> {
+  if (!file.type.startsWith("image/")) {
+    throw new Error("Escolhe um arquivo de imagem (JPG, PNG, WebP ou AVIF).");
+  }
+  return await blobToHdFigureCutoutPng(file, 1024);
+}
+
+export async function urlToHdFigureCutout(
+  url: string,
+  proxyFetch?: (targetUrl: string) => Promise<Blob | null>,
+): Promise<string> {
+  const trimmed = url.trim();
+  if (!trimmed.startsWith("data:image/") && !isPublicHttpUrl(trimmed)) {
+    throw new Error("Cola um link público válido de imagem (https:// ou http://).");
+  }
+  let blob: Blob | null = null;
+  for (const candidate of downloadCandidates(trimmed)) {
+    blob = await fetchImageBlob(candidate);
+    if (blob) break;
+  }
+  if (!blob && proxyFetch) {
+    blob = await proxyFetch(trimmed);
+  }
+  if (!blob) {
+    throw new Error("Não consegui baixar a imagem desse link. Tenta outra foto ou envia do PC/celular.");
+  }
+  return await blobToHdFigureCutoutPng(blob, 1024);
+}
