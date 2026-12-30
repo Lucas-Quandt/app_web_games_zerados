@@ -803,6 +803,48 @@ const FIVE_STAR_SPARKLES: Array<{
   { top: "24%", left: "24%", size: 9, delay: "1.75s", duration: "2.2s", kind: "four" },
 ];
 
+const ONE_STAR_STINK_WISPS: Array<{
+  top: string;
+  left: string;
+  width: number;
+  delay: string;
+  duration: string;
+}> = [
+  { top: "2%", left: "26%", width: 22, delay: "0s", duration: "2.9s" },
+  { top: "-2%", left: "48%", width: 26, delay: "0.9s", duration: "3.3s" },
+  { top: "4%", left: "68%", width: 20, delay: "1.7s", duration: "3.0s" },
+  { top: "16%", left: "12%", width: 18, delay: "1.2s", duration: "3.2s" },
+];
+
+const ONE_STAR_PUFFS: Array<{
+  top: string;
+  left: string;
+  size: number;
+  delay: string;
+}> = [
+  { top: "14%", left: "34%", size: 22, delay: "0.3s" },
+  { top: "8%", left: "60%", size: 18, delay: "1.4s" },
+  { top: "24%", left: "78%", size: 16, delay: "2.1s" },
+];
+
+const ONE_STAR_WORMS: Array<{
+  top: string;
+  left: string;
+  width: number;
+  rot: string;
+  delay: string;
+  flip?: boolean;
+}> = [
+  // Verme 1: saindo da borda superior direita da capinha
+  { top: "16%", left: "66%", width: 42, rot: "-18deg", delay: "0s" },
+  // Verme 2: saindo da lateral esquerda / lombada
+  { top: "44%", left: "6%", width: 38, rot: "16deg", delay: "0.65s", flip: true },
+  // Verme 3: roendo o canto inferior direito
+  { top: "72%", left: "62%", width: 40, rot: "22deg", delay: "1.25s" },
+  // Verme 4: espiando no canto superior esquerdo
+  { top: "26%", left: "12%", width: 34, rot: "-24deg", delay: "1.8s", flip: true },
+];
+
 const SHELF_REST_POSE = { x: 5, y: 24 };
 
 /**
@@ -842,6 +884,7 @@ function ShelfBox3D({
   const isLandscape = spec.aspect >= 1.15;
   const isSquareish = spec.aspect >= 0.9;
   const isFiveStar = game.rating === 5;
+  const isOneStar = game.rating === 1;
 
   function setTransform(x: number, y: number, instant: boolean) {
     const el = boxRef.current;
@@ -923,7 +966,7 @@ function ShelfBox3D({
 
   return (
     <div
-      className={`shelf-box3d-scene relative flex aspect-[4/5] w-full items-center justify-center ${isFiveStar ? "five-star-stage" : ""}`}
+      className={`shelf-box3d-scene relative flex aspect-[4/5] w-full items-center justify-center ${isFiveStar ? "five-star-stage" : isOneStar ? "one-star-stage" : ""}`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={(e) => finishPointer(e, false)}
@@ -975,6 +1018,14 @@ function ShelfBox3D({
         </>
       )}
 
+      {/* Efeito 3D de cheiro ruim + poça tóxica no chão (exclusivo de jogos 1 estrela!) */}
+      {isOneStar && (
+        <>
+          <div aria-hidden className="stink-miasma-back" />
+          <div aria-hidden className="stink-floor-pool" />
+        </>
+      )}
+
       {/* Sombra na base da estante */}
       <div
         aria-hidden
@@ -982,7 +1033,7 @@ function ShelfBox3D({
       />
       <div
         ref={boxRef}
-        className={`shelf-box3d ${isFiveStar ? "shelf-box3d-five-star" : ""}`}
+        className={`shelf-box3d ${isFiveStar ? "shelf-box3d-five-star" : isOneStar ? "shelf-box3d-one-star" : ""}`}
         style={{
           ...(isLandscape
             ? { width: "88%" }
@@ -1104,6 +1155,119 @@ function ShelfBox3D({
       </div>
       {/* Véu frontal do feixe de luz pra envolver a caixinha 3D em profundidade */}
       {isFiveStar && <div aria-hidden className="spotlight-cone-front" />}
+
+      {/* Vermes 3D roendo a capinha, ondas de cheiro ruim e mosquinhas (apenas 1 estrela!) */}
+      {isOneStar && (
+        <>
+          {ONE_STAR_STINK_WISPS.map((wisp, idx) => (
+            <svg
+              key={`wisp-${idx}`}
+              aria-hidden
+              viewBox="0 0 28 60"
+              width={wisp.width}
+              className="stink-wisp"
+              style={{
+                top: wisp.top,
+                left: wisp.left,
+                animationDelay: wisp.delay,
+                animationDuration: wisp.duration,
+              }}
+            >
+              <path
+                d="M14 56 C6 45 22 36 13 25 C5 15 21 9 14 2"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="3.2"
+                strokeLinecap="round"
+                opacity="0.88"
+              />
+              <path
+                d="M18 52 C12 43 24 35 17 26 C11 18 22 12 17 6"
+                fill="none"
+                stroke="#d9f99d"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                opacity="0.55"
+              />
+            </svg>
+          ))}
+
+          {ONE_STAR_PUFFS.map((puff, idx) => (
+            <div
+              key={`puff-${idx}`}
+              aria-hidden
+              className="stink-puff"
+              style={{
+                top: puff.top,
+                left: puff.left,
+                width: puff.size,
+                height: puff.size,
+                animationDelay: puff.delay,
+              }}
+            />
+          ))}
+
+          {ONE_STAR_WORMS.map((worm, idx) => (
+            <svg
+              key={`worm-${idx}`}
+              aria-hidden
+              viewBox="0 0 64 38"
+              width={worm.width}
+              className="rotten-worm"
+              style={{
+                top: worm.top,
+                left: worm.left,
+                animationDelay: worm.delay,
+                ["--worm-rot" as string]: worm.rot,
+              }}
+            >
+              <defs>
+                <radialGradient id={`wormSeg-${game.id}-${idx}`} cx="35%" cy="30%" r="70%">
+                  <stop offset="0%" stopColor="#ffd6e0" />
+                  <stop offset="48%" stopColor="#e88aa0" />
+                  <stop offset="100%" stopColor="#9c3f58" />
+                </radialGradient>
+              </defs>
+              <g transform={worm.flip ? "translate(64 0) scale(-1 1)" : undefined}>
+                {/* Buraquinho escuro de onde o verme está saindo na capinha */}
+                <ellipse cx="11" cy="24" rx="7.5" ry="5.5" fill="#181f0c" opacity="0.88" />
+                <ellipse cx="11" cy="24" rx="5.2" ry="3.6" fill="#090c05" />
+                {/* Corpo 3D segmentado com brilho especular */}
+                <ellipse cx="15" cy="22" rx="6.2" ry="5.4" fill={`url(#wormSeg-${game.id}-${idx})`} />
+                <ellipse cx="23" cy="18" rx="6.6" ry="5.8" fill={`url(#wormSeg-${game.id}-${idx})`} />
+                <ellipse cx="32" cy="14" rx="6.8" ry="6.0" fill={`url(#wormSeg-${game.id}-${idx})`} />
+                <ellipse cx="41" cy="15" rx="6.5" ry="5.7" fill={`url(#wormSeg-${game.id}-${idx})`} />
+                <ellipse cx="49" cy="19" rx="6.2" ry="5.6" fill={`url(#wormSeg-${game.id}-${idx})`} />
+                {/* Cabeça 3D com olhinhos travessos */}
+                <circle cx="55" cy="21" r="5.6" fill={`url(#wormSeg-${game.id}-${idx})`} />
+                <circle cx="57" cy="19.5" r="1.25" fill="#1f1116" />
+                <circle cx="57.4" cy="19.1" r="0.4" fill="#ffffff" />
+                <path d="M55 23.2 Q57.2 24.4 59 22.8" fill="none" stroke="#5c1d2e" strokeWidth="1.1" strokeLinecap="round" />
+              </g>
+            </svg>
+          ))}
+
+          {/* Duas mosquinhas rondando o cheiro ruim */}
+          {[
+            { top: "6%", left: "38%", delay: "0s" },
+            { top: "13%", left: "72%", delay: "1.1s" },
+          ].map((fly, idx) => (
+            <svg
+              key={`fly-${idx}`}
+              aria-hidden
+              viewBox="0 0 20 14"
+              width={14}
+              className="stink-fly"
+              style={{ top: fly.top, left: fly.left, animationDelay: fly.delay }}
+            >
+              <ellipse cx="7.5" cy="4.5" rx="4.2" ry="2.2" fill="#e2f8c8" opacity="0.72" transform="rotate(-22 7.5 4.5)" />
+              <ellipse cx="12.5" cy="4.5" rx="4.2" ry="2.2" fill="#e2f8c8" opacity="0.72" transform="rotate(22 12.5 4.5)" />
+              <ellipse cx="10" cy="8.2" rx="4.2" ry="2.7" fill="#1e2414" />
+              <circle cx="13.8" cy="7.8" r="1.3" fill="#dc2626" />
+            </svg>
+          ))}
+        </>
+      )}
     </div>
   );
 }

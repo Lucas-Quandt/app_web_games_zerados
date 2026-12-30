@@ -620,7 +620,193 @@
   }
 }
 
+/* Efeito 1 estrela nas prateleiras: vermes 3D comendo a capinha + cheiro ruim em 3D */
+.one-star-stage {
+  position: relative;
+}
+
+.stink-miasma-back {
+  position: absolute;
+  inset: -12px -8% 2px;
+  background: radial-gradient(
+    ellipse 64% 58% at 50% 56%,
+    rgb(132 204 22 / 0.3) 0%,
+    rgb(101 163 13 / 0.16) 46%,
+    rgb(63 98 18 / 0.04) 76%,
+    transparent 100%
+  );
+  filter: blur(8px);
+  animation: stink-pulse 3.6s ease-in-out infinite;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.stink-floor-pool {
+  position: absolute;
+  bottom: -2px;
+  left: 50%;
+  width: 82%;
+  height: 32px;
+  transform: translateX(-50%) perspective(220px) rotateX(68deg);
+  border-radius: 9999px;
+  background: radial-gradient(
+    ellipse at 50% 50%,
+    rgb(132 204 22 / 0.56) 0%,
+    rgb(77 124 15 / 0.34) 48%,
+    rgb(54 83 20 / 0.08) 76%,
+    transparent 90%
+  );
+  filter: blur(2.5px);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Sem `filter` na `.shelf-box3d` para nunca achatar o `preserve-3d` da caixinha! */
+.shelf-box3d-one-star {
+  z-index: 10;
+}
+
+.shelf-box3d-one-star .box3d-front {
+  box-shadow:
+    0 0 18px rgb(132 204 22 / 0.24),
+    0 6px 16px rgb(54 83 20 / 0.32);
+}
+
+.shelf-box3d-one-star .box3d-front::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 12% 18%, rgb(30 41 12 / 0.36) 0%, transparent 24%),
+    radial-gradient(circle at 88% 78%, rgb(54 83 20 / 0.38) 0%, transparent 28%),
+    linear-gradient(180deg, rgb(132 204 22 / 0.1) 0%, transparent 45%, rgb(77 124 15 / 0.16) 100%);
+  box-shadow: inset 0 0 0 1px rgb(132 204 22 / 0.32);
+}
+
+.stink-wisp {
+  position: absolute;
+  pointer-events: none;
+  z-index: 22;
+  color: #a3e635;
+  filter: drop-shadow(0 0 6px rgb(132 204 22 / 0.72));
+  animation: stink-rise 3.1s ease-in-out infinite;
+}
+
+.stink-puff {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 21;
+  background: radial-gradient(
+    circle at 38% 35%,
+    rgb(217 249 157 / 0.72) 0%,
+    rgb(132 204 22 / 0.44) 55%,
+    transparent 100%
+  );
+  filter: blur(2px);
+  animation: stink-puff-rise 3.4s ease-out infinite;
+}
+
+.rotten-worm {
+  position: absolute;
+  pointer-events: none;
+  z-index: 24;
+  filter: drop-shadow(0 3px 4px rgb(0 0 0 / 0.55));
+  transform-origin: 20% 70%;
+  animation: worm-wriggle 2.3s ease-in-out infinite;
+}
+
+.stink-fly {
+  position: absolute;
+  pointer-events: none;
+  z-index: 26;
+  animation: fly-buzz 2.8s ease-in-out infinite;
+}
+
+@keyframes stink-pulse {
+  0%, 100% {
+    opacity: 0.75;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes stink-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) translateX(-3px) scale(0.84);
+  }
+  25% {
+    opacity: 0.9;
+  }
+  65% {
+    opacity: 0.72;
+    transform: translateY(-6px) translateX(4px) scale(1.02);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-24px) translateX(-2px) scale(1.1);
+  }
+}
+
+@keyframes stink-puff-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.5);
+  }
+  30% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-28px) scale(1.35);
+  }
+}
+
+@keyframes worm-wriggle {
+  0%, 100% {
+    transform: rotate(var(--worm-rot, 0deg)) scaleX(1) scaleY(1);
+  }
+  35% {
+    transform: rotate(calc(var(--worm-rot, 0deg) + 7deg)) scaleX(1.07) scaleY(0.93);
+  }
+  70% {
+    transform: rotate(calc(var(--worm-rot, 0deg) - 6deg)) scaleX(0.95) scaleY(1.06);
+  }
+}
+
+@keyframes fly-buzz {
+  0%, 100% {
+    transform: translate(0px, 0px) rotate(0deg);
+  }
+  25% {
+    transform: translate(9px, -7px) rotate(12deg);
+  }
+  50% {
+    transform: translate(-5px, -12px) rotate(-14deg);
+  }
+  75% {
+    transform: translate(-10px, -4px) rotate(8deg);
+  }
+}
+
 @media (prefers-color-scheme: light) {
+  .stink-miasma-back {
+    background: radial-gradient(
+      ellipse 64% 58% at 50% 56%,
+      rgb(101 163 13 / 0.28) 0%,
+      rgb(77 124 15 / 0.14) 50%,
+      transparent 85%
+    );
+  }
+  .stink-wisp {
+    color: #4d7c0f;
+    filter: drop-shadow(0 0 4px rgb(101 163 13 / 0.55));
+  }
   .spotlight-cone-back {
     background: linear-gradient(
       180deg,
@@ -653,7 +839,8 @@
   .mascot-bob, .mascot-float, .mascot-sway, .mascot-shadow,
   .mascot-wing-l, .mascot-wing-r, .mascot-tail, .mascot-arm,
   .mascot-mane, .mascot-wheel, .mascot-flame, .mascot-sparkle,
-  .spotlight-cone-back, .spotlight-cone-front, .spotlight-star {
+  .spotlight-cone-back, .spotlight-cone-front, .spotlight-star,
+  .stink-miasma-back, .stink-wisp, .stink-puff, .rotten-worm, .stink-fly {
     animation: none;
   }
 }
