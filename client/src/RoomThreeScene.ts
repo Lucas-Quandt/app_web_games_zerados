@@ -13,23 +13,24 @@
  */
 
 import * as THREE from "three";
+import { buildActionFigureGroup } from "./actionFigures3d";
 import { realCaseDimensions3D, type BoxFormatSpec } from "./boxFormats";
 import { physicalMediaInfo } from "./media3d";
 import { detectDefaultShellAppearance, loadMediaOverride } from "./mediaConfig";
 import {
-  BOOKCASE_W,
+  BOOKCASE_D,
+  checkBookcaseCollision,
   DEFAULT_SHELF_COUNT,
-  getBookcaseCenterX,
+  defaultBookcaseUnit,
   getBookcaseHeight,
+  getBookcaseInnerHalfW,
   getShelfTopYs,
-  MAX_BOOKCASE_COUNT,
-  MAX_SHELF_COUNT,
-  MIN_BOOKCASE_COUNT,
-  MIN_SHELF_COUNT,
   POSTER_SIZES,
   ROOM_LEDS,
   SHELF_INNER_HALF_D,
-  SHELF_INNER_HALF_W,
+  type ActionFigureItem,
+  type BookcaseStyleKey,
+  type BookcaseUnit,
   type MobileQualityMode,
   type RoomLedKey,
   type RoomPlacement,
@@ -68,7 +69,16 @@ export interface RoomHoverInfo {
 }
 
 export interface RoomEditableHover {
-  kind: "shelf-front" | "shelf-top" | "wall" | "pc" | "label" | "divider" | "poster";
+  kind:
+    | "shelf-front"
+    | "shelf-top"
+    | "wall"
+    | "door"
+    | "pc"
+    | "label"
+    | "divider"
+    | "poster"
+    | "figure";
   label: string;
   screenX: number;
   screenY: number;
@@ -97,6 +107,14 @@ export interface RoomSceneCallbacks {
     z: number;
     stackLevel: number;
   }) => void;
+  onPlaceBookcaseAt?: (target: { x: number; z: number; rotY: number }) => void;
+  onBookcaseCollisionFeedback?: (reason: string | null) => void;
+  onActionFigureClick?: (figureId: string) => void;
+  onActionFigureMove?: (
+    figureId: string,
+    next: { x: number; y: number; z: number; rotY: number },
+  ) => void;
+  onPlaceFigureAt?: (target: { x: number; y: number; z: number; rotY: number }) => void;
   onMediaPulledChange?: (pulled: boolean, discIndex: number) => void;
   onShelfClick?: (hit: {
     bookcase: number;
@@ -141,7 +159,6 @@ function detectInitialMobileTier(renderer: THREE.WebGLRenderer): MobileTier {
   }
 }
 
-const BOOKCASE_D = 0.44;
 const PLANK_THICK = 0.04;
 const SIDE_THICK = 0.055;
 
@@ -152,6 +169,38 @@ const ROOM_FRONT_Z = 6.2;
 const ROOM_CEIL_Y = 3.25;
 const FLOOR_Y = -0.06;
 const ROOM_CENTER_Z = (ROOM_BACK_Z + ROOM_FRONT_Z) / 2;
+const DOOR_CENTER_X = 2.55;
+const DOOR_FACE_Z = ROOM_FRONT_Z - 0.072;
+
+function bookcaseLocalToWorld(
+  bc: Pick<BookcaseUnit, "x" | "z" | "rotY">,
+  localX: number,
+  y: number,
+  localZ: number,
+): THREE.Vector3 {
+  const c = Math.cos(bc.rotY);
+  const s = Math.sin(bc.rotY);
+  return new THREE.Vector3(
+    bc.x + localX * c + localZ * s,
+    y,
+    bc.z - localX * s + localZ * c,
+  );
+}
+
+function worldToBookcaseLocal(
+  bc: Pick<BookcaseUnit, "x" | "z" | "rotY">,
+  worldPt: THREE.Vector3,
+): { localX: number; y: number; localZ: number } {
+  const dx = worldPt.x - bc.x;
+  const dz = worldPt.z - bc.z;
+  const c = Math.cos(bc.rotY);
+  const s = Math.sin(bc.rotY);
+  return {
+    localX: dx * c - dz * s,
+    y: worldPt.y,
+    localZ: dx * s + dz * c,
+  };
+}
 
 function wallCoordsToWorld(
   wall: RoomWallId,
@@ -168,10 +217,18 @@ function wallCoordsToWorld(
       return { pos: new THREE.Vector3(-ROOM_HALF_W + offset, y, ROOM_CENTER_Z - u), rotY: Math.PI / 2 };
     case "right":
       return { pos: new THREE.Vector3(ROOM_HALF_W - offset, y, ROOM_CENTER_Z + u), rotY: -Math.PI / 2 };
+    case "door":
+      return { pos: new THREE.Vector3(DOOR_CENTER_X - u, y, DOOR_FACE_Z - offset), rotY: Math.PI };
   }
 }
 
 function worldPointToWallCoords(wall: RoomWallId, pt: THREE.Vector3): { u: number; y: number } {
+  if (wall === "door") {
+    return {
+      u: Math.max(-0.18, Math.min(0.18, DOOR_CENTER_X - pt.x)),
+      y: Math.max(0.55, Math.min(1.68, pt.y)),
+    };
+  }
   const y = Math.max(0.65, Math.min(ROOM_CEIL_Y - 0.55, pt.y));
   const halfD = (ROOM_FRONT_Z - ROOM_BACK_Z) / 2 - 0.55;
   const halfW = ROOM_HALF_W - 0.55;
@@ -456,6 +513,47 @@ function createDarkWoodTexture(vertical: boolean, maxAniso: number): THREE.Canva
     ctx.beginPath();
     for (let s = 0; s <= 512; s += 32) {
       const wave = Math.sin(s * 0.014 + i * 0.7) * 5 + Math.cos(s * 0.031 + i) * 2;
+      if (vertical) {
+        if (s === 0) ctx.moveTo(pos + wave, s);
+        else ctx.lineTo(pos + wave, s);
+      } else {
+        if (s === 0) ctx.moveTo(s, pos + wave);
+        else ctx.lineTo(s, pos + wave);
+      }
+    }
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  configureSharpTexture(tex, maxAniso);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createLightOakTexture(vertical: boolean, maxAniso: number): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext("2d")!;
+
+  const grad = ctx.createLinearGradient(0, 0, vertical ? 512 : 0, vertical ? 0 : 512);
+  grad.addColorStop(0, "#c89d6c");
+  grad.addColorStop(0.4, "#b68856");
+  grad.addColorStop(0.75, "#c29463");
+  grad.addColorStop(1, "#a67948");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 512);
+
+  for (let i = 0; i < 140; i++) {
+    const pos = (i / 140) * 512;
+    const alpha = 0.04 + ((i * 29) % 8) * 0.01;
+    ctx.strokeStyle =
+      i % 2 === 0 ? `rgba(110, 72, 34, ${alpha})` : `rgba(255, 232, 198, ${alpha * 0.8})`;
+    ctx.lineWidth = 1 + (i % 3);
+    ctx.beginPath();
+    for (let s = 0; s <= 512; s += 32) {
+      const wave = Math.sin(s * 0.012 + i * 0.6) * 4;
       if (vertical) {
         if (s === 0) ctx.moveTo(pos + wave, s);
         else ctx.lineTo(pos + wave, s);
@@ -1632,36 +1730,33 @@ function buildCaseObject(
   };
 }
 
-/** Calcula posição e rotação exatas de uma caixinha apoiada na tábua de madeira da sua estante. */
+/** Calcula posição e rotação exatas de uma caixinha apoiada na tábua da sua estante (suporta qualquer ângulo/posição!). */
 function computeShelfTransform(
   placement: RoomPlacement,
   dims: { w: number; h: number; d: number },
-  shelfTopYs: number[],
+  bc: BookcaseUnit,
   stackUnderHeight = 0,
 ): { pos: THREE.Vector3; quat: THREE.Quaternion } {
-  const bcIdx = placement.bookcase ?? 0;
-  const bcCenterX = getBookcaseCenterX(bcIdx);
+  const shelfTopYs = getShelfTopYs(bc.shelfCount);
   const safeShelf = Math.max(0, Math.min(shelfTopYs.length - 1, placement.shelf));
   const topY = shelfTopYs[safeShelf] ?? shelfTopYs[0] ?? 0.04;
-  const localX = Math.max(-SHELF_INNER_HALF_W, Math.min(SHELF_INNER_HALF_W, placement.x));
-  const z = Math.max(-SHELF_INNER_HALF_D, Math.min(SHELF_INNER_HALF_D, placement.z));
-  const worldX = bcCenterX + localX;
-  const euler = new THREE.Euler(0, 0, 0, "YXZ");
+  const innerHalfW = getBookcaseInnerHalfW(bc.width);
+  const localX = Math.max(-innerHalfW, Math.min(innerHalfW, placement.x));
+  const localZ = Math.max(-SHELF_INNER_HALF_D, Math.min(SHELF_INNER_HALF_D, placement.z));
+  const y = placement.flat ? topY + dims.d / 2 + stackUnderHeight : topY + dims.h / 2;
+  const pos = bookcaseLocalToWorld(bc, localX, y, localZ);
 
-  if (placement.flat) {
-    euler.set(-Math.PI / 2, placement.rotY, 0, "YXZ");
-    const y = topY + dims.d / 2 + stackUnderHeight;
-    return {
-      pos: new THREE.Vector3(worldX, y, z),
-      quat: new THREE.Quaternion().setFromEuler(euler),
-    };
-  }
-
-  euler.set(0, placement.rotY, 0, "YXZ");
-  const y = topY + dims.h / 2;
+  const bcQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), bc.rotY);
+  const localEuler = new THREE.Euler(
+    placement.flat ? -Math.PI / 2 : 0,
+    placement.rotY,
+    0,
+    "YXZ",
+  );
+  const localQuat = new THREE.Quaternion().setFromEuler(localEuler);
   return {
-    pos: new THREE.Vector3(worldX, y, z),
-    quat: new THREE.Quaternion().setFromEuler(euler),
+    pos,
+    quat: bcQuat.multiply(localQuat),
   };
 }
 
@@ -1685,10 +1780,8 @@ export class RoomThreeController {
   private fpsGoodWindows = 0;
   private fpsUpgradeCooldown = 0;
 
-  // Layout dinâmico de estantes & prateleiras
-  private bookcaseCount = 1;
-  private shelfCount = DEFAULT_SHELF_COUNT;
-  private shelfTopYs: number[] = getShelfTopYs(DEFAULT_SHELF_COUNT);
+  // Layout dinâmico de estantes livres (posição, largura, prateleiras e estilo!)
+  private bookcases: BookcaseUnit[] = [defaultBookcaseUnit(0, DEFAULT_SHELF_COUNT)];
   private currentLedKey: RoomLedKey = "amber";
   private currentLedOn = true;
   private roomBrightness = 65;
@@ -1701,10 +1794,18 @@ export class RoomThreeController {
   private ceilLight!: THREE.PointLight;
   private ceilDiffuserMat!: THREE.MeshBasicMaterial;
 
-  // Materiais reutilizados na reconstrução das estantes
+  // Materiais reutilizados na reconstrução das estantes (6 estilos distintos!)
   private woodMatH!: THREE.MeshStandardMaterial;
   private woodMatV!: THREE.MeshStandardMaterial;
   private woodBackMat!: THREE.MeshStandardMaterial;
+  private styleMats!: Record<
+    BookcaseStyleKey,
+    {
+      side: THREE.Material;
+      plank: THREE.Material;
+      back: THREE.Material;
+    }
+  >;
 
   private bookcasesGroup = new THREE.Group();
   private bookcasesDisposables: Array<{ dispose: () => void }> = [];
@@ -1719,6 +1820,13 @@ export class RoomThreeController {
   private postersDisposables: Array<{ dispose: () => void }> = [];
   private activePosters: WallPoster[] = [];
   private posterGroups = new Map<string, THREE.Group>();
+  private figuresGroup = new THREE.Group();
+  private figuresDisposables: Array<{ dispose: () => void }> = [];
+  private activeFigures: ActionFigureItem[] = [];
+  private figureRoots = new Map<string, THREE.Group>();
+  private floorMesh!: THREE.Mesh;
+  private figureSurfaceMeshes: THREE.Mesh[] = [];
+  private bookcaseTopMeshes: THREE.Mesh[] = [];
 
   // Tela do PC gamer (papel de parede + brilho real de monitor ligado!)
   private pcScreenCanvas!: HTMLCanvasElement;
@@ -1741,17 +1849,37 @@ export class RoomThreeController {
   private dragFrontPlanes: Array<{ bookcase: number; mesh: THREE.Mesh }> = [];
   private placementCursor: THREE.Mesh;
 
-  // Destaques verdes 3D nos locais editáveis (parede, borda da prateleira, topo da prateleira e PC!)
+  // Destaques verdes 3D nos locais editáveis + fantasmas de posicionamento livre
   private wallHighlightGroup!: THREE.Group;
   private shelfFrontHighlight!: THREE.Mesh;
   private shelfTopHighlight!: THREE.Mesh;
   private pcHighlightGroup!: THREE.Group;
+  private figureHighlightRing!: THREE.Mesh;
+  private bookcaseGhostGroup!: THREE.Group;
+  private bookcaseGhostFillMat!: THREE.MeshBasicMaterial;
+  private bookcaseGhostEdgeMat!: THREE.LineBasicMaterial;
 
-  // Arraste de divisória na prateleira e de pôster na parede
+  // Arraste de divisória, pôster e Action Figure
   private draggingDividerId: string | null = null;
   private draggingDividerX = 0;
   private draggingPosterId: string | null = null;
   private draggingPosterPos: { wall: RoomWallId; u: number; y: number } | null = null;
+  private draggingFigureId: string | null = null;
+  private draggingFigurePos: { x: number; y: number; z: number; rotY: number } | null = null;
+
+  // Modo posicionamento livre de nova estante ou novo Action Figure no quarto!
+  private placingBookcaseDraft: {
+    id?: number;
+    width: number;
+    shelfCount: number;
+    rotY: number;
+    x: number;
+    z: number;
+    blocked: boolean;
+    reason?: string;
+  } | null = null;
+  private placingFigureMode = false;
+  private placingFigureRotY = 0;
 
   // Câmera em primeira pessoa LIVRE pelo quarto todo!
   private camPos = new THREE.Vector3(0, 1.24, 3.25);
@@ -1792,7 +1920,14 @@ export class RoomThreeController {
     lastY: number;
     moved: number;
     button: number;
-    mode: "camera" | "hand-box" | "hand-media" | "drag-shelf" | "drag-divider" | "drag-poster";
+    mode:
+      | "camera"
+      | "hand-box"
+      | "hand-media"
+      | "drag-shelf"
+      | "drag-divider"
+      | "drag-poster"
+      | "drag-figure";
   } | null = null;
   private keysPressed = new Set<string>();
   // Controles móveis Twin-Stick (Alavanca Esquerda: andar 360° · Alavanca Direita: girar 360° + olhar cima/baixo!)
@@ -1882,9 +2017,11 @@ export class RoomThreeController {
     this.roomWallGlow.position.set(0, 1.55, 1.15);
     this.scene.add(this.roomWallGlow);
 
-    // Texturas de madeira escura pra estantes
+    // Texturas e materiais pros 6 estilos de estante
     const woodH = createDarkWoodTexture(false, this.maxAniso);
     const woodV = createDarkWoodTexture(true, this.maxAniso);
+    const oakH = createLightOakTexture(false, this.maxAniso);
+    const oakV = createLightOakTexture(true, this.maxAniso);
     this.woodMatH = new THREE.MeshStandardMaterial({
       map: woodH,
       roughness: 0.44,
@@ -1901,6 +2038,40 @@ export class RoomThreeController {
       roughness: 0.68,
       metalness: 0.02,
     });
+
+    const oakMatH = new THREE.MeshStandardMaterial({ map: oakH, roughness: 0.42, metalness: 0.04 });
+    const oakMatV = new THREE.MeshStandardMaterial({ map: oakV, roughness: 0.44, metalness: 0.04 });
+    const oakBackMat = new THREE.MeshStandardMaterial({ map: oakH, color: 0xb89672, roughness: 0.64 });
+    const matteBlackSide = new THREE.MeshStandardMaterial({ color: 0x161821, roughness: 0.42, metalness: 0.16 });
+    const matteBlackBack = new THREE.MeshStandardMaterial({ color: 0x11131b, roughness: 0.62, metalness: 0.1 });
+    const galleryWhiteSide = new THREE.MeshStandardMaterial({ color: 0xe6eaf2, roughness: 0.36, metalness: 0.04 });
+    const galleryWhiteBack = new THREE.MeshStandardMaterial({ color: 0xd5dce8, roughness: 0.52, metalness: 0.03 });
+    const industrialMetal = new THREE.MeshStandardMaterial({ color: 0x20232b, roughness: 0.34, metalness: 0.78 });
+    const industrialBack = new THREE.MeshStandardMaterial({ color: 0x191b22, roughness: 0.65, metalness: 0.45 });
+    const glassFrame = new THREE.MeshStandardMaterial({ color: 0x1c2633, roughness: 0.25, metalness: 0.82 });
+    const glassPlank = new THREE.MeshStandardMaterial({
+      color: 0xbae6fd,
+      roughness: 0.12,
+      metalness: 0.15,
+      transparent: true,
+      opacity: 0.42,
+    });
+    const glassBack = new THREE.MeshStandardMaterial({
+      color: 0x182534,
+      roughness: 0.22,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 0.65,
+    });
+
+    this.styleMats = {
+      "dark-walnut": { side: this.woodMatV, plank: this.woodMatH, back: this.woodBackMat },
+      "light-oak": { side: oakMatV, plank: oakMatH, back: oakBackMat },
+      "matte-black": { side: matteBlackSide, plank: matteBlackSide, back: matteBlackBack },
+      "gallery-white": { side: galleryWhiteSide, plank: galleryWhiteSide, back: galleryWhiteBack },
+      industrial: { side: industrialMetal, plank: oakMatH, back: industrialBack },
+      "glass-vitrine": { side: glassFrame, plank: glassPlank, back: glassBack },
+    };
 
     // Cursor luminoso de posicionamento na madeira (criado antes do rebuildBookcases!)
     const cursorGeo = new THREE.RingGeometry(0.055, 0.085, 28);
@@ -1924,6 +2095,7 @@ export class RoomThreeController {
     this.scene.add(this.labelsGroup);
     this.scene.add(this.dividersGroup);
     this.scene.add(this.postersGroup);
+    this.scene.add(this.figuresGroup);
     this.rebuildBookcases();
     this.applyMobileQualityTier(this.mobileTier);
     this.applyLightingLevels();
@@ -2024,6 +2196,9 @@ export class RoomThreeController {
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(0, FLOOR_Y, roomCenterZ);
     floor.receiveShadow = true;
+    floor.userData.roomFloor = true;
+    this.floorMesh = floor;
+    this.figureSurfaceMeshes.push(floor);
     this.scene.add(floor);
 
     // Tapete aconchegante no meio do quarto
@@ -2094,6 +2269,8 @@ export class RoomThreeController {
     deskTop.position.set(0, 0.76, 0);
     deskTop.castShadow = true;
     deskTop.receiveShadow = true;
+    deskTop.userData.figureSurface = "desk";
+    this.figureSurfaceMeshes.push(deskTop);
     deskGroup.add(deskTop);
     const legGeo = new THREE.BoxGeometry(0.06, 0.74, 0.06);
     const legMat = new THREE.MeshStandardMaterial({ color: 0x191b22, roughness: 0.4, metalness: 0.6 });
@@ -2291,6 +2468,8 @@ export class RoomThreeController {
     nightstand.position.set(1.2, 0.27, 0.84);
     nightstand.castShadow = true;
     nightstand.receiveShadow = true;
+    nightstand.userData.figureSurface = "nightstand";
+    this.figureSurfaceMeshes.push(nightstand);
     bedGroup.add(nightstand);
     const nsHandle = new THREE.Mesh(
       new THREE.BoxGeometry(0.14, 0.018, 0.02),
@@ -2337,11 +2516,12 @@ export class RoomThreeController {
       doorGroup.add(jamb);
     }
 
-    // Folha principal da porta + 2 painéis arquitetônicos em relevo
+    // Folha principal da porta + 2 painéis arquitetônicos em relevo (CLICÁVEL pra pôster atrás da porta!)
     const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(doorW, doorH, 0.045), this.woodMatV);
     doorLeaf.position.set(0, doorH / 2, 0.015);
     doorLeaf.castShadow = true;
     doorLeaf.receiveShadow = true;
+    doorLeaf.userData.roomWall = "door" satisfies RoomWallId;
     doorGroup.add(doorLeaf);
 
     const panelMat = new THREE.MeshStandardMaterial({
@@ -2351,10 +2531,18 @@ export class RoomThreeController {
     });
     const upperPanel = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.82, 0.016), panelMat);
     upperPanel.position.set(0, 1.54, 0.042);
+    upperPanel.userData.roomWall = "door" satisfies RoomWallId;
     doorGroup.add(upperPanel);
     const lowerPanel = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.72, 0.016), panelMat);
     lowerPanel.position.set(0, 0.58, 0.042);
+    lowerPanel.userData.roomWall = "door" satisfies RoomWallId;
     doorGroup.add(lowerPanel);
+    // Insere a folha da porta no início de wallMeshes pra ter prioridade sobre a parede de trás!
+    this.wallMeshes.unshift(
+      { wall: "door", mesh: doorLeaf },
+      { wall: "door", mesh: upperPanel },
+      { wall: "door", mesh: lowerPanel },
+    );
 
     // Maçaneta metálica escovada + espelho da fechadura
     const brassMat = new THREE.MeshStandardMaterial({
@@ -2445,6 +2633,52 @@ export class RoomThreeController {
     this.pcHighlightGroup.position.set(ROOM_HALF_W - 0.54 + 0.165, FLOOR_Y + 1.16, 3.35 - 0.14);
     this.pcHighlightGroup.rotation.y = -Math.PI / 2;
     this.scene.add(this.pcHighlightGroup);
+
+    // 5. Destaque verde em anel ao redor de Action Figures 3D editáveis
+    const figRingGeo = new THREE.RingGeometry(0.092, 0.118, 32);
+    figRingGeo.rotateX(-Math.PI / 2);
+    this.figureHighlightRing = new THREE.Mesh(
+      figRingGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+      }),
+    );
+    this.figureHighlightRing.visible = false;
+    this.scene.add(this.figureHighlightRing);
+
+    // 6. Fantasma 3D de posicionamento livre de nova estante no chão (verde = livre, vermelho = bateu em móvel!)
+    this.bookcaseGhostGroup = new THREE.Group();
+    this.bookcaseGhostFillMat = new THREE.MeshBasicMaterial({
+      color: 0x22c55e,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    });
+    this.bookcaseGhostEdgeMat = new THREE.LineBasicMaterial({
+      color: 0x34d399,
+    });
+    const ghostBoxGeo = new THREE.BoxGeometry(1, 1, BOOKCASE_D);
+    const ghostFill = new THREE.Mesh(ghostBoxGeo, this.bookcaseGhostFillMat);
+    ghostFill.name = "ghostFill";
+    const ghostEdges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(ghostBoxGeo),
+      this.bookcaseGhostEdgeMat,
+    );
+    ghostEdges.name = "ghostEdges";
+    this.bookcaseGhostGroup.add(ghostFill, ghostEdges);
+    this.bookcaseGhostGroup.visible = false;
+    this.scene.add(this.bookcaseGhostGroup);
+  }
+
+  private getBookcase(bookcaseId: number): BookcaseUnit {
+    return (
+      this.bookcases.find((b) => b.id === bookcaseId) ??
+      this.bookcases[0] ??
+      defaultBookcaseUnit(0, DEFAULT_SHELF_COUNT)
+    );
   }
 
   private clearEditableHighlights() {
@@ -2452,6 +2686,7 @@ export class RoomThreeController {
     this.shelfFrontHighlight.visible = false;
     this.shelfTopHighlight.visible = false;
     this.pcHighlightGroup.visible = false;
+    this.figureHighlightRing.visible = false;
     this.callbacks.onEditableHover?.(null);
   }
 
@@ -2464,8 +2699,35 @@ export class RoomThreeController {
     this.shelfFrontHighlight.visible = false;
     this.shelfTopHighlight.visible = false;
     this.pcHighlightGroup.visible = false;
+    this.figureHighlightRing.visible = false;
 
     this.raycaster.setFromCamera(this.pointer, this.camera);
+
+    // 0. Action Figure 3D (Agumon na mesa do PC ou qualquer figure criado!)
+    if (this.figuresGroup.children.length > 0) {
+      const fHits = this.raycaster.intersectObjects(this.figuresGroup.children, true);
+      const figId = fHits[0]?.object.userData.actionFigureId as string | undefined;
+      if (figId) {
+        const fig = this.activeFigures.find((f) => f.id === figId);
+        if (fig) {
+          this.figureHighlightRing.position.set(fig.x, fig.y + 0.005, fig.z);
+          this.figureHighlightRing.scale.setScalar(Math.max(0.7, fig.scale || 1));
+          this.figureHighlightRing.visible = true;
+          this.renderer.domElement.style.cursor = "grab";
+          const tip =
+            fig.preset === "agumon"
+              ? "Agumon 3D · Clique pra criar qualquer Action Figure e pôr onde quiser! (Arraste pra mover)"
+              : `${fig.name} · Arraste pra mover ou clique pra editar / criar outro`;
+          this.callbacks.onEditableHover?.({
+            kind: "figure",
+            label: tip,
+            screenX,
+            screenY,
+          });
+          return;
+        }
+      }
+    }
 
     // 1. Plaquinha existente
     if (this.labelsGroup.children.length > 0) {
@@ -2528,52 +2790,54 @@ export class RoomThreeController {
       }
     }
 
-    // 5. Tábua da prateleira (borda frontal = plaquinha · parte de cima = divisória!)
+    // 5. Tábua da prateleira (escrever, divisória, esticar estante, mudar estilo ou colocar nova estante!)
     if (this.plankMeshes.length > 0) {
       const plankHits = this.raycaster.intersectObjects(this.plankMeshes, false);
       if (plankHits.length > 0) {
         const hit = plankHits[0]!;
-        const bookcase = Number(hit.object.userData.bookcaseIndex ?? 0);
+        const bcId = Number(hit.object.userData.bookcaseIndex ?? 0);
         const shelf = Number(hit.object.userData.shelfIndex ?? 0);
-        const topY = this.shelfTopYs[shelf] ?? 0.04;
-        const cx = getBookcaseCenterX(bookcase);
-        const localX = Math.max(
-          -SHELF_INNER_HALF_W + 0.06,
-          Math.min(SHELF_INNER_HALF_W - 0.06, hit.point.x - cx),
-        );
+        const bc = this.getBookcase(bcId);
+        const shelfTopYs = getShelfTopYs(bc.shelfCount);
+        const topY = shelfTopYs[shelf] ?? 0.04;
+        const innerHalfW = getBookcaseInnerHalfW(bc.width);
+        const loc = worldToBookcaseLocal(bc, hit.point);
+        const localX = Math.max(-innerHalfW + 0.06, Math.min(innerHalfW - 0.06, loc.localX));
         const isTop = (hit.face?.normal.y ?? 0) > 0.6;
         this.renderer.domElement.style.cursor = "pointer";
 
         if (isTop) {
-          const bookcaseH = getBookcaseHeight(this.shelfCount);
+          const bookcaseH = getBookcaseHeight(bc.shelfCount);
           const ceilY =
             shelf === 0
               ? bookcaseH - 0.1
-              : (this.shelfTopYs[shelf - 1] ?? bookcaseH) - PLANK_THICK - 0.006;
+              : (shelfTopYs[shelf - 1] ?? bookcaseH) - PLANK_THICK - 0.006;
           const bayH = Math.max(0.24, ceilY - topY);
           this.shelfTopHighlight.scale.y = bayH / 0.42;
-          this.shelfTopHighlight.position.set(cx + localX, topY + bayH / 2, 0.005);
+          this.shelfTopHighlight.position.copy(
+            bookcaseLocalToWorld(bc, localX, topY + bayH / 2, 0.005),
+          );
+          this.shelfTopHighlight.rotation.y = bc.rotY;
           this.shelfTopHighlight.visible = true;
           this.callbacks.onEditableHover?.({
             kind: "shelf-top",
-            label: "Prateleira editável · Colocar divisória aqui",
+            label: "Prateleira editável · Divisória · Esticar estante · Nova estante",
             screenX,
             screenY,
           });
         } else {
           const clampedLabelX = Math.max(
-            -SHELF_INNER_HALF_W + 0.26,
-            Math.min(SHELF_INNER_HALF_W - 0.26, localX),
+            -innerHalfW + 0.26,
+            Math.min(innerHalfW - 0.26, localX),
           );
-          this.shelfFrontHighlight.position.set(
-            cx + clampedLabelX,
-            topY - PLANK_THICK / 2,
-            BOOKCASE_D / 2 - 0.006,
+          this.shelfFrontHighlight.position.copy(
+            bookcaseLocalToWorld(bc, clampedLabelX, topY - PLANK_THICK / 2, BOOKCASE_D / 2 - 0.006),
           );
+          this.shelfFrontHighlight.rotation.y = bc.rotY;
           this.shelfFrontHighlight.visible = true;
           this.callbacks.onEditableHover?.({
             kind: "shelf-front",
-            label: "Prateleira editável · Escrever texto aqui",
+            label: "Prateleira editável · Escrever · Esticar estante · Nova estante",
             screenX,
             screenY,
           });
@@ -2582,17 +2846,21 @@ export class RoomThreeController {
       }
     }
 
-    // 6. Qualquer uma das 4 paredes (destaque verde no formato de um quadro!)
+    // 6. Qualquer parede ou atrás da porta (destaque verde no formato de um quadro!)
     const wallHit = this.raycastWallPoint();
     if (wallHit) {
       const { pos, rotY } = wallCoordsToWorld(wallHit.wall, wallHit.u, wallHit.y, 0.018);
       this.wallHighlightGroup.position.copy(pos);
       this.wallHighlightGroup.rotation.y = rotY;
+      this.wallHighlightGroup.scale.setScalar(wallHit.wall === "door" ? 0.78 : 1);
       this.wallHighlightGroup.visible = true;
       this.renderer.domElement.style.cursor = "pointer";
       this.callbacks.onEditableHover?.({
-        kind: "wall",
-        label: "Parede editável · Pendurar pôster/quadro aqui",
+        kind: wallHit.wall === "door" ? "door" : "wall",
+        label:
+          wallHit.wall === "door"
+            ? "Porta editável · Colocar pôster ou quadro atrás da porta"
+            : "Parede editável · Pendurar pôster/quadro aqui",
         screenX,
         screenY,
       });
@@ -2603,7 +2871,7 @@ export class RoomThreeController {
     this.callbacks.onEditableHover?.(null);
   }
 
-  /** Reconstrói dinamicamente 1..3 estantes de madeira escura com 4..6 prateleiras cada! */
+  /** Reconstrói todas as estantes do quarto com posição livre (inclusive no meio!), largura esticável e estilos! */
   private rebuildBookcases() {
     while (this.bookcasesGroup.children.length > 0) {
       this.bookcasesGroup.remove(this.bookcasesGroup.children[0]!);
@@ -2615,101 +2883,108 @@ export class RoomThreeController {
     this.shelfPlanes = [];
     this.plankMeshes = [];
     this.dragFrontPlanes = [];
+    this.bookcaseTopMeshes = [];
 
-    this.shelfTopYs = getShelfTopYs(this.shelfCount);
-    const bookcaseH = getBookcaseHeight(this.shelfCount);
-    const innerW = BOOKCASE_W - SIDE_THICK * 2;
-
-    const sideGeo = new THREE.BoxGeometry(SIDE_THICK, bookcaseH, BOOKCASE_D);
-    const backPanelGeo = new THREE.BoxGeometry(BOOKCASE_W - SIDE_THICK, bookcaseH - 0.04, 0.026);
-    const topCapGeo = new THREE.BoxGeometry(BOOKCASE_W + 0.06, 0.065, BOOKCASE_D + 0.05);
-    const plinthGeo = new THREE.BoxGeometry(BOOKCASE_W + 0.02, 0.08, BOOKCASE_D + 0.02);
-    const plankGeo = new THREE.BoxGeometry(innerW, PLANK_THICK, BOOKCASE_D - 0.03);
-    const hitPlaneGeo = new THREE.PlaneGeometry(innerW, BOOKCASE_D - 0.04);
-    const ledBarGeo = new THREE.BoxGeometry(innerW - 0.1, 0.011, 0.014);
-    const dragPlaneGeo = new THREE.PlaneGeometry(BOOKCASE_W + 0.36, bookcaseH + 0.7);
     const invisibleMat = new THREE.MeshBasicMaterial({ visible: false });
-    this.bookcasesDisposables.push(
-      sideGeo,
-      backPanelGeo,
-      topCapGeo,
-      plinthGeo,
-      plankGeo,
-      hitPlaneGeo,
-      ledBarGeo,
-      dragPlaneGeo,
-      invisibleMat,
-    );
+    this.bookcasesDisposables.push(invisibleMat);
 
-    // Alturas das fitas de LED embutidas no teto de cada vão
-    const ledCeilingYs: number[] = [];
-    for (let s = 0; s < this.shelfCount; s++) {
-      if (s === 0) {
-        ledCeilingYs.push(bookcaseH - 0.095);
-      } else {
-        ledCeilingYs.push(this.shelfTopYs[s - 1]! - PLANK_THICK - 0.004);
+    for (let idx = 0; idx < this.bookcases.length; idx++) {
+      const bc = this.bookcases[idx]!;
+      const shelfTopYs = getShelfTopYs(bc.shelfCount);
+      const bookcaseH = getBookcaseHeight(bc.shelfCount);
+      const w = bc.width;
+      const innerW = Math.max(1.2, w - SIDE_THICK * 2);
+      const mats = this.styleMats[bc.style] ?? this.styleMats["dark-walnut"];
+
+      const sideGeo = new THREE.BoxGeometry(SIDE_THICK, bookcaseH, BOOKCASE_D);
+      const backPanelGeo = new THREE.BoxGeometry(w - SIDE_THICK, bookcaseH - 0.04, 0.026);
+      const topCapGeo = new THREE.BoxGeometry(w + 0.06, 0.065, BOOKCASE_D + 0.05);
+      const plinthGeo = new THREE.BoxGeometry(w + 0.02, 0.08, BOOKCASE_D + 0.02);
+      const plankGeo = new THREE.BoxGeometry(innerW, PLANK_THICK, BOOKCASE_D - 0.03);
+      const hitPlaneGeo = new THREE.PlaneGeometry(innerW, BOOKCASE_D - 0.04);
+      const ledBarGeo = new THREE.BoxGeometry(innerW - 0.1, 0.011, 0.014);
+      const dragPlaneGeo = new THREE.PlaneGeometry(w + 0.36, bookcaseH + 0.7);
+      this.bookcasesDisposables.push(
+        sideGeo,
+        backPanelGeo,
+        topCapGeo,
+        plinthGeo,
+        plankGeo,
+        hitPlaneGeo,
+        ledBarGeo,
+        dragPlaneGeo,
+      );
+
+      const ledCeilingYs: number[] = [];
+      for (let s = 0; s < bc.shelfCount; s++) {
+        if (s === 0) {
+          ledCeilingYs.push(bookcaseH - 0.095);
+        } else {
+          ledCeilingYs.push(shelfTopYs[s - 1]! - PLANK_THICK - 0.004);
+        }
       }
-    }
 
-    for (let bc = 0; bc < this.bookcaseCount; bc++) {
-      const cx = getBookcaseCenterX(bc);
       const unit = new THREE.Group();
-      unit.position.set(cx, 0, 0);
+      unit.position.set(bc.x, 0, bc.z);
+      unit.rotation.y = bc.rotY;
       this.bookcasesGroup.add(unit);
 
-      const leftSide = new THREE.Mesh(sideGeo, this.woodMatV);
-      leftSide.position.set(-BOOKCASE_W / 2 + SIDE_THICK / 2, bookcaseH / 2 - 0.06, 0);
+      const leftSide = new THREE.Mesh(sideGeo, mats.side);
+      leftSide.position.set(-w / 2 + SIDE_THICK / 2, bookcaseH / 2 - 0.06, 0);
       leftSide.castShadow = true;
       leftSide.receiveShadow = true;
       unit.add(leftSide);
 
-      const rightSide = new THREE.Mesh(sideGeo, this.woodMatV);
-      rightSide.position.set(BOOKCASE_W / 2 - SIDE_THICK / 2, bookcaseH / 2 - 0.06, 0);
+      const rightSide = new THREE.Mesh(sideGeo, mats.side);
+      rightSide.position.set(w / 2 - SIDE_THICK / 2, bookcaseH / 2 - 0.06, 0);
       rightSide.castShadow = true;
       rightSide.receiveShadow = true;
       unit.add(rightSide);
 
-      const backPanel = new THREE.Mesh(backPanelGeo, this.woodBackMat);
+      const backPanel = new THREE.Mesh(backPanelGeo, mats.back);
       backPanel.position.set(0, bookcaseH / 2 - 0.06, -BOOKCASE_D / 2 + 0.015);
       backPanel.receiveShadow = true;
       unit.add(backPanel);
 
-      const topCap = new THREE.Mesh(topCapGeo, this.woodMatH);
+      const topCap = new THREE.Mesh(topCapGeo, mats.plank);
       topCap.position.set(0, bookcaseH - 0.06, 0.01);
       topCap.castShadow = true;
       topCap.receiveShadow = true;
+      topCap.userData.figureSurface = "bookcase-top";
       unit.add(topCap);
+      this.bookcaseTopMeshes.push(topCap);
 
-      const plinth = new THREE.Mesh(plinthGeo, this.woodMatH);
+      const plinth = new THREE.Mesh(plinthGeo, mats.side);
       plinth.position.set(0, -0.02, 0.005);
       plinth.receiveShadow = true;
       unit.add(plinth);
 
-      // Plano frontal invisível por estante pra arrastar caixinhas entre estantes e prateleiras
+      // Plano frontal invisível por estante (acompanha a rotação da estante!)
       const dragPlane = new THREE.Mesh(dragPlaneGeo, invisibleMat);
       dragPlane.position.set(0, bookcaseH / 2, 0.02);
-      dragPlane.userData.bookcaseIndex = bc;
+      dragPlane.userData.bookcaseIndex = bc.id;
       unit.add(dragPlane);
-      this.dragFrontPlanes.push({ bookcase: bc, mesh: dragPlane });
+      this.dragFrontPlanes.push({ bookcase: bc.id, mesh: dragPlane });
 
-      for (let s = 0; s < this.shelfCount; s++) {
-        const topY = this.shelfTopYs[s]!;
-        const plank = new THREE.Mesh(plankGeo, this.woodMatH);
+      for (let s = 0; s < bc.shelfCount; s++) {
+        const topY = shelfTopYs[s]!;
+        const plank = new THREE.Mesh(plankGeo, mats.plank);
         plank.position.set(0, topY - PLANK_THICK / 2, 0.005);
         plank.castShadow = true;
         plank.receiveShadow = true;
-        plank.userData.bookcaseIndex = bc;
+        plank.userData.bookcaseIndex = bc.id;
         plank.userData.shelfIndex = s;
+        plank.userData.figureSurface = "shelf";
         unit.add(plank);
         this.plankMeshes.push(plank);
 
         const hitPlane = new THREE.Mesh(hitPlaneGeo, invisibleMat);
         hitPlane.rotation.x = -Math.PI / 2;
         hitPlane.position.set(0, topY + 0.001, 0.005);
-        hitPlane.userData.bookcaseIndex = bc;
+        hitPlane.userData.bookcaseIndex = bc.id;
         hitPlane.userData.shelfIndex = s;
         unit.add(hitPlane);
-        this.shelfPlanes.push({ bookcase: bc, shelf: s, mesh: hitPlane });
+        this.shelfPlanes.push({ bookcase: bc.id, shelf: s, mesh: hitPlane });
 
         // Fita LED real embutida no vão
         const ledY = ledCeilingYs[s]!;
@@ -2720,13 +2995,12 @@ export class RoomThreeController {
         unit.add(ledBar);
         this.ledBars.push(ledMat);
 
-        // Pontos de luz reais da fita LED (no celular, consolidados no glow principal + emissivo pro FPS voar!)
         if (!this.isMobile) {
-          const lightOffsets = this.bookcaseCount === 1 ? [-0.85, 0.85] : [0];
+          const lightOffsets = this.bookcases.length === 1 ? [-w * 0.26, w * 0.26] : [0];
           for (const lx of lightOffsets) {
             const ledLight = new THREE.PointLight(
               0xffb627,
-              this.bookcaseCount === 1 ? 0.62 : 0.85,
+              this.bookcases.length === 1 ? 0.62 : 0.82,
               2.6,
               1.6,
             );
@@ -2738,7 +3012,7 @@ export class RoomThreeController {
       }
 
       // Decoração sutil no topo da estante principal (abajur + mini console retrô)
-      if (bc === 0) {
+      if (idx === 0) {
         const lampBaseGeo = new THREE.CylinderGeometry(0.055, 0.07, 0.04, 18);
         const lampBaseMat = new THREE.MeshStandardMaterial({
           color: 0x222630,
@@ -2766,24 +3040,25 @@ export class RoomThreeController {
           retroLedMat,
         );
 
+        const decorOffset = Math.min(1.22, w * 0.36);
         const lampBase = new THREE.Mesh(lampBaseGeo, lampBaseMat);
-        lampBase.position.set(1.22, bookcaseH - 0.008, 0.02);
+        lampBase.position.set(decorOffset, bookcaseH - 0.008, 0.02);
         unit.add(lampBase);
         const lampBulb = new THREE.Mesh(lampBulbGeo, lampBulbMat);
-        lampBulb.position.set(1.22, bookcaseH + 0.065, 0.02);
+        lampBulb.position.set(decorOffset, bookcaseH + 0.065, 0.02);
         unit.add(lampBulb);
         if (!this.isMobile) {
           const lampLight = new THREE.PointLight(0xffd280, 0.75, 3.2, 1.6);
-          lampLight.position.set(1.22, bookcaseH + 0.12, 0.14);
+          lampLight.position.set(decorOffset, bookcaseH + 0.12, 0.14);
           unit.add(lampLight);
         }
 
         const retroBox = new THREE.Mesh(retroGeo, retroMat);
-        retroBox.position.set(-1.12, bookcaseH + 0.005, 0.02);
+        retroBox.position.set(-decorOffset * 0.92, bookcaseH + 0.005, 0.02);
         retroBox.castShadow = true;
         unit.add(retroBox);
         const retroLed = new THREE.Mesh(retroLedGeo, retroLedMat);
-        retroLed.position.set(-1.02, bookcaseH + 0.005, 0.132);
+        retroLed.position.set(-decorOffset * 0.92 + 0.1, bookcaseH + 0.005, 0.132);
         unit.add(retroLed);
       }
     }
@@ -2809,7 +3084,7 @@ export class RoomThreeController {
     );
     this.renderer.toneMappingExposure = 0.86 + rt * 0.42;
 
-    const baseIntensity = (this.bookcaseCount === 1 ? 0.68 : 0.92) * lt;
+    const baseIntensity = (this.bookcases.length === 1 ? 0.68 : 0.92) * lt;
     for (const light of this.ledLights) {
       light.intensity = this.currentLedOn ? baseIntensity : 0;
     }
@@ -2874,9 +3149,11 @@ export class RoomThreeController {
     this.labelsDisposables = [];
 
     for (const label of this.activeLabels) {
-      if (label.bookcase >= this.bookcaseCount || label.shelf >= this.shelfCount) continue;
-      const topY = this.shelfTopYs[label.shelf] ?? 0.04;
-      const cx = getBookcaseCenterX(label.bookcase);
+      const bc = this.bookcases.find((b) => b.id === label.bookcase);
+      if (!bc || label.shelf >= bc.shelfCount) continue;
+      const shelfTopYs = getShelfTopYs(bc.shelfCount);
+      const innerHalfW = getBookcaseInnerHalfW(bc.width);
+      const topY = shelfTopYs[label.shelf] ?? 0.04;
       const textLen = Math.max(6, Math.min(36, label.text.trim().length));
       const plateW = Math.max(0.28, Math.min(1.18, 0.14 + textLen * 0.028));
       const plateH = PLANK_THICK * 0.88;
@@ -2899,10 +3176,13 @@ export class RoomThreeController {
       const geo = new THREE.BoxGeometry(plateW, plateH, plateD);
       const mesh = new THREE.Mesh(geo, [sideMat, sideMat, sideMat, sideMat, frontMat, sideMat]);
       const clampedX = Math.max(
-        -SHELF_INNER_HALF_W + plateW / 2,
-        Math.min(SHELF_INNER_HALF_W - plateW / 2, label.x),
+        -innerHalfW + plateW / 2,
+        Math.min(innerHalfW - plateW / 2, label.x),
       );
-      mesh.position.set(cx + clampedX, topY - PLANK_THICK / 2, BOOKCASE_D / 2 - 0.007);
+      mesh.position.copy(
+        bookcaseLocalToWorld(bc, clampedX, topY - PLANK_THICK / 2, BOOKCASE_D / 2 - 0.007),
+      );
+      mesh.rotation.y = bc.rotY;
       mesh.userData.shelfLabelId = label.id;
       this.labelsGroup.add(mesh);
       this.labelsDisposables.push(tex, frontMat, sideMat, geo);
@@ -2917,17 +3197,20 @@ export class RoomThreeController {
     this.dividersDisposables = [];
     this.dividerMeshes.clear();
 
-    const bookcaseH = getBookcaseHeight(this.shelfCount);
     const divThick = 0.018;
     const divDepth = BOOKCASE_D - 0.055;
 
     for (const div of this.activeDividers) {
-      if (div.bookcase >= this.bookcaseCount || div.shelf >= this.shelfCount) continue;
-      const topY = this.shelfTopYs[div.shelf] ?? 0.04;
+      const bc = this.bookcases.find((b) => b.id === div.bookcase);
+      if (!bc || div.shelf >= bc.shelfCount) continue;
+      const shelfTopYs = getShelfTopYs(bc.shelfCount);
+      const bookcaseH = getBookcaseHeight(bc.shelfCount);
+      const innerHalfW = getBookcaseInnerHalfW(bc.width);
+      const topY = shelfTopYs[div.shelf] ?? 0.04;
       const ceilY =
         div.shelf === 0
           ? bookcaseH - 0.1
-          : (this.shelfTopYs[div.shelf - 1] ?? bookcaseH) - PLANK_THICK - 0.006;
+          : (shelfTopYs[div.shelf - 1] ?? bookcaseH) - PLANK_THICK - 0.006;
       const bayH = Math.max(0.24, ceilY - topY);
 
       const geo = new THREE.BoxGeometry(divThick, bayH, divDepth);
@@ -2961,8 +3244,9 @@ export class RoomThreeController {
       }
 
       const mesh = new THREE.Mesh(geo, mat);
-      const clampedX = Math.max(-SHELF_INNER_HALF_W + 0.04, Math.min(SHELF_INNER_HALF_W - 0.04, div.x));
-      mesh.position.set(getBookcaseCenterX(div.bookcase) + clampedX, topY + bayH / 2, 0.005);
+      const clampedX = Math.max(-innerHalfW + 0.04, Math.min(innerHalfW - 0.04, div.x));
+      mesh.position.copy(bookcaseLocalToWorld(bc, clampedX, topY + bayH / 2, 0.005));
+      mesh.rotation.y = bc.rotY;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.userData.shelfDividerId = div.id;
@@ -2981,7 +3265,10 @@ export class RoomThreeController {
     this.posterGroups.clear();
 
     for (const poster of this.activePosters) {
-      const sz = POSTER_SIZES[poster.size] ?? POSTER_SIZES.medium;
+      const rawSz = POSTER_SIZES[poster.size] ?? POSTER_SIZES.medium;
+      // Atrás da porta: limita a largura pra caber direitinho na folha da porta (0.76m)!
+      const doorFit = poster.wall === "door" && rawSz.w > 0.74 ? 0.74 / rawSz.w : 1;
+      const sz = { w: rawSz.w * doorFit, h: rawSz.h * doorFit };
       const group = new THREE.Group();
       const { pos, rotY } = wallCoordsToWorld(poster.wall, poster.u, poster.y, 0.014);
       group.position.copy(pos);
@@ -3008,7 +3295,7 @@ export class RoomThreeController {
       }
 
       const depth = poster.framed ? 0.028 : 0.006;
-      const framePad = poster.framed ? 0.045 : 0;
+      const framePad = poster.framed ? 0.045 * doorFit : 0;
 
       // Moldura / suporte do pôster
       const backGeo = new THREE.BoxGeometry(sz.w + framePad * 2, sz.h + framePad * 2, depth);
@@ -3041,10 +3328,12 @@ export class RoomThreeController {
 
       this.postersDisposables.push(backGeo, frameMat, artGeo, artMat);
 
-      // Iluminação dedicada no pôster/quadro (backlight LED + luminária de galeria no topo!)
       if (poster.lit) {
         const lColor = new THREE.Color(poster.lightColor || "#ffb627");
-        const haloGeo = new THREE.PlaneGeometry(sz.w + framePad * 2 + 0.06, sz.h + framePad * 2 + 0.06);
+        const haloGeo = new THREE.PlaneGeometry(
+          sz.w + framePad * 2 + 0.06,
+          sz.h + framePad * 2 + 0.06,
+        );
         const haloMat = new THREE.MeshBasicMaterial({
           color: lColor,
           transparent: true,
@@ -3054,7 +3343,6 @@ export class RoomThreeController {
         halo.position.z = 0.002;
         group.add(halo);
 
-        // Barra luminária de galeria acima do quadro/pôster
         const barW = Math.min(sz.w * 0.72, 0.76);
         const barGeo = new THREE.BoxGeometry(barW, 0.022, 0.075);
         const barMat = new THREE.MeshStandardMaterial({
@@ -3086,6 +3374,21 @@ export class RoomThreeController {
     }
   }
 
+  private rebuildActionFigures() {
+    while (this.figuresGroup.children.length > 0) {
+      this.figuresGroup.remove(this.figuresGroup.children[0]!);
+    }
+    for (const d of this.figuresDisposables) d.dispose();
+    this.figuresDisposables = [];
+    this.figureRoots.clear();
+
+    for (const fig of this.activeFigures) {
+      const grp = buildActionFigureGroup(fig, this.figuresDisposables);
+      this.figuresGroup.add(grp);
+      this.figureRoots.set(fig.id, grp);
+    }
+  }
+
   private getStackUnderHeight(
     placement: RoomPlacement,
     dims: { w: number; h: number; d: number },
@@ -3111,8 +3414,9 @@ export class RoomThreeController {
   private refreshShelfTargets() {
     for (const obj of this.cases.values()) {
       if (this.draggingUid === obj.uid || this.inspectingUid === obj.uid) continue;
+      const bc = this.getBookcase(obj.item.placement.bookcase ?? 0);
       const under = this.getStackUnderHeight(obj.item.placement, obj.dims, obj.uid);
-      const tf = computeShelfTransform(obj.item.placement, obj.dims, this.shelfTopYs, under);
+      const tf = computeShelfTransform(obj.item.placement, obj.dims, bc, under);
       obj.targetPos.copy(tf.pos);
       obj.targetQuat.copy(tf.quat);
     }
@@ -3133,17 +3437,114 @@ export class RoomThreeController {
       if (dx < dz) pos.x = -2.15;
       else pos.z = 3.52;
     }
+    // Evita atravessar qualquer estante (inclusive as colocadas no meio do quarto!)
+    for (const bc of this.bookcases) {
+      const loc = worldToBookcaseLocal(bc, pos);
+      const padW = bc.width / 2 + 0.34;
+      const padD = BOOKCASE_D / 2 + 0.34;
+      if (Math.abs(loc.localX) < padW && Math.abs(loc.localZ) < padD) {
+        const pushX = padW - Math.abs(loc.localX);
+        const pushZ = padD - Math.abs(loc.localZ);
+        let nx = loc.localX;
+        let nz = loc.localZ;
+        if (pushZ <= pushX) {
+          nz = loc.localZ >= 0 ? padD : -padD;
+        } else {
+          nx = loc.localX >= 0 ? padW : -padW;
+        }
+        const pushed = bookcaseLocalToWorld(bc, nx, pos.y, nz);
+        pos.x = pushed.x;
+        pos.z = pushed.z;
+      }
+    }
   }
 
   /* ---------------- API pública chamada pelo React ---------------- */
 
-  public setLayout(bookcaseCount: number, shelfCount: number) {
-    const nextBc = Math.max(MIN_BOOKCASE_COUNT, Math.min(MAX_BOOKCASE_COUNT, Math.round(bookcaseCount)));
-    const nextSh = Math.max(MIN_SHELF_COUNT, Math.min(MAX_SHELF_COUNT, Math.round(shelfCount)));
-    if (nextBc === this.bookcaseCount && nextSh === this.shelfCount) return;
-    this.bookcaseCount = nextBc;
-    this.shelfCount = nextSh;
+  public setBookcases(bookcases: BookcaseUnit[]) {
+    if (bookcases.length === 0) return;
+    const prevSig = JSON.stringify(this.bookcases);
+    const nextSig = JSON.stringify(bookcases);
+    if (prevSig === nextSig) return;
+    this.bookcases = bookcases.map((b) => ({ ...b }));
     this.rebuildBookcases();
+  }
+
+  public syncActionFigures(figures: ActionFigureItem[]) {
+    const prevSig = JSON.stringify(this.activeFigures);
+    const nextSig = JSON.stringify(figures);
+    if (prevSig === nextSig) return;
+    this.activeFigures = figures;
+    this.rebuildActionFigures();
+  }
+
+  public setPlacingBookcase(
+    draft: { id?: number; width: number; shelfCount: number; rotY: number } | null,
+  ) {
+    if (!draft) {
+      this.placingBookcaseDraft = null;
+      this.bookcaseGhostGroup.visible = false;
+      this.callbacks.onBookcaseCollisionFeedback?.(null);
+      return;
+    }
+    const forward = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(0, this.camYaw, 0));
+    const startX = Math.max(-4.0, Math.min(4.0, this.camPos.x + forward.x * 2.1));
+    const startZ = Math.max(0.5, Math.min(4.5, this.camPos.z + forward.z * 2.1));
+    const check = checkBookcaseCollision(
+      { id: draft.id, x: startX, z: startZ, rotY: draft.rotY, width: draft.width },
+      this.bookcases,
+    );
+    this.placingBookcaseDraft = {
+      ...draft,
+      x: startX,
+      z: startZ,
+      blocked: check.blocked,
+      reason: check.reason,
+    };
+    this.updateBookcaseGhostVisual();
+    this.callbacks.onBookcaseCollisionFeedback?.(check.blocked ? (check.reason ?? "Local bloqueado") : null);
+  }
+
+  public rotatePlacingBookcase(deltaRad: number) {
+    if (!this.placingBookcaseDraft) return;
+    this.placingBookcaseDraft.rotY += deltaRad;
+    const check = checkBookcaseCollision(
+      {
+        id: this.placingBookcaseDraft.id,
+        x: this.placingBookcaseDraft.x,
+        z: this.placingBookcaseDraft.z,
+        rotY: this.placingBookcaseDraft.rotY,
+        width: this.placingBookcaseDraft.width,
+      },
+      this.bookcases,
+    );
+    this.placingBookcaseDraft.blocked = check.blocked;
+    this.placingBookcaseDraft.reason = check.reason;
+    this.updateBookcaseGhostVisual();
+    this.callbacks.onBookcaseCollisionFeedback?.(check.blocked ? (check.reason ?? "Local bloqueado") : null);
+  }
+
+  public setPlacingFigure(active: boolean) {
+    this.placingFigureMode = active;
+    if (!active) {
+      this.placementCursor.visible = false;
+    }
+  }
+
+  private updateBookcaseGhostVisual() {
+    const d = this.placingBookcaseDraft;
+    if (!d) {
+      this.bookcaseGhostGroup.visible = false;
+      return;
+    }
+    const h = getBookcaseHeight(d.shelfCount);
+    this.bookcaseGhostGroup.position.set(d.x, FLOOR_Y + h / 2, d.z);
+    this.bookcaseGhostGroup.rotation.y = d.rotY;
+    this.bookcaseGhostGroup.scale.set(d.width, h, 1);
+    const col = d.blocked ? 0xef4444 : 0x22c55e;
+    this.bookcaseGhostFillMat.color.setHex(col);
+    this.bookcaseGhostEdgeMat.color.setHex(d.blocked ? 0xf87171 : 0x34d399);
+    this.bookcaseGhostGroup.visible = true;
   }
 
   public syncItems(items: SceneItemData[]) {
@@ -3296,24 +3697,27 @@ export class RoomThreeController {
     }
   }
 
-  public focusShelf(target: "all" | number, bookcaseIndex = 0) {
-    const bc = Math.max(0, Math.min(this.bookcaseCount - 1, bookcaseIndex));
-    const cx = getBookcaseCenterX(bc);
-    const bookcaseH = getBookcaseHeight(this.shelfCount);
+  public focusShelf(target: "all" | number, bookcaseId = 0) {
+    const bc = this.getBookcase(bookcaseId);
+    const bookcaseH = getBookcaseHeight(bc.shelfCount);
+    const shelfTopYs = getShelfTopYs(bc.shelfCount);
+    const dist = target === "all" ? 3.25 : 1.58;
+    const lookY =
+      target === "all"
+        ? bookcaseH * 0.52
+        : (shelfTopYs[Math.max(0, Math.min(bc.shelfCount - 1, target))] ?? 1.0) + 0.2;
 
-    if (target === "all") {
-      this.desiredPos.set(cx, bookcaseH * 0.52, 3.35);
-      this.desiredYaw = 0;
-      this.desiredPitch = -0.03;
-      this.clampCameraPosition(this.desiredPos);
-      return;
-    }
+    const frontPos = bookcaseLocalToWorld(bc, 0, lookY, dist);
+    this.desiredPos.copy(frontPos);
+    this.desiredYaw = bc.rotY;
+    this.desiredPitch = target === "all" ? -0.03 : -0.02;
+    this.clampCameraPosition(this.desiredPos);
+  }
 
-    const safeShelf = Math.max(0, Math.min(this.shelfCount - 1, target));
-    const y = (this.shelfTopYs[safeShelf] ?? 1.0) + 0.2;
-    this.desiredPos.set(cx, y, 1.62);
-    this.desiredYaw = 0;
-    this.desiredPitch = -0.02;
+  public focusPcDesk() {
+    this.desiredPos.set(3.55, 1.15, 2.75);
+    this.desiredYaw = -Math.PI * 0.44;
+    this.desiredPitch = -0.14;
     this.clampCameraPosition(this.desiredPos);
   }
 
@@ -3452,10 +3856,12 @@ export class RoomThreeController {
     dims: { w: number; h: number; d: number },
     ignoreUid?: string,
   ): { x: number; z: number; stackLevel: number } {
+    const bc = this.getBookcase(bookcase);
+    const innerHalfW = getBookcaseInnerHalfW(bc.width);
     const halfX = footprintHalfX(dims, rotY, flat);
     const halfZ = footprintHalfZ(dims, rotY, flat);
-    const minX = -SHELF_INNER_HALF_W + halfX;
-    const maxX = SHELF_INNER_HALF_W - halfX;
+    const minX = -innerHalfW + halfX;
+    const maxX = innerHalfW - halfX;
     let x = Math.max(minX, Math.min(maxX, desiredX));
     const z = Math.max(
       -SHELF_INNER_HALF_D + Math.min(0.06, halfZ * 0.4),
@@ -3545,19 +3951,22 @@ export class RoomThreeController {
     if (frontHits.length > 0) {
       const hit = frontHits[0]!;
       const bookcase = (hit.object.userData.bookcaseIndex as number) ?? 0;
+      const bc = this.getBookcase(bookcase);
+      const shelfTopYs = getShelfTopYs(bc.shelfCount);
+      const innerHalfW = getBookcaseInnerHalfW(bc.width);
       const pt = hit.point;
       let bestShelf = 0;
       let bestDist = Infinity;
-      for (let s = 0; s < this.shelfCount; s++) {
-        const centerY = (this.shelfTopYs[s] ?? 0) + 0.18;
+      for (let s = 0; s < bc.shelfCount; s++) {
+        const centerY = (shelfTopYs[s] ?? 0) + 0.18;
         const d = Math.abs(pt.y - centerY);
         if (d < bestDist) {
           bestDist = d;
           bestShelf = s;
         }
       }
-      const localX = pt.x - getBookcaseCenterX(bookcase);
-      const x = Math.max(-SHELF_INNER_HALF_W, Math.min(SHELF_INNER_HALF_W, localX));
+      const loc = worldToBookcaseLocal(bc, pt);
+      const x = Math.max(-innerHalfW, Math.min(innerHalfW, loc.localX));
 
       const plankEntry = this.shelfPlanes.find(
         (sp) => sp.bookcase === bookcase && sp.shelf === bestShelf,
@@ -3566,9 +3975,10 @@ export class RoomThreeController {
       if (plankEntry) {
         const plankHits = this.raycaster.intersectObject(plankEntry.mesh, false);
         if (plankHits.length > 0) {
+          const plankLoc = worldToBookcaseLocal(bc, plankHits[0]!.point);
           z = Math.max(
             -SHELF_INNER_HALF_D,
-            Math.min(SHELF_INNER_HALF_D, plankHits[0]!.point.z),
+            Math.min(SHELF_INNER_HALF_D, plankLoc.localZ),
           );
         }
       }
@@ -3585,9 +3995,11 @@ export class RoomThreeController {
     const hit = hits[0]!;
     const bookcase = (hit.object.userData.bookcaseIndex as number) ?? 0;
     const shelf = (hit.object.userData.shelfIndex as number) ?? 0;
-    const localX = hit.point.x - getBookcaseCenterX(bookcase);
-    const x = Math.max(-SHELF_INNER_HALF_W, Math.min(SHELF_INNER_HALF_W, localX));
-    const z = Math.max(-SHELF_INNER_HALF_D, Math.min(SHELF_INNER_HALF_D, hit.point.z));
+    const bc = this.getBookcase(bookcase);
+    const innerHalfW = getBookcaseInnerHalfW(bc.width);
+    const loc = worldToBookcaseLocal(bc, hit.point);
+    const x = Math.max(-innerHalfW, Math.min(innerHalfW, loc.localX));
+    const z = Math.max(-SHELF_INNER_HALF_D, Math.min(SHELF_INNER_HALF_D, loc.localZ));
     return { bookcase, shelf, x, z };
   }
 
@@ -3607,6 +4019,47 @@ export class RoomThreeController {
     return id ?? null;
   }
 
+  private raycastActionFigure(): string | null {
+    if (this.figuresGroup.children.length === 0) return null;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hits = this.raycaster.intersectObjects(this.figuresGroup.children, true);
+    const id = hits[0]?.object.userData.actionFigureId as string | undefined;
+    return id ?? null;
+  }
+
+  private raycastFigureSurface(): { x: number; y: number; z: number } | null {
+    const targets: THREE.Object3D[] = [
+      ...this.plankMeshes,
+      ...this.bookcaseTopMeshes,
+      ...this.figureSurfaceMeshes,
+    ];
+    if (targets.length === 0) return null;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hits = this.raycaster.intersectObjects(targets, false);
+    for (const h of hits) {
+      // Aceita superfícies horizontais voltadas pra cima (mesa do PC, tábuas, topo da estante, criado-mudo, chão)
+      const worldNorm = h.face?.normal
+        ? h.face.normal.clone().transformDirection(h.object.matrixWorld)
+        : new THREE.Vector3(0, 1, 0);
+      if (worldNorm.y > 0.65) {
+        return { x: h.point.x, y: h.point.y + 0.001, z: h.point.z };
+      }
+    }
+    return null;
+  }
+
+  private raycastFloorPoint(): { x: number; z: number } | null {
+    if (!this.floorMesh) return null;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hits = this.raycaster.intersectObject(this.floorMesh, false);
+    if (hits.length === 0) return null;
+    const pt = hits[0]!.point;
+    return {
+      x: Math.max(-ROOM_HALF_W + 0.5, Math.min(ROOM_HALF_W - 0.5, pt.x)),
+      z: Math.max(ROOM_BACK_Z + 0.28, Math.min(ROOM_FRONT_Z - 0.35, pt.z)),
+    };
+  }
+
   private raycastWallPoint(): { wall: RoomWallId; u: number; y: number } | null {
     const wallTargets = this.wallMeshes.map((w) => w.mesh);
     if (wallTargets.length === 0) return null;
@@ -3617,11 +4070,13 @@ export class RoomThreeController {
     const wall = hit.object.userData.roomWall as RoomWallId | undefined;
     if (!wall) return null;
     if (wall === "back") {
-      const bookcaseH = getBookcaseHeight(this.shelfCount);
-      for (let bc = 0; bc < this.bookcaseCount; bc++) {
-        const cx = getBookcaseCenterX(bc);
-        if (Math.abs(hit.point.x - cx) < BOOKCASE_W / 2 + 0.05 && hit.point.y < bookcaseH + 0.05) {
-          return null;
+      for (const bc of this.bookcases) {
+        // Só bloqueia parede de trás se a estante realmente estiver encostada na parede de trás
+        if (Math.abs(bc.z) < 0.35 && Math.abs(Math.sin(bc.rotY)) < 0.35) {
+          const bookcaseH = getBookcaseHeight(bc.shelfCount);
+          if (Math.abs(hit.point.x - bc.x) < bc.width / 2 + 0.05 && hit.point.y < bookcaseH + 0.05) {
+            return null;
+          }
         }
       }
     }
@@ -3631,6 +4086,13 @@ export class RoomThreeController {
 
   private handleShortSceneClick() {
     this.raycaster.setFromCamera(this.pointer, this.camera);
+
+    // 0. Action Figure 3D (Agumon na mesa do PC ou qualquer figure criado!)
+    const figId = this.raycastActionFigure();
+    if (figId) {
+      this.callbacks.onActionFigureClick?.(figId);
+      return;
+    }
 
     // 1. Plaquinha de texto na prateleira
     if (this.labelsGroup.children.length > 0) {
@@ -3651,7 +4113,7 @@ export class RoomThreeController {
       }
     }
 
-    // 3. Pôster / quadro já pendurado na parede
+    // 3. Pôster / quadro já pendurado na parede ou porta
     if (this.postersGroup.children.length > 0) {
       const pHits = this.raycaster.intersectObjects(this.postersGroup.children, true);
       const posterId = pHits[0]?.object.userData.wallPosterId as string | undefined;
@@ -3661,17 +4123,17 @@ export class RoomThreeController {
       }
     }
 
-    // 4. Tábua da prateleira (borda frontal = escrever texto · parte de cima = colocar divisória!)
+    // 4. Tábua da prateleira (escrever texto, divisória, esticar estante, estilo ou nova estante!)
     if (this.plankMeshes.length > 0) {
       const plankHits = this.raycaster.intersectObjects(this.plankMeshes, false);
       if (plankHits.length > 0) {
         const hit = plankHits[0]!;
         const bookcase = Number(hit.object.userData.bookcaseIndex ?? 0);
         const shelf = Number(hit.object.userData.shelfIndex ?? 0);
-        const localX = Math.max(
-          -SHELF_INNER_HALF_W + 0.08,
-          Math.min(SHELF_INNER_HALF_W - 0.08, hit.point.x - getBookcaseCenterX(bookcase)),
-        );
+        const bc = this.getBookcase(bookcase);
+        const innerHalfW = getBookcaseInnerHalfW(bc.width);
+        const loc = worldToBookcaseLocal(bc, hit.point);
+        const localX = Math.max(-innerHalfW + 0.08, Math.min(innerHalfW - 0.08, loc.localX));
         const isTop = (hit.face?.normal.y ?? 0) > 0.6;
         this.callbacks.onShelfClick?.({
           bookcase,
@@ -3683,7 +4145,7 @@ export class RoomThreeController {
       }
     }
 
-    // 5. Qualquer uma das 4 paredes do quarto (colocar pôster / quadro iluminado!)
+    // 5. Qualquer uma das 4 paredes ou atrás da porta!
     const wallHit = this.raycastWallPoint();
     if (wallHit) {
       this.callbacks.onWallClick?.(wallHit);
@@ -3754,6 +4216,53 @@ export class RoomThreeController {
         return;
       }
 
+      if (this.placingBookcaseDraft && e.button === 0) {
+        const floorPt = this.raycastFloorPoint();
+        if (floorPt) {
+          const check = checkBookcaseCollision(
+            {
+              id: this.placingBookcaseDraft.id,
+              x: floorPt.x,
+              z: floorPt.z,
+              rotY: this.placingBookcaseDraft.rotY,
+              width: this.placingBookcaseDraft.width,
+            },
+            this.bookcases,
+          );
+          this.placingBookcaseDraft.x = floorPt.x;
+          this.placingBookcaseDraft.z = floorPt.z;
+          this.placingBookcaseDraft.blocked = check.blocked;
+          this.placingBookcaseDraft.reason = check.reason;
+          this.updateBookcaseGhostVisual();
+          if (!check.blocked) {
+            this.callbacks.onPlaceBookcaseAt?.({
+              x: floorPt.x,
+              z: floorPt.z,
+              rotY: this.placingBookcaseDraft.rotY,
+            });
+          } else {
+            this.callbacks.onBookcaseCollisionFeedback?.(
+              check.reason ?? "Não cabe aqui (encostando em outro móvel)",
+            );
+          }
+          return;
+        }
+      }
+
+      if (this.placingFigureMode && e.button === 0) {
+        const surf = this.raycastFigureSurface();
+        if (surf) {
+          const rotTowardCam = Math.atan2(this.camPos.x - surf.x, this.camPos.z - surf.z);
+          this.callbacks.onPlaceFigureAt?.({
+            x: surf.x,
+            y: surf.y,
+            z: surf.z,
+            rotY: rotTowardCam + this.placingFigureRotY,
+          });
+          return;
+        }
+      }
+
       if (this.placingNewMode && e.button === 0) {
         const shelfHit = this.raycastShelfDragPoint();
         if (shelfHit) {
@@ -3801,6 +4310,27 @@ export class RoomThreeController {
             mode: "drag-shelf",
           };
           return;
+        }
+      }
+
+      // Clique em Action Figure -> arrasta livremente pra qualquer superfície do quarto ou clique curto pra editar/criar!
+      if (e.button === 0) {
+        const figId = this.raycastActionFigure();
+        if (figId) {
+          const fig = this.activeFigures.find((f) => f.id === figId);
+          if (fig) {
+            this.draggingFigureId = figId;
+            this.draggingFigurePos = { x: fig.x, y: fig.y, z: fig.z, rotY: fig.rotY };
+            this.camDrag = {
+              pointerId: e.pointerId,
+              lastX: e.clientX,
+              lastY: e.clientY,
+              moved: 0,
+              button: e.button,
+              mode: "drag-figure",
+            };
+            return;
+          }
         }
       }
 
@@ -3923,6 +4453,26 @@ export class RoomThreeController {
             el.style.cursor = "grabbing";
           }
         } else if (
+          this.camDrag.mode === "drag-figure" &&
+          this.draggingFigureId &&
+          this.draggingFigurePos &&
+          this.camDrag.moved >= 6
+        ) {
+          const surf = this.raycastFigureSurface();
+          if (surf) {
+            this.draggingFigurePos.x = surf.x;
+            this.draggingFigurePos.y = surf.y;
+            this.draggingFigurePos.z = surf.z;
+            const grp = this.figureRoots.get(this.draggingFigureId);
+            if (grp) {
+              grp.position.set(surf.x, surf.y, surf.z);
+              grp.rotation.y = this.draggingFigurePos.rotY;
+            }
+            this.placementCursor.position.set(surf.x, surf.y + 0.004, surf.z);
+            this.placementCursor.visible = true;
+            el.style.cursor = "grabbing";
+          }
+        } else if (
           this.camDrag.mode === "drag-divider" &&
           this.draggingDividerId &&
           this.camDrag.moved >= 6
@@ -3930,10 +4480,16 @@ export class RoomThreeController {
           const div = this.activeDividers.find((d) => d.id === this.draggingDividerId);
           const shelfHit = this.raycastShelfDragPoint();
           if (div && shelfHit && shelfHit.bookcase === div.bookcase) {
-            const clampedX = Math.max(-SHELF_INNER_HALF_W + 0.05, Math.min(SHELF_INNER_HALF_W - 0.05, shelfHit.x));
+            const bc = this.getBookcase(div.bookcase);
+            const innerHalfW = getBookcaseInnerHalfW(bc.width);
+            const clampedX = Math.max(-innerHalfW + 0.05, Math.min(innerHalfW - 0.05, shelfHit.x));
             this.draggingDividerX = clampedX;
             const mesh = this.dividerMeshes.get(div.id);
-            if (mesh) mesh.position.x = getBookcaseCenterX(div.bookcase) + clampedX;
+            if (mesh) {
+              const worldPt = bookcaseLocalToWorld(bc, clampedX, mesh.position.y, 0.005);
+              mesh.position.x = worldPt.x;
+              mesh.position.z = worldPt.z;
+            }
             el.style.cursor = "ew-resize";
           }
         } else if (
@@ -3945,6 +4501,8 @@ export class RoomThreeController {
           const obj = this.cases.get(this.draggingUid);
           const shelfHit = this.raycastShelfDragPoint();
           if (shelfHit && obj) {
+            const bc = this.getBookcase(shelfHit.bookcase);
+            const shelfTopYs = getShelfTopYs(bc.shelfCount);
             const resolved = this.resolveNonOverlappingPlacement(
               shelfHit.bookcase,
               shelfHit.shelf,
@@ -3960,11 +4518,13 @@ export class RoomThreeController {
             this.dragPlacement.x = resolved.x;
             this.dragPlacement.z = resolved.z;
             this.dragPlacement.stackLevel = resolved.stackLevel;
-            this.placementCursor.position.set(
-              getBookcaseCenterX(shelfHit.bookcase) + resolved.x,
-              (this.shelfTopYs[shelfHit.shelf] ?? 0) + 0.004,
+            const cursorPos = bookcaseLocalToWorld(
+              bc,
+              resolved.x,
+              (shelfTopYs[shelfHit.shelf] ?? 0) + 0.004,
               resolved.z,
             );
+            this.placementCursor.position.copy(cursorPos);
             this.placementCursor.visible = true;
             el.style.cursor = "grabbing";
           }
@@ -3979,15 +4539,59 @@ export class RoomThreeController {
         return;
       }
 
+      if (this.placingBookcaseDraft) {
+        this.clearEditableHighlights();
+        const floorPt = this.raycastFloorPoint();
+        if (floorPt) {
+          const check = checkBookcaseCollision(
+            {
+              id: this.placingBookcaseDraft.id,
+              x: floorPt.x,
+              z: floorPt.z,
+              rotY: this.placingBookcaseDraft.rotY,
+              width: this.placingBookcaseDraft.width,
+            },
+            this.bookcases,
+          );
+          this.placingBookcaseDraft.x = floorPt.x;
+          this.placingBookcaseDraft.z = floorPt.z;
+          this.placingBookcaseDraft.blocked = check.blocked;
+          this.placingBookcaseDraft.reason = check.reason;
+          this.updateBookcaseGhostVisual();
+          this.callbacks.onBookcaseCollisionFeedback?.(
+            check.blocked ? (check.reason ?? "Encostando em outro móvel") : null,
+          );
+          el.style.cursor = check.blocked ? "not-allowed" : "copy";
+        }
+        return;
+      }
+
+      if (this.placingFigureMode) {
+        this.clearEditableHighlights();
+        const surf = this.raycastFigureSurface();
+        if (surf) {
+          this.placementCursor.position.set(surf.x, surf.y + 0.004, surf.z);
+          this.placementCursor.visible = true;
+          el.style.cursor = "copy";
+        } else {
+          this.placementCursor.visible = false;
+        }
+        return;
+      }
+
       if (this.placingNewMode) {
         this.clearEditableHighlights();
         const shelfHit = this.raycastShelfDragPoint();
         if (shelfHit) {
-          this.placementCursor.position.set(
-            getBookcaseCenterX(shelfHit.bookcase) + shelfHit.x,
-            (this.shelfTopYs[shelfHit.shelf] ?? 0) + 0.004,
+          const bc = this.getBookcase(shelfHit.bookcase);
+          const shelfTopYs = getShelfTopYs(bc.shelfCount);
+          const cursorPos = bookcaseLocalToWorld(
+            bc,
+            shelfHit.x,
+            (shelfTopYs[shelfHit.shelf] ?? 0) + 0.004,
             shelfHit.z,
           );
+          this.placementCursor.position.copy(cursorPos);
           this.placementCursor.visible = true;
         } else {
           this.placementCursor.visible = false;
@@ -4032,6 +4636,21 @@ export class RoomThreeController {
       if (!this.camDrag || this.camDrag.pointerId !== e.pointerId) return;
       const drag = this.camDrag;
       this.camDrag = null;
+
+      if (drag.mode === "drag-figure" && this.draggingFigureId && this.draggingFigurePos) {
+        const fid = this.draggingFigureId;
+        const nextPos = { ...this.draggingFigurePos };
+        this.draggingFigureId = null;
+        this.draggingFigurePos = null;
+        this.placementCursor.visible = false;
+        el.style.cursor = "move";
+        if (drag.moved < 7) {
+          this.callbacks.onActionFigureClick?.(fid);
+        } else {
+          this.callbacks.onActionFigureMove?.(fid, nextPos);
+        }
+        return;
+      }
 
       if (drag.mode === "drag-poster" && this.draggingPosterId && this.draggingPosterPos) {
         const pid = this.draggingPosterId;
@@ -4111,6 +4730,19 @@ export class RoomThreeController {
         }
       }
       this.keysPressed.add(k);
+
+      if (this.placingBookcaseDraft) {
+        if (k === "q") this.rotatePlacingBookcase(-Math.PI / 4);
+        if (k === "e") this.rotatePlacingBookcase(Math.PI / 4);
+        if (k === "r") this.rotatePlacingBookcase(Math.PI / 2);
+      }
+
+      if (this.draggingFigureId && this.draggingFigurePos) {
+        if (k === "q") this.draggingFigurePos.rotY -= Math.PI / 8;
+        if (k === "e") this.draggingFigurePos.rotY += Math.PI / 8;
+        const grp = this.figureRoots.get(this.draggingFigureId);
+        if (grp) grp.rotation.y = this.draggingFigurePos.rotY;
+      }
 
       if (this.draggingUid && this.dragPlacement) {
         const obj = this.cases.get(this.draggingUid);
@@ -4424,15 +5056,20 @@ export class RoomThreeController {
           ...obj.item.placement,
           ...this.dragPlacement,
         };
+        const bc = this.getBookcase(nextPlacement.bookcase ?? 0);
         const under = this.getStackUnderHeight(nextPlacement, obj.dims, obj.uid);
-        const tf = computeShelfTransform(nextPlacement, obj.dims, this.shelfTopYs, under);
+        const tf = computeShelfTransform(nextPlacement, obj.dims, bc, under);
         tf.pos.y += 0.045;
         obj.root.position.lerp(tf.pos, 1 - Math.exp(-dt * 18));
         obj.root.quaternion.slerp(tf.quat, 1 - Math.exp(-dt * 16));
       } else {
         const hoverOffset = this.hoveredUid === obj.uid ? 0.045 : 0;
         const pos = obj.targetPos.clone();
-        pos.z += hoverOffset;
+        if (hoverOffset > 0) {
+          const bc = this.getBookcase(obj.item.placement.bookcase ?? 0);
+          pos.x += Math.sin(bc.rotY) * hoverOffset;
+          pos.z += Math.cos(bc.rotY) * hoverOffset;
+        }
         obj.root.position.lerp(pos, damp);
         obj.root.quaternion.slerp(obj.targetQuat, damp);
       }
@@ -4450,6 +5087,7 @@ export class RoomThreeController {
     for (const d of this.labelsDisposables) d.dispose();
     for (const d of this.dividersDisposables) d.dispose();
     for (const d of this.postersDisposables) d.dispose();
+    for (const d of this.figuresDisposables) d.dispose();
     for (const obj of this.cases.values()) {
       obj.disposables.forEach((d) => d.dispose());
     }

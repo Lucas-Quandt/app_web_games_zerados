@@ -761,6 +761,104 @@ export const supabaseApi = {
     return new Blob([bytes], { type: data.contentType ?? "image/png" });
   },
 
+  async gerarPosterIA(args: {
+    prompt: string;
+    style: "realista" | "desenho" | "original";
+    aspect?: "portrait" | "landscape";
+  }): Promise<{
+    imageDataUrl: string | null;
+    model: string | null;
+    message: string | null;
+  }> {
+    const { data, error } = await supabase.functions.invoke<{
+      imageDataUrl: string | null;
+      model: string | null;
+      message: string | null;
+    }>("room-ai", {
+      body: { op: "generate_poster_image", ...args },
+    });
+    if (error || !data) {
+      return {
+        imageDataUrl: null,
+        model: null,
+        message: "Não consegui falar com a IA geradora de pôster agora. Tenta novamente!",
+      };
+    }
+    return data;
+  },
+
+  async buscarImagensGoogle(query: string): Promise<{
+    results: Array<{ label: string; url: string; source: string }>;
+    message: string | null;
+  }> {
+    const { data, error } = await supabase.functions.invoke<{
+      results: Array<{ label: string; url: string; source: string }>;
+      message: string | null;
+    }>("room-ai", {
+      body: { op: "search_google_images", query },
+    });
+    if (error || !data) {
+      return {
+        results: [],
+        message: "Não consegui buscar imagens agora. Usa o botão 'Abrir Google Imagens'!",
+      };
+    }
+    return data;
+  },
+
+  async gerarActionFigureIA(args: {
+    prompt: string;
+    referenceImageBase64?: string | null;
+    referenceImageMime?: string | null;
+  }): Promise<{
+    figure: {
+      name: string;
+      plaqueText: string;
+      baseColor: string;
+      accentColor: string;
+      parts: Array<{
+        shape: "sphere" | "box" | "cylinder" | "cone" | "torus" | "capsule";
+        color: string;
+        p: [number, number, number];
+        s: [number, number, number];
+        r?: [number, number, number];
+        roughness?: number;
+        metalness?: number;
+        emissive?: string | null;
+      }>;
+    } | null;
+    message: string | null;
+  }> {
+    const { data, error } = await supabase.functions.invoke<{
+      figure: {
+        name: string;
+        plaqueText: string;
+        baseColor: string;
+        accentColor: string;
+        parts: Array<{
+          shape: "sphere" | "box" | "cylinder" | "cone" | "torus" | "capsule";
+          color: string;
+          p: [number, number, number];
+          s: [number, number, number];
+          r?: [number, number, number];
+          roughness?: number;
+          metalness?: number;
+          emissive?: string | null;
+        }>;
+      } | null;
+      message: string | null;
+    }>("room-ai", {
+      body: { op: "generate_action_figure", ...args },
+    });
+    if (error || !data) {
+      return {
+        figure: null,
+        message: "Não consegui falar com a IA pra criar o Action Figure agora. Tenta novamente!",
+      };
+    }
+    return data;
+  },
+
   async addGame(
     args: GameInput,
   ): Promise<{ id: number; coverError: string | null; reusedArt: boolean }> {

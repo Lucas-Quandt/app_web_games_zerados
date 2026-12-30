@@ -1,6 +1,7 @@
 // Persistência local (localStorage) do Meu Quarto 3D estilo BOXROOM:
-// posicionamento livre contínuo (estante, prateleira, x, z, ângulo rotY,
-// deitada/empilhada), estantes e prateleiras expansíveis, "Quero zerar" e LED.
+// estantes livres em qualquer lugar do quarto (inclusive no meio!) com estilos
+// personalizáveis e largura esticável, caixinhas 3D, pôsteres (inclusive atrás da porta),
+// e Action Figures 3D colecionáveis (com Agumon na mesa do PC!).
 
 import { boxFormatSpec, detectBoxFormat, realCaseDimensions3D } from "./boxFormats";
 import type { BoxFormatKey, Game } from "./supabaseApi";
@@ -9,32 +10,195 @@ export const DEFAULT_SHELF_COUNT = 4;
 export const MIN_SHELF_COUNT = 4;
 export const MAX_SHELF_COUNT = 6;
 export const MIN_BOOKCASE_COUNT = 1;
-export const MAX_BOOKCASE_COUNT = 3;
+export const MAX_BOOKCASE_COUNT = 6;
 
-/** Largura externa de cada módulo de estante e distância entre centros. */
+/** Dimensões padrão de cada estante. */
 export const BOOKCASE_W = 3.24;
+export const MIN_BOOKCASE_W = 1.8;
+export const MAX_BOOKCASE_W = 4.4;
+export const BOOKCASE_D = 0.44;
+export const BOOKCASE_SIDE_THICK = 0.055;
 export const BOOKCASE_STEP_X = 3.36;
 
-/** Largura útil exata até encostar nas laterais internas de madeira (±1.565m). */
+/** Largura útil padrão (3.24m) e helper dinâmico para estantes esticadas! */
 export const SHELF_INNER_HALF_W = 1.562;
 export const SHELF_INNER_HALF_D = 0.178;
 
-/**
- * Posição X do centro de cada estante no quarto:
- * - Estante 0 (principal): x = 0 (centro da parede)
- * - Estante 1 (2ª): x = +3.36 (lado direito)
- * - Estante 2 (3ª): x = -3.36 (lado esquerdo)
- */
+export function getBookcaseInnerHalfW(width: number = BOOKCASE_W): number {
+  return Math.max(0.75, width / 2 - BOOKCASE_SIDE_THICK - 0.003);
+}
+
+export type BookcaseStyleKey =
+  | "dark-walnut"
+  | "light-oak"
+  | "matte-black"
+  | "gallery-white"
+  | "industrial"
+  | "glass-vitrine";
+
+export interface BookcaseStyleSpec {
+  key: BookcaseStyleKey;
+  label: string;
+  swatch: string;
+  accent: string;
+}
+
+export const BOOKCASE_STYLES: BookcaseStyleSpec[] = [
+  { key: "dark-walnut", label: "Madeira escura", swatch: "#362013", accent: "#6e4628" },
+  { key: "light-oak", label: "Carvalho claro", swatch: "#b88958", accent: "#d8b489" },
+  { key: "matte-black", label: "Preto gamer", swatch: "#181a22", accent: "#33394a" },
+  { key: "gallery-white", label: "Branco vitrine", swatch: "#e8ecf4", accent: "#cbd5e1" },
+  { key: "industrial", label: "Industrial metal", swatch: "#242730", accent: "#9a6b3e" },
+  { key: "glass-vitrine", label: "Vitrine vidro", swatch: "#1e3a4c", accent: "#7dd3fc" },
+];
+
+export interface BookcaseUnit {
+  id: number;
+  x: number;
+  z: number;
+  /** Rotação no eixo Y em radianos (0 = de frente pro +Z, PI = -Z, ±PI/2 = laterais). */
+  rotY: number;
+  /** Largura total em metros (1.80m .. 4.40m — pode esticar!). */
+  width: number;
+  /** Quantidade de prateleiras (4 .. 6). */
+  shelfCount: number;
+  style: BookcaseStyleKey;
+}
+
 export function getBookcaseCenterX(bookcaseIndex: number): number {
   if (bookcaseIndex === 1) return BOOKCASE_STEP_X;
   if (bookcaseIndex === 2) return -BOOKCASE_STEP_X;
   return 0;
 }
 
-export function getBookcaseLabel(bookcaseIndex: number): string {
-  if (bookcaseIndex === 1) return "Estante 2 (Dir.)";
-  if (bookcaseIndex === 2) return "Estante 3 (Esq.)";
-  return "Estante 1";
+export function getBookcaseLabel(bookcaseIndex: number, bookcases?: BookcaseUnit[]): string {
+  const idx = bookcases ? bookcases.findIndex((b) => b.id === bookcaseIndex) : bookcaseIndex;
+  const num = idx >= 0 ? idx + 1 : bookcaseIndex + 1;
+  return `Estante ${num}`;
+}
+
+export function defaultBookcaseUnit(id: number, shelfCount = DEFAULT_SHELF_COUNT): BookcaseUnit {
+  return {
+    id,
+    x: getBookcaseCenterX(id),
+    z: 0,
+    rotY: 0,
+    width: BOOKCASE_W,
+    shelfCount: Math.max(MIN_SHELF_COUNT, Math.min(MAX_SHELF_COUNT, shelfCount)),
+    style: "dark-walnut",
+  };
+}
+
+/** Teste 2D SAT (OBB vs OBB) pra garantir que nenhuma estante bata em móveis ou outras estantes! */
+function obbOverlap2D(
+  a: { x: number; z: number; hw: number; hd: number; rotY: number },
+  b: { x: number; z: number; hw: number; hd: number; rotY: number },
+): boolean {
+  const getAxes = (o: { rotY: number }) => {
+    const c = Math.cos(o.rotY);
+    const s = Math.sin(o.rotY);
+    return [
+      { x: c, z: -s },
+      { x: s, z: c },
+    ];
+  };
+  const getCorners = (o: { x: number; z: number; hw: number; hd: number; rotY: number }) => {
+    const c = Math.cos(o.rotY);
+    const s = Math.sin(o.rotY);
+    const wx = c * o.hw;
+    const wz = -s * o.hw;
+    const dx = s * o.hd;
+    const dz = c * o.hd;
+    return [
+      { x: o.x - wx - dx, z: o.z - wz - dz },
+      { x: o.x + wx - dx, z: o.z + wz - dz },
+      { x: o.x + wx + dx, z: o.z + wz + dz },
+      { x: o.x - wx + dx, z: o.z - wz + dz },
+    ];
+  };
+  const ca = getCorners(a);
+  const cb = getCorners(b);
+  const axes = [...getAxes(a), ...getAxes(b)];
+  for (const axis of axes) {
+    let minA = Infinity;
+    let maxA = -Infinity;
+    for (const p of ca) {
+      const proj = p.x * axis.x + p.z * axis.z;
+      if (proj < minA) minA = proj;
+      if (proj > maxA) maxA = proj;
+    }
+    let minB = Infinity;
+    let maxB = -Infinity;
+    for (const p of cb) {
+      const proj = p.x * axis.x + p.z * axis.z;
+      if (proj < minB) minB = proj;
+      if (proj > maxB) maxB = proj;
+    }
+    if (maxA <= minB || maxB <= minA) return false;
+  }
+  return true;
+}
+
+/** Verifica se uma estante em (x, z, rotY, width) cabe sem bater nas paredes, cama, mesa, porta ou outras estantes. */
+export function checkBookcaseCollision(
+  candidate: { id?: number; x: number; z: number; rotY: number; width: number },
+  existing: BookcaseUnit[],
+): { blocked: boolean; reason?: string } {
+  const hw = candidate.width / 2 + 0.04;
+  const hd = BOOKCASE_D / 2 + 0.04;
+  const c = Math.cos(candidate.rotY);
+  const s = Math.sin(candidate.rotY);
+  const wx = c * hw;
+  const wz = -s * hw;
+  const dx = s * hd;
+  const dz = c * hd;
+  const corners = [
+    { x: candidate.x - wx - dx, z: candidate.z - wz - dz },
+    { x: candidate.x + wx - dx, z: candidate.z + wz - dz },
+    { x: candidate.x + wx + dx, z: candidate.z + wz + dz },
+    { x: candidate.x - wx + dx, z: candidate.z - wz + dz },
+  ];
+
+  // Limites internos das 4 paredes do quarto (ROOM_HALF_W=5.65, ROOM_BACK_Z=-0.28, ROOM_FRONT_Z=6.2)
+  for (const pt of corners) {
+    if (pt.x < -5.56 || pt.x > 5.56 || pt.z < -0.27 || pt.z > 6.12) {
+      return { blocked: true, reason: "Fora dos limites das paredes do quarto" };
+    }
+  }
+
+  const candBox = { x: candidate.x, z: candidate.z, hw, hd, rotY: candidate.rotY };
+
+  // Colisão com a Cama + Criado-mudo (canto esquerdo traseiro)
+  if (obbOverlap2D(candBox, { x: -3.55, z: 5.0, hw: 1.55, hd: 1.24, rotY: 0 })) {
+    return { blocked: true, reason: "Espaço ocupado pela cama" };
+  }
+
+  // Colisão com a Mesa do PC gamer (parede direita)
+  if (obbOverlap2D(candBox, { x: 5.05, z: 3.35, hw: 0.62, hd: 1.22, rotY: 0 })) {
+    return { blocked: true, reason: "Espaço ocupado pela mesa do PC" };
+  }
+
+  // Área livre de abertura da porta do quarto
+  if (obbOverlap2D(candBox, { x: 2.55, z: 5.7, hw: 0.72, hd: 0.54, rotY: 0 })) {
+    return { blocked: true, reason: "Área de abertura da porta" };
+  }
+
+  // Colisão com as outras estantes do quarto
+  for (const other of existing) {
+    if (candidate.id != null && other.id === candidate.id) continue;
+    const otherBox = {
+      x: other.x,
+      z: other.z,
+      hw: other.width / 2 + 0.03,
+      hd: BOOKCASE_D / 2 + 0.03,
+      rotY: other.rotY,
+    };
+    if (obbOverlap2D(candBox, otherBox)) {
+      return { blocked: true, reason: "Encostando em outra estante" };
+    }
+  }
+
+  return { blocked: false };
 }
 
 /** Alturas das superfícies superiores das tábuas (índice 0 = topo .. N-1 = base). */
@@ -57,11 +221,11 @@ export type ShelfPosePreset = "spine" | "angled" | "front" | "flat";
 
 export interface RoomPlacement {
   uid: string;
-  /** Qual estante do quarto (0 = Estante 1 centro, 1 = Estante 2 direita, 2 = Estante 3 esquerda). */
+  /** ID da estante do quarto (BookcaseUnit.id). */
   bookcase?: number;
   /** Qual das prateleiras (0 = topo .. shelfCount-1 = base). */
   shelf: number;
-  /** Posição horizontal livre ao longo da tábua local (-1.46 .. +1.46). */
+  /** Posição horizontal livre ao longo da tábua local. */
   x: number;
   /** Profundidade livre na tábua (-0.14 .. +0.14). */
   z: number;
@@ -114,7 +278,7 @@ export interface ShelfLabel {
   id: string;
   bookcase: number;
   shelf: number;
-  /** Posição horizontal local na frente da tábua (-1.45 .. +1.45). */
+  /** Posição horizontal local na frente da tábua. */
   x: number;
   text: string;
   style: ShelfLabelStyle;
@@ -126,18 +290,18 @@ export interface ShelfDivider {
   id: string;
   bookcase: number;
   shelf: number;
-  /** Posição horizontal local na tábua (-1.50 .. +1.50). */
+  /** Posição horizontal local na tábua. */
   x: number;
   style: DividerStyle;
 }
 
-export type RoomWallId = "back" | "front" | "left" | "right";
+export type RoomWallId = "back" | "front" | "left" | "right" | "door";
 export type PosterSizeKey = "small" | "medium" | "large" | "wide";
 
 export interface WallPoster {
   id: string;
   wall: RoomWallId;
-  /** Coordenada horizontal ao longo da parede (em metros, centro = 0). */
+  /** Coordenada horizontal ao longo da parede (ou porta). */
   u: number;
   /** Altura do centro do pôster (em metros). */
   y: number;
@@ -156,6 +320,50 @@ export const POSTER_SIZES: Record<PosterSizeKey, { label: string; w: number; h: 
   wide: { label: "Paisagem", w: 1.48, h: 0.86 },
 };
 
+export interface ActionFigurePart3D {
+  shape: "sphere" | "box" | "cylinder" | "cone" | "torus" | "capsule";
+  color: string;
+  p: [number, number, number];
+  s: [number, number, number];
+  r?: [number, number, number];
+  roughness?: number;
+  metalness?: number;
+  emissive?: string | null;
+}
+
+export interface ActionFigureItem {
+  id: string;
+  name: string;
+  plaqueText: string;
+  preset?: "agumon" | "custom";
+  baseColor: string;
+  accentColor: string;
+  /** Coordenadas 3D mundiais da base da estatueta (apoiada na mesa do PC, prateleira, criado-mudo ou topo da estante!). */
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  scale: number;
+  parts?: ActionFigurePart3D[];
+}
+
+export function createDefaultAgumonFigure(): ActionFigureItem {
+  return {
+    id: "fig-agumon-default",
+    name: "Agumon (Digimon)",
+    plaqueText: "AGUMON",
+    preset: "agumon",
+    baseColor: "#141720",
+    accentColor: "#f59e0b",
+    // Em cima da mesa do PC gamer (superfície em y = 0.725), ao lado esquerdo do monitor, virado pro quarto!
+    x: 4.98,
+    y: 0.725,
+    z: 2.48,
+    rotY: -Math.PI * 0.62,
+    scale: 1.0,
+  };
+}
+
 export type MobileQualityMode = "auto" | "low" | "medium" | "high";
 
 export interface RoomState {
@@ -163,11 +371,16 @@ export interface RoomState {
   wishlist: WishlistGame[];
   led: RoomLedKey;
   ledOn: boolean;
+  /** Lista completa de estantes com posição livre, largura, prateleiras e estilo! */
+  bookcases: BookcaseUnit[];
+  /** Mantidos sincronizados pra compatibilidade legada. */
   bookcaseCount: number;
   shelfCount: number;
   shelfLabels: ShelfLabel[];
   shelfDividers: ShelfDivider[];
   wallPosters: WallPoster[];
+  /** Action Figures 3D colecionáveis no quarto (inicia com Agumon realista na mesa do PC!). */
+  actionFigures: ActionFigureItem[];
   /** Brilho geral da iluminação do quarto (0 .. 100). */
   roomBrightness: number;
   /** Intensidade das fitas LED da estante (0 .. 100). */
@@ -196,7 +409,6 @@ export function presetToTransform(preset: ShelfPosePreset): {
 } {
   switch (preset) {
     case "spine":
-      // Lombada esquerda virada pra frente (+Z): gira +90° (Math.PI / 2)
       return { rotY: Math.PI / 2, flat: false };
     case "angled":
       return { rotY: 0.42, flat: false };
@@ -228,28 +440,64 @@ export function loadRoomState(collectionGames: Game[]): RoomState {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<RoomState>;
       if (parsed && Array.isArray(parsed.placements)) {
-        const bookcaseCount = Math.max(
-          MIN_BOOKCASE_COUNT,
-          Math.min(MAX_BOOKCASE_COUNT, parsed.bookcaseCount ?? 1),
-        );
-        const shelfCount = Math.max(
+        const legacyShelfCount = Math.max(
           MIN_SHELF_COUNT,
           Math.min(MAX_SHELF_COUNT, parsed.shelfCount ?? DEFAULT_SHELF_COUNT),
         );
+        const legacyBcCount = Math.max(
+          MIN_BOOKCASE_COUNT,
+          Math.min(MAX_BOOKCASE_COUNT, parsed.bookcaseCount ?? 1),
+        );
+
+        let bookcases: BookcaseUnit[];
+        if (Array.isArray(parsed.bookcases) && parsed.bookcases.length > 0) {
+          bookcases = parsed.bookcases.slice(0, MAX_BOOKCASE_COUNT).map((b, idx) => ({
+            id: typeof b.id === "number" ? b.id : idx,
+            x: typeof b.x === "number" && Number.isFinite(b.x) ? b.x : getBookcaseCenterX(idx),
+            z: typeof b.z === "number" && Number.isFinite(b.z) ? b.z : 0,
+            rotY: typeof b.rotY === "number" && Number.isFinite(b.rotY) ? b.rotY : 0,
+            width: Math.max(
+              MIN_BOOKCASE_W,
+              Math.min(MAX_BOOKCASE_W, typeof b.width === "number" ? b.width : BOOKCASE_W),
+            ),
+            shelfCount: Math.max(
+              MIN_SHELF_COUNT,
+              Math.min(MAX_SHELF_COUNT, b.shelfCount ?? legacyShelfCount),
+            ),
+            style: BOOKCASE_STYLES.some((s) => s.key === b.style) ? b.style : "dark-walnut",
+          }));
+        } else {
+          bookcases = Array.from({ length: legacyBcCount }, (_, i) =>
+            defaultBookcaseUnit(i, legacyShelfCount),
+          );
+        }
+
+        const bcMap = new Map(bookcases.map((b) => [b.id, b]));
+        const fallbackBcId = bookcases[0]?.id ?? 0;
+
+        const actionFigures: ActionFigureItem[] = Array.isArray(parsed.actionFigures)
+          ? parsed.actionFigures
+          : [createDefaultAgumonFigure()];
+
         return {
-          placements: parsed.placements.map((p) => ({
-            ...p,
-            bookcase: Math.max(0, Math.min(bookcaseCount - 1, p.bookcase ?? 0)),
-            shelf: Math.max(0, Math.min(shelfCount - 1, p.shelf ?? 0)),
-          })),
+          placements: parsed.placements.map((p) => {
+            const bc = bcMap.get(p.bookcase ?? fallbackBcId) ?? bookcases[0]!;
+            return {
+              ...p,
+              bookcase: bc.id,
+              shelf: Math.max(0, Math.min(bc.shelfCount - 1, p.shelf ?? 0)),
+            };
+          }),
           wishlist: Array.isArray(parsed.wishlist) ? parsed.wishlist : [],
           led: parsed.led ?? "amber",
           ledOn: parsed.ledOn ?? true,
-          bookcaseCount,
-          shelfCount,
+          bookcases,
+          bookcaseCount: bookcases.length,
+          shelfCount: bookcases[0]?.shelfCount ?? legacyShelfCount,
           shelfLabels: Array.isArray(parsed.shelfLabels) ? parsed.shelfLabels : [],
           shelfDividers: Array.isArray(parsed.shelfDividers) ? parsed.shelfDividers : [],
           wallPosters: Array.isArray(parsed.wallPosters) ? parsed.wallPosters : [],
+          actionFigures,
           roomBrightness:
             typeof parsed.roomBrightness === "number"
               ? Math.max(0, Math.min(100, parsed.roomBrightness))
@@ -275,9 +523,6 @@ export function loadRoomState(collectionGames: Game[]): RoomState {
     // Fallback pro seed abaixo
   }
 
-  // Composição inicial limpa e SEM nenhuma sobreposição, usando as dimensões
-  // reais de cada console: fileira coladinha de lombadas à esquerda na P1 +
-  // destaques espaçados à direita + pilha limpa na P2!
   const seeded: RoomPlacement[] = [];
   const sample = collectionGames.slice(0, 14);
   let spineCursorX = -1.32;
@@ -364,11 +609,13 @@ export function loadRoomState(collectionGames: Game[]): RoomState {
     wishlist: [],
     led: "amber",
     ledOn: true,
+    bookcases: [defaultBookcaseUnit(0, DEFAULT_SHELF_COUNT)],
     bookcaseCount: 1,
     shelfCount: DEFAULT_SHELF_COUNT,
     shelfLabels: [],
     shelfDividers: [],
     wallPosters: [],
+    actionFigures: [createDefaultAgumonFigure()],
     roomBrightness: 65,
     ledBrightness: 80,
     pcWallpaperUrl: null,

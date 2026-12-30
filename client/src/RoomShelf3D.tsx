@@ -11,9 +11,11 @@ import {
   Columns2,
   Compass,
   Disc3,
+  ExternalLink,
   Eye,
   Frame,
   Gamepad2,
+  Globe,
   Hand,
   HelpCircle,
   ImagePlus,
@@ -23,7 +25,9 @@ import {
   Minimize2,
   Minus,
   Monitor,
+  Move,
   PackageOpen,
+  Palette,
   Plus,
   RotateCcw,
   RotateCw,
@@ -33,6 +37,7 @@ import {
   Sun,
   Trash2,
   Type,
+  Wand2,
   X,
   ZoomIn,
   ZoomOut,
@@ -60,13 +65,19 @@ import {
 import { physicalMediaInfo } from "./media3d";
 import { importLabelFromUrl } from "./mediaConfig";
 import {
+  BOOKCASE_STYLES,
+  BOOKCASE_W,
+  checkBookcaseCollision,
+  createDefaultAgumonFigure,
   createUid,
   detectPosePreset,
   getBookcaseLabel,
   loadRoomState,
   MAX_BOOKCASE_COUNT,
+  MAX_BOOKCASE_W,
   MAX_SHELF_COUNT,
   MIN_BOOKCASE_COUNT,
+  MIN_BOOKCASE_W,
   MIN_SHELF_COUNT,
   nextPosePreset,
   POSE_LABELS,
@@ -74,6 +85,9 @@ import {
   presetToTransform,
   ROOM_LEDS,
   saveRoomState,
+  type ActionFigureItem,
+  type BookcaseStyleKey,
+  type BookcaseUnit,
   type DividerStyle,
   type MobileQualityMode,
   type PosterSizeKey,
@@ -105,7 +119,7 @@ interface PendingNewItem {
 }
 
 interface ShelfDialogState {
-  tab: "label" | "divider";
+  tab: "label" | "divider" | "bookcase" | "new-bookcase";
   bookcase: number;
   shelf: number;
   x: number;
@@ -120,12 +134,36 @@ interface PosterDialogState {
   editingPosterId?: string;
 }
 
+interface PlacingBookcaseState {
+  mode: "new" | "move";
+  movingId?: number;
+  width: number;
+  shelfCount: number;
+  style: BookcaseStyleKey;
+  rotY: number;
+}
+
+interface PendingFigureState {
+  mode: "new" | "move";
+  movingId?: string;
+  figure: Omit<ActionFigureItem, "x" | "y" | "z" | "rotY">;
+}
+
 const WALL_NAMES: Record<RoomWallId, string> = {
   back: "Parede das estantes",
   front: "Parede oposta",
   left: "Parede esquerda",
   right: "Parede direita",
+  door: "Atrás da porta do quarto",
 };
+
+type PosterAiStyle = "realista" | "desenho" | "original";
+
+const POSTER_AI_STYLES: Array<{ key: PosterAiStyle; label: string; desc: string }> = [
+  { key: "realista", label: "Arte Realista", desc: "Cinema 8K foto-realista" },
+  { key: "desenho", label: "Arte de Desenho", desc: "Anime / animação vibrante" },
+  { key: "original", label: "Arte Original", desc: "Ilustração de colecionador" },
+];
 
 const LABEL_STYLES: Array<{ key: ShelfLabelStyle; label: string; swatch: string }> = [
   { key: "gold", label: "Dourado", swatch: "#f5b83b" },
@@ -207,16 +245,28 @@ export function RoomShelf3D({
   const [activeFocus, setActiveFocus] = useState<"all" | number>("all");
   const [hoverInfo, setHoverInfo] = useState<RoomHoverInfo | null>(null);
 
-  // Diálogo interativo ao clicar na prateleira (escrever texto / colocar divisória)
+  // Diálogo interativo ao clicar na prateleira (escrever, divisória, esticar estante, estilo ou nova estante!)
   const [shelfDialog, setShelfDialog] = useState<ShelfDialogState | null>(null);
   const [labelTextInput, setLabelTextInput] = useState("");
   const [labelStyleInput, setLabelStyleInput] = useState<ShelfLabelStyle>("gold");
   const [labelAlign, setLabelAlign] = useState<"click" | "left" | "center" | "right">("click");
   const [dividerStyleInput, setDividerStyleInput] = useState<DividerStyle>("wood");
+  const [newBcStyle, setNewBcStyle] = useState<BookcaseStyleKey>("dark-walnut");
+  const [newBcWidth, setNewBcWidth] = useState<number>(BOOKCASE_W);
+  const [newBcShelves, setNewBcShelves] = useState<number>(4);
+  const [placingBookcase, setPlacingBookcase] = useState<PlacingBookcaseState | null>(null);
+  const placingBookcaseRef = useRef<PlacingBookcaseState | null>(null);
+  placingBookcaseRef.current = placingBookcase;
+  const [bookcaseCollisionMsg, setBookcaseCollisionMsg] = useState<string | null>(null);
 
-  // Diálogo interativo ao clicar em qualquer parede do quarto (pôster / quadro iluminado!)
+  // Diálogo interativo ao clicar em qualquer parede ou atrás da porta (buscar, Google ou gerar com IA!)
   const [posterDialog, setPosterDialog] = useState<PosterDialogState | null>(null);
+  const [posterMode, setPosterMode] = useState<"search" | "ai">("search");
   const [posterQuery, setPosterQuery] = useState("");
+  const [posterAiPrompt, setPosterAiPrompt] = useState("");
+  const [posterAiStyle, setPosterAiStyle] = useState<PosterAiStyle>("realista");
+  const [posterGeneratingAi, setPosterGeneratingAi] = useState(false);
+  const [posterGoogleSearching, setPosterGoogleSearching] = useState(false);
   const [posterImageUrl, setPosterImageUrl] = useState("");
   const [posterSize, setPosterSize] = useState<PosterSizeKey>("medium");
   const [posterFramed, setPosterFramed] = useState(true);
@@ -227,6 +277,22 @@ export function RoomShelf3D({
   const [posterResults, setPosterResults] = useState<Array<{ label: string; url: string }>>([]);
   const [posterError, setPosterError] = useState<string | null>(null);
   const posterFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Diálogo interativo de Action Figures 3D (Agumon na mesa do PC + criar qualquer personagem!)
+  const [figureDialog, setFigureDialog] = useState<{
+    tab: "create" | "edit";
+    editingFigureId?: string;
+  } | null>(null);
+  const [figurePrompt, setFigurePrompt] = useState("");
+  const [figureRefB64, setFigureRefB64] = useState<string | null>(null);
+  const [figureRefMime, setFigureRefMime] = useState<string | null>(null);
+  const [figureRefPreview, setFigureRefPreview] = useState<string | null>(null);
+  const [figureGenerating, setFigureGenerating] = useState(false);
+  const [figureError, setFigureError] = useState<string | null>(null);
+  const figureFileRef = useRef<HTMLInputElement | null>(null);
+  const [pendingFigure, setPendingFigure] = useState<PendingFigureState | null>(null);
+  const pendingFigureRef = useRef<PendingFigureState | null>(null);
+  pendingFigureRef.current = pendingFigure;
 
   // Diálogo interativo ao clicar na tela do PC gamer (papel de parede + brilho de tela!)
   const [pcDialogOpen, setPcDialogOpen] = useState(false);
@@ -440,6 +506,93 @@ export function RoomShelf3D({
             `“${item.title}” guardado (${getBookcaseLabel(bookcase)} · P${shelf + 1})!`,
           );
         },
+        onPlaceBookcaseAt: ({ x, z, rotY }) => {
+          const draft = placingBookcaseRef.current;
+          if (!draft) return;
+          if (draft.mode === "move" && draft.movingId != null) {
+            const id = draft.movingId;
+            setRoom((prev) => ({
+              ...prev,
+              bookcases: prev.bookcases.map((b) =>
+                b.id === id ? { ...b, x, z, rotY } : b,
+              ),
+            }));
+            setPlacingBookcase(null);
+            setBookcaseCollisionMsg(null);
+            setRoomToast("Estante reposicionada no quarto!");
+            return;
+          }
+          const nextId =
+            Math.max(-1, ...roomRef.current.bookcases.map((b) => b.id)) + 1;
+          const created: BookcaseUnit = {
+            id: nextId,
+            x,
+            z,
+            rotY,
+            width: draft.width,
+            shelfCount: draft.shelfCount,
+            style: draft.style,
+          };
+          setRoom((prev) => {
+            const nextList = [...prev.bookcases, created];
+            return {
+              ...prev,
+              bookcases: nextList,
+              bookcaseCount: nextList.length,
+            };
+          });
+          setActiveBookcase(nextId);
+          setPlacingBookcase(null);
+          setBookcaseCollisionMsg(null);
+          setRoomToast("Nova estante colocada no quarto! Arraste jogos pra ela ou clique pra editar.");
+        },
+        onBookcaseCollisionFeedback: (reason) => setBookcaseCollisionMsg(reason),
+        onActionFigureClick: (figureId) => {
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setPosterDialog(null);
+          setPcDialogOpen(false);
+          setFigureError(null);
+          setFigureDialog({ tab: "edit", editingFigureId: figureId });
+        },
+        onActionFigureMove: (figureId, nextPos) => {
+          setRoom((prev) => ({
+            ...prev,
+            actionFigures: prev.actionFigures.map((f) =>
+              f.id === figureId ? { ...f, ...nextPos } : f,
+            ),
+          }));
+          setRoomToast("Action Figure 3D reposicionado!");
+        },
+        onPlaceFigureAt: ({ x, y, z, rotY }) => {
+          const pend = pendingFigureRef.current;
+          if (!pend) return;
+          if (pend.mode === "move" && pend.movingId) {
+            const id = pend.movingId;
+            setRoom((prev) => ({
+              ...prev,
+              actionFigures: prev.actionFigures.map((f) =>
+                f.id === id ? { ...f, x, y, z, rotY } : f,
+              ),
+            }));
+            setPendingFigure(null);
+            setRoomToast("Action Figure movido pra nova posição!");
+            return;
+          }
+          const created: ActionFigureItem = {
+            ...pend.figure,
+            x,
+            y,
+            z,
+            rotY,
+          };
+          setRoom((prev) => ({
+            ...prev,
+            actionFigures: [...prev.actionFigures, created],
+          }));
+          setPendingFigure(null);
+          setRoomToast(`Action Figure “${created.name}” colocado no quarto! Arraste pra ajustar quando quiser.`);
+        },
         onMediaPulledChange: (pulled, discIdx) => {
           setHandMediaPulled(pulled);
           setHandPulledDiscIndex(discIdx);
@@ -500,9 +653,12 @@ export function RoomShelf3D({
         onWallClick: ({ wall, u, y }) => {
           setHoverInfo(null);
           setShelfDialog(null);
+          setFigureDialog(null);
+          setPosterMode("search");
           setPosterQuery("");
+          setPosterAiPrompt("");
           setPosterImageUrl("");
-          setPosterSize("medium");
+          setPosterSize(wall === "door" ? "small" : "medium");
           setPosterFramed(true);
           setPosterLit(true);
           setPosterLightColor(
@@ -517,7 +673,10 @@ export function RoomShelf3D({
           if (!found) return;
           setHoverInfo(null);
           setShelfDialog(null);
+          setFigureDialog(null);
+          setPosterMode("search");
           setPosterQuery(found.title);
+          setPosterAiPrompt("");
           setPosterImageUrl(found.imageUrl ?? "");
           setPosterSize(found.size);
           setPosterFramed(found.framed);
@@ -568,10 +727,34 @@ export function RoomShelf3D({
     };
   }, []);
 
-  // Sincroniza layout de estantes e prateleiras
+  // Sincroniza estantes livres (posição, largura, prateleiras e estilo!)
   useEffect(() => {
-    controllerRef.current?.setLayout(room.bookcaseCount, room.shelfCount);
-  }, [room.bookcaseCount, room.shelfCount]);
+    controllerRef.current?.setBookcases(room.bookcases);
+  }, [room.bookcases]);
+
+  // Sincroniza Action Figures 3D (Agumon na mesa do PC + figures criados!)
+  useEffect(() => {
+    controllerRef.current?.syncActionFigures(room.actionFigures);
+  }, [room.actionFigures]);
+
+  // Sincroniza modo posicionando nova/movendo estante no chão do quarto
+  useEffect(() => {
+    controllerRef.current?.setPlacingBookcase(
+      placingBookcase
+        ? {
+            id: placingBookcase.movingId,
+            width: placingBookcase.width,
+            shelfCount: placingBookcase.shelfCount,
+            rotY: placingBookcase.rotY,
+          }
+        : null,
+    );
+  }, [placingBookcase]);
+
+  // Sincroniza modo posicionando Action Figure em qualquer superfície do quarto
+  useEffect(() => {
+    controllerRef.current?.setPlacingFigure(Boolean(pendingFigure));
+  }, [pendingFigure]);
 
   // Sincroniza itens 3D na cena Three.js
   useEffect(() => {
@@ -965,6 +1148,238 @@ export function RoomShelf3D({
     setRoomToast("Papel de parede HD aplicado na tela do PC!");
   }
 
+  async function handleSearchPosterGoogle() {
+    const q = posterQuery.trim();
+    if (!q) {
+      setPosterError("Digita o que você quer procurar no Google primeiro!");
+      return;
+    }
+    setPosterGoogleSearching(true);
+    setPosterError(null);
+    setPosterResults([]);
+    try {
+      const [googleRes, localRes] = await Promise.all([
+        api.buscarImagensGoogle(q),
+        searchPosterImagesMany(q, "poster").catch(() => []),
+      ]);
+      const seen = new Set<string>();
+      const merged: Array<{ label: string; url: string }> = [];
+      for (const r of [...googleRes.results, ...localRes]) {
+        if (!r.url || seen.has(r.url)) continue;
+        seen.add(r.url);
+        merged.push({ label: r.label, url: r.url });
+      }
+      setPosterResults(merged.slice(0, 24));
+      if (merged[0]?.url && !posterImageUrl.trim()) {
+        setPosterImageUrl(merged[0].url);
+      }
+      if (merged.length === 0) {
+        setPosterError(
+          googleRes.message ||
+            "Nenhuma foto retornou direto. Clica em 'Abrir Google Imagens' abaixo pra copiar o link da foto que quiser!",
+        );
+      }
+    } catch {
+      setPosterError("Erro ao buscar na web. Usa o botão 'Abrir Google Imagens' abaixo!");
+    } finally {
+      setPosterGoogleSearching(false);
+    }
+  }
+
+  async function handleGeneratePosterAI() {
+    const prompt = posterAiPrompt.trim() || posterQuery.trim();
+    if (prompt.length < 3) {
+      setPosterError(
+        "Descreve o pôster que você quer criar (ex.: Naruto dirigindo um Skyline pulando de uma ponte)!",
+      );
+      return;
+    }
+    setPosterGeneratingAi(true);
+    setPosterError(null);
+    try {
+      const out = await api.gerarPosterIA({
+        prompt,
+        style: posterAiStyle,
+        aspect: posterSize === "wide" ? "landscape" : "portrait",
+      });
+      if (out.imageDataUrl) {
+        setPosterImageUrl(out.imageDataUrl);
+        if (!posterQuery.trim()) setPosterQuery(prompt.slice(0, 50));
+        setRoomToast("Pôster exclusivo criado pela Gemini IA! Clica em Pendurar na parede.");
+      } else {
+        setPosterError(
+          out.message ||
+            "A IA não conseguiu gerar a imagem agora. Tenta novamente ou usa 'Procurar no Google'!",
+        );
+      }
+    } catch {
+      setPosterError("Não consegui gerar o pôster pela IA agora. Tenta novamente!");
+    } finally {
+      setPosterGeneratingAi(false);
+    }
+  }
+
+  async function handleFigureRefUpload(file: File | null) {
+    if (!file) return;
+    try {
+      const res = await fileToArtJpeg(file, 720);
+      setFigureRefB64(res.base64);
+      setFigureRefMime("image/jpeg");
+      setFigureRefPreview(res.previewUrl);
+      setFigureError(null);
+    } catch {
+      setFigureError("Não consegui ler essa foto de referência.");
+    }
+  }
+
+  async function handleGenerateActionFigureAI() {
+    const prompt = figurePrompt.trim();
+    if (prompt.length < 2 && !figureRefB64) {
+      setFigureError(
+        "Escreve qual personagem você quer virar Action Figure 3D (ex.: Goku, Cloud Strife, Kratos, Pikachu...) ou envia uma foto!",
+      );
+      return;
+    }
+    setFigureGenerating(true);
+    setFigureError(null);
+    try {
+      const out = await api.gerarActionFigureIA({
+        prompt,
+        referenceImageBase64: figureRefB64,
+        referenceImageMime: figureRefMime,
+      });
+      if (out.figure) {
+        const createdBase: Omit<ActionFigureItem, "x" | "y" | "z" | "rotY"> = {
+          id: createUid("fig"),
+          name: out.figure.name,
+          plaqueText: out.figure.plaqueText,
+          preset: "custom",
+          baseColor: out.figure.baseColor,
+          accentColor: out.figure.accentColor,
+          scale: 1.0,
+          parts: out.figure.parts,
+        };
+        setFigureDialog(null);
+        setFigurePrompt("");
+        setFigureRefB64(null);
+        setFigureRefMime(null);
+        setFigureRefPreview(null);
+        setPendingFigure({ mode: "new", figure: createdBase });
+        setRoomToast(
+          `Action Figure 3D “${createdBase.name}” criado! Clique na mesa, prateleira, criado-mudo ou topo da estante pra colocar!`,
+        );
+      } else {
+        setFigureError(
+          out.message || "Não consegui esculpir esse Action Figure agora. Tenta novamente!",
+        );
+      }
+    } catch {
+      setFigureError("Erro ao falar com a Gemini IA. Tenta novamente!");
+    } finally {
+      setFigureGenerating(false);
+    }
+  }
+
+  function handleUpdateBookcase(
+    bookcaseId: number,
+    patch: Partial<Pick<BookcaseUnit, "width" | "shelfCount" | "style" | "rotY">>,
+  ) {
+    const curr = room.bookcases.find((b) => b.id === bookcaseId);
+    if (!curr) return;
+    const nextBc: BookcaseUnit = {
+      ...curr,
+      ...patch,
+      width: Math.max(MIN_BOOKCASE_W, Math.min(MAX_BOOKCASE_W, patch.width ?? curr.width)),
+      shelfCount: Math.max(
+        MIN_SHELF_COUNT,
+        Math.min(MAX_SHELF_COUNT, patch.shelfCount ?? curr.shelfCount),
+      ),
+    };
+    if (patch.width != null || patch.rotY != null) {
+      const check = checkBookcaseCollision(nextBc, room.bookcases);
+      if (check.blocked) {
+        setRoomToast(`Não dá pra esticar/girar mais aqui: ${check.reason ?? "encostando em outro móvel"}!`);
+        return;
+      }
+    }
+    setRoom((prev) => ({
+      ...prev,
+      bookcases: prev.bookcases.map((b) => (b.id === bookcaseId ? nextBc : b)),
+      shelfCount: bookcaseId === prev.bookcases[0]?.id ? nextBc.shelfCount : prev.shelfCount,
+      placements: prev.placements.map((p) =>
+        (p.bookcase ?? 0) === bookcaseId && p.shelf >= nextBc.shelfCount
+          ? { ...p, shelf: nextBc.shelfCount - 1 }
+          : p,
+      ),
+    }));
+  }
+
+  function handleStartNewBookcasePlacement(
+    style: BookcaseStyleKey = newBcStyle,
+    width: number = newBcWidth,
+    shelfCount: number = newBcShelves,
+  ) {
+    if (room.bookcases.length >= MAX_BOOKCASE_COUNT) {
+      setRoomToast(`Limite de ${MAX_BOOKCASE_COUNT} estantes no quarto atingido!`);
+      return;
+    }
+    setShelfDialog(null);
+    setPosterDialog(null);
+    setFigureDialog(null);
+    setPendingNew(null);
+    setPendingFigure(null);
+    setPlacingBookcase({
+      mode: "new",
+      width,
+      shelfCount,
+      style,
+      rotY: 0,
+    });
+    setRoomToast(
+      "Mire em qualquer ponto livre do chão (inclusive no meio do quarto!) e clique pra colocar a nova estante. Use Q/E pra girar!",
+    );
+  }
+
+  function handleStartMoveBookcase(bookcaseId: number) {
+    const bc = room.bookcases.find((b) => b.id === bookcaseId);
+    if (!bc) return;
+    setShelfDialog(null);
+    setPlacingBookcase({
+      mode: "move",
+      movingId: bc.id,
+      width: bc.width,
+      shelfCount: bc.shelfCount,
+      style: bc.style,
+      rotY: bc.rotY,
+    });
+    setRoomToast("Clique no novo lugar no chão (pode ser no meio do quarto!). Use Q/E pra girar!");
+  }
+
+  function handleRemoveBookcaseById(bookcaseId: number) {
+    if (room.bookcases.length <= MIN_BOOKCASE_COUNT) {
+      setRoomToast("O quarto precisa ter pelo menos 1 estante!");
+      return;
+    }
+    const hasGames = room.placements.some((p) => (p.bookcase ?? 0) === bookcaseId);
+    if (hasGames) {
+      setRoomToast("Mova os jogos dessa estante antes de removê-la!");
+      return;
+    }
+    setRoom((prev) => {
+      const nextList = prev.bookcases.filter((b) => b.id !== bookcaseId);
+      return {
+        ...prev,
+        bookcases: nextList,
+        bookcaseCount: nextList.length,
+        shelfLabels: prev.shelfLabels.filter((l) => l.bookcase !== bookcaseId),
+        shelfDividers: prev.shelfDividers.filter((d) => d.bookcase !== bookcaseId),
+      };
+    });
+    setShelfDialog(null);
+    setActiveBookcase(room.bookcases[0]?.id ?? 0);
+    setRoomToast("Estante removida do quarto.");
+  }
+
   function handleDeleteWallPoster() {
     if (!posterDialog?.editingPosterId) return;
     const id = posterDialog.editingPosterId;
@@ -996,56 +1411,29 @@ export function RoomShelf3D({
   }
 
   function handleChangeShelfCount(delta: number) {
-    const next = Math.max(MIN_SHELF_COUNT, Math.min(MAX_SHELF_COUNT, room.shelfCount + delta));
-    if (next === room.shelfCount) return;
-    setRoom((prev) => ({
-      ...prev,
-      shelfCount: next,
-      placements: prev.placements.map((p) =>
-        p.shelf >= next ? { ...p, shelf: next - 1 } : p,
-      ),
-    }));
+    const currBc =
+      room.bookcases.find((b) => b.id === activeBookcase) ?? room.bookcases[0];
+    if (!currBc) return;
+    const next = Math.max(MIN_SHELF_COUNT, Math.min(MAX_SHELF_COUNT, currBc.shelfCount + delta));
+    if (next === currBc.shelfCount) return;
+    handleUpdateBookcase(currBc.id, { shelfCount: next });
     if (typeof activeFocus === "number" && activeFocus >= next) {
       setActiveFocus("all");
     }
     setRoomToast(
       delta > 0
-        ? `Prateleira P${next} adicionada às estantes!`
-        : `Estantes ajustadas para ${next} prateleiras.`,
+        ? `Prateleira P${next} adicionada na ${getBookcaseLabel(currBc.id, room.bookcases)}!`
+        : `${getBookcaseLabel(currBc.id, room.bookcases)} ajustada para ${next} prateleiras.`,
     );
   }
 
   function handleChangeBookcaseCount(delta: number) {
-    const next = Math.max(
-      MIN_BOOKCASE_COUNT,
-      Math.min(MAX_BOOKCASE_COUNT, room.bookcaseCount + delta),
-    );
-    if (next === room.bookcaseCount) return;
-    if (delta < 0) {
-      const removedIndex = next;
-      const hasGamesThere = room.placements.some((p) => (p.bookcase ?? 0) === removedIndex);
-      if (hasGamesThere) {
-        setRoomToast(
-          `Move os jogos da ${getBookcaseLabel(removedIndex)} antes de removê-la!`,
-        );
-        return;
-      }
-    }
-    setRoom((prev) => ({ ...prev, bookcaseCount: next }));
     if (delta > 0) {
-      const newBc = next - 1;
-      setActiveBookcase(newBc);
-      setActiveFocus("all");
-      window.setTimeout(() => {
-        controllerRef.current?.focusShelf("all", newBc);
-      }, 60);
-      setRoomToast(`${getBookcaseLabel(newBc)} adicionada ao quarto! Anda até ela com WASD.`);
-    } else {
-      setActiveBookcase(0);
-      setActiveFocus("all");
-      controllerRef.current?.focusShelf("all", 0);
-      setRoomToast(`Quarto ajustado para ${next} ${next === 1 ? "estante" : "estantes"}.`);
+      handleStartNewBookcasePlacement();
+      return;
     }
+    const lastBc = room.bookcases[room.bookcases.length - 1];
+    if (lastBc) handleRemoveBookcaseById(lastBc.id);
   }
 
   function handleToggleHandCase() {
@@ -1466,6 +1854,25 @@ export function RoomShelf3D({
         ? "cartão"
         : "cartucho";
 
+  const activeBookcaseObj = useMemo(
+    () => room.bookcases.find((b) => b.id === activeBookcase) ?? room.bookcases[0]!,
+    [room.bookcases, activeBookcase],
+  );
+  const selectedFigure = useMemo(
+    () =>
+      figureDialog?.editingFigureId
+        ? room.actionFigures.find((f) => f.id === figureDialog.editingFigureId) ?? null
+        : null,
+    [room.actionFigures, figureDialog],
+  );
+  const shelfDialogBookcase = useMemo(
+    () =>
+      shelfDialog
+        ? room.bookcases.find((b) => b.id === shelfDialog.bookcase) ?? room.bookcases[0]!
+        : null,
+    [room.bookcases, shelfDialog],
+  );
+
   return (
     <div className="pt-3">
       {/* Cabeçalho */}
@@ -1475,7 +1882,7 @@ export function RoomShelf3D({
             <BookOpen size={24} style={{ color: ledSpec.color }} /> Meu Quarto 3D
           </h2>
           <p className="mt-0.5 text-sm text-[var(--dim)]">
-            Estante 3D em madeira escura com LED · organize livremente nas tábuas, pegue na mão, abra e tire o disco/cartucho.
+            Estantes livres (com estilos e posicionamento até no meio do quarto), pôsteres por IA/Google (até atrás da porta!) e Action Figures 3D.
           </p>
         </div>
 
@@ -1493,11 +1900,13 @@ export function RoomShelf3D({
                   wishlist: prev.wishlist,
                   led: prev.led,
                   ledOn: prev.ledOn,
-                  bookcaseCount: prev.bookcaseCount,
-                  shelfCount: prev.shelfCount,
+                  bookcases: prev.bookcases,
+                  bookcaseCount: prev.bookcases.length,
+                  shelfCount: prev.bookcases[0]?.shelfCount ?? prev.shelfCount,
                   shelfLabels: prev.shelfLabels,
                   shelfDividers: prev.shelfDividers,
                   wallPosters: prev.wallPosters,
+                  actionFigures: prev.actionFigures,
                   roomBrightness: prev.roomBrightness,
                   ledBrightness: prev.ledBrightness,
                   pcWallpaperUrl: prev.pcWallpaperUrl,
@@ -1508,9 +1917,21 @@ export function RoomShelf3D({
               });
               setRoomToast("Estante reorganizada sem sobreposições!");
             }}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3.5 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)] sm:text-sm"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)]"
           >
-            <Layers size={15} /> Reorganizar estante
+            <Layers size={14} /> Reorganizar
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              handleCloseInspection();
+              setFigureError(null);
+              setFigureDialog({ tab: "create" });
+            }}
+            className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-300 ring-1 ring-amber-400/40 transition hover:bg-amber-500/25"
+          >
+            <Sparkles size={14} /> + Action Figure 3D
           </button>
 
           <button
@@ -1519,18 +1940,18 @@ export function RoomShelf3D({
               setTutorialTab(isTouchMobile ? "mobile" : "pc");
               setTutorialOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3.5 py-2 text-xs font-extrabold text-emerald-300 ring-1 ring-emerald-400/40 transition hover:bg-emerald-500/25 sm:text-sm"
+            className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-2 text-xs font-extrabold text-emerald-300 ring-1 ring-emerald-400/40 transition hover:bg-emerald-500/25"
           >
-            <HelpCircle size={15} /> Tutorial
+            <HelpCircle size={14} /> Tutorial
           </button>
 
           <button
             type="button"
             onClick={() => void handleToggleFullscreen()}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3.5 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)] sm:text-sm"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)]"
           >
-            {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-            {isFullscreen ? "Sair da tela cheia" : "Tela cheia"}
+            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            {isFullscreen ? "Sair" : "Tela cheia"}
           </button>
 
           <button
@@ -1663,17 +2084,19 @@ export function RoomShelf3D({
               <button
                 type="button"
                 title="Remover prateleira"
-                disabled={room.shelfCount <= MIN_SHELF_COUNT}
+                disabled={activeBookcaseObj.shelfCount <= MIN_SHELF_COUNT}
                 onClick={() => handleChangeShelfCount(-1)}
                 className="rounded-full bg-[var(--surface)] p-1 hover:text-[var(--accent)] disabled:opacity-35"
               >
                 <Minus size={12} />
               </button>
-              <span className="min-w-[1.2rem] text-center font-extrabold">{room.shelfCount}</span>
+              <span className="min-w-[1.2rem] text-center font-extrabold">
+                {activeBookcaseObj.shelfCount}
+              </span>
               <button
                 type="button"
                 title="Adicionar mais uma prateleira"
-                disabled={room.shelfCount >= MAX_SHELF_COUNT}
+                disabled={activeBookcaseObj.shelfCount >= MAX_SHELF_COUNT}
                 onClick={() => handleChangeShelfCount(1)}
                 className="rounded-full bg-[var(--accent)] p-1 text-[var(--on-accent)] disabled:opacity-35"
               >
@@ -1685,20 +2108,20 @@ export function RoomShelf3D({
               <span className="px-1 text-[11px] text-[var(--dim)]">Estantes:</span>
               <button
                 type="button"
-                title="Remover estante extra"
-                disabled={room.bookcaseCount <= MIN_BOOKCASE_COUNT}
+                title="Remover última estante extra"
+                disabled={room.bookcases.length <= MIN_BOOKCASE_COUNT}
                 onClick={() => handleChangeBookcaseCount(-1)}
                 className="rounded-full bg-[var(--surface)] p-1 hover:text-[var(--accent)] disabled:opacity-35"
               >
                 <Minus size={12} />
               </button>
               <span className="min-w-[1.2rem] text-center font-extrabold">
-                {room.bookcaseCount}
+                {room.bookcases.length}
               </span>
               <button
                 type="button"
-                title="Adicionar nova estante no quarto"
-                disabled={room.bookcaseCount >= MAX_BOOKCASE_COUNT}
+                title="Colocar nova estante em qualquer lugar do quarto (até no meio!)"
+                disabled={room.bookcases.length >= MAX_BOOKCASE_COUNT}
                 onClick={() => handleChangeBookcaseCount(1)}
                 className="rounded-full bg-[var(--accent)] p-1 text-[var(--on-accent)] disabled:opacity-35"
               >
@@ -1710,19 +2133,19 @@ export function RoomShelf3D({
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)]/40 pt-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            {room.bookcaseCount > 1 &&
-              Array.from({ length: room.bookcaseCount }, (_, bc) => (
+            {room.bookcases.length > 1 &&
+              room.bookcases.map((bc, idx) => (
                 <button
-                  key={`bc-${bc}`}
+                  key={`bc-${bc.id}`}
                   type="button"
-                  onClick={() => handleFocusShelf("all", bc)}
+                  onClick={() => handleFocusShelf("all", bc.id)}
                   className={`rounded-full px-2.5 py-1 text-xs font-extrabold transition ${
-                    activeBookcase === bc
+                    activeBookcase === bc.id
                       ? "bg-white/18 text-[var(--text)] ring-1 ring-[var(--accent)]"
                       : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
                   }`}
                 >
-                  {getBookcaseLabel(bc)}
+                  Estante {idx + 1}
                 </button>
               ))}
 
@@ -1737,7 +2160,7 @@ export function RoomShelf3D({
             >
               Estante toda
             </button>
-            {Array.from({ length: room.shelfCount }, (_, idx) => (
+            {Array.from({ length: activeBookcaseObj.shelfCount }, (_, idx) => (
               <button
                 key={idx}
                 type="button"
@@ -1751,6 +2174,14 @@ export function RoomShelf3D({
                 P{idx + 1}
               </button>
             ))}
+            <button
+              type="button"
+              title="Olhar pra mesa do PC gamer e pro Action Figure do Agumon 3D"
+              onClick={() => controllerRef.current?.focusPcDesk()}
+              className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-extrabold text-amber-300 ring-1 ring-amber-400/35 hover:bg-amber-500/25"
+            >
+              <Monitor size={12} /> Ver PC / Agumon
+            </button>
           </div>
 
           <div className="flex items-center gap-1">
@@ -1861,6 +2292,17 @@ export function RoomShelf3D({
             </span>
             {isFullscreen && (
               <>
+                <button
+                  type="button"
+                  title="Criar novo Action Figure 3D"
+                  onClick={() => {
+                    setFigureError(null);
+                    setFigureDialog({ tab: "create" });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/25 px-2.5 py-1.5 text-[11px] font-bold text-amber-200 ring-1 ring-amber-400/40 backdrop-blur-sm hover:bg-amber-500/35"
+                >
+                  <Sparkles size={13} /> Figure 3D
+                </button>
                 <button
                   type="button"
                   title="Ver tutorial completo de controles e edição"
@@ -2009,13 +2451,92 @@ export function RoomShelf3D({
           </div>
         )}
 
-        {/* Tooltip verde seguindo o mouse/toque nos locais editáveis (parede, prateleira, PC...) */}
+        {/* Aviso flutuante quando está posicionando uma NOVA ESTANTE (ou movendo uma estante) no chão do quarto! */}
+        {placingBookcase && (
+          <div className="absolute top-14 right-3 left-3 z-35 mx-auto flex max-w-xl flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#120c09]/92 px-3.5 py-2.5 text-xs text-white shadow-2xl ring-1 ring-emerald-400/55 backdrop-blur-md">
+            <div className="min-w-0 flex-1">
+              <p className="font-extrabold text-emerald-300">
+                {placingBookcase.mode === "move"
+                  ? "Movendo estante · Clique em qualquer ponto livre do chão"
+                  : "Nova estante · Clique em qualquer lugar do quarto (até no meio!)"}
+              </p>
+              {bookcaseCollisionMsg ? (
+                <p className="mt-0.5 text-[11px] font-bold text-rose-400">
+                  ⚠ {bookcaseCollisionMsg} — afaste um pouco ou gire!
+                </p>
+              ) : (
+                <p className="mt-0.5 text-[11px] text-white/70">
+                  Verde = espaço livre · Q/E gira a estante · clique no chão pra fixar!
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.rotatePlacingBookcase(-Math.PI / 4)}
+                className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold hover:bg-white/25"
+              >
+                <RotateCcw size={12} /> -45°
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.rotatePlacingBookcase(Math.PI / 4)}
+                className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold hover:bg-white/25"
+              >
+                <RotateCw size={12} /> +45°
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.rotatePlacingBookcase(Math.PI / 2)}
+                className="rounded-full bg-[#ffb627] px-2.5 py-1 text-[11px] font-extrabold text-[#141a38]"
+              >
+                Girar 90°
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlacingBookcase(null);
+                  setBookcaseCollisionMsg(null);
+                }}
+                className="rounded-full bg-rose-500/25 px-2.5 py-1 text-[11px] font-bold text-rose-200"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Aviso flutuante quando está posicionando um ACTION FIGURE 3D no quarto! */}
+        {pendingFigure && (
+          <div className="absolute top-14 right-3 left-3 z-35 mx-auto flex max-w-lg flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#120c09]/92 px-3.5 py-2.5 text-xs text-white shadow-2xl ring-1 ring-amber-400/55 backdrop-blur-md">
+            <div>
+              <p className="font-extrabold text-amber-300">
+                Colocando Action Figure 3D: “{pendingFigure.figure.name}”
+              </p>
+              <p className="text-[11px] text-white/75">
+                Clique na mesa do PC, em qualquer prateleira, no criado-mudo ou no topo de uma estante!
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPendingFigure(null)}
+              className="rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold"
+            >
+              Cancelar
+            </button>
+          </div>
+        )}
+
+        {/* Tooltip verde seguindo o mouse/toque nos locais editáveis (parede, porta, prateleira, PC, Action Figures...) */}
         {editableHover &&
           !hoverInfo &&
           !inspectingItem &&
           !pendingNew &&
+          !placingBookcase &&
+          !pendingFigure &&
           !shelfDialog &&
           !posterDialog &&
+          !figureDialog &&
           !pcDialogOpen &&
           !tutorialOpen &&
           !drawerOpen && (
@@ -2261,6 +2782,7 @@ export function RoomShelf3D({
           !inspectingItem &&
           !shelfDialog &&
           !posterDialog &&
+          !figureDialog &&
           !pcDialogOpen &&
           !tutorialOpen &&
           !drawerOpen && (
@@ -2471,9 +2993,9 @@ export function RoomShelf3D({
                     Sempre que passar o mouse (ou tocar no celular) num lugar personalizável, aparece um <b>destaque verde</b> avisando o que dá pra fazer ali:
                   </p>
                   <ul className="space-y-1 text-[11.5px] text-white/80">
-                    <li>• <b>Borda da frente da prateleira:</b> escreva plaquinhas (ex.: <i>“Jogos de PS2”</i>) com vários estilos.</li>
-                    <li>• <b>Parte de cima da prateleira:</b> coloque <b>divisórias 3D</b> (madeira, acrílico ou metal) que podem ser arrastadas depois.</li>
-                    <li>• <b>Qualquer parede (moldura verde):</b> pendure <b>pôsteres ou quadros iluminados em HD</b> pesquisados pela IA ou enviados do seu dispositivo — e depois arraste pela parede pra onde quiser!</li>
+                    <li>• <b>Prateleira / Estante:</b> escreva plaquinhas (ex.: <i>“Jogos de PS2”</i>), coloque <b>divisórias 3D</b>, <b>estique a largura</b>, troque entre <b>6 estilos de estante</b> ou coloque <b>novas estantes em qualquer lugar do quarto (inclusive no meio!)</b>.</li>
+                    <li>• <b>Qualquer parede ou atrás da porta (moldura verde):</b> pendure <b>pôsteres ou quadros iluminados em HD</b> — busque no <b>Google</b>, peça pra <b>IA criar uma arte exclusiva</b> (Realista, Desenho ou Original!) ou envie uma foto, e arraste depois!</li>
+                    <li>• <b>Action Figure 3D (Agumon na mesa do PC):</b> clique no <b>Agumon</b> ou no botão <b>+ Action Figure 3D</b> pra pedir pra IA esculpir qualquer personagem e colocar na mesa, prateleiras, criado-mudo ou topo das estantes!</li>
                     <li>• <b>Tela do PC gamer:</b> clique na tela do monitor pra trocar o <b>papel de parede</b> e a cor do brilho!</li>
                   </ul>
                 </div>
@@ -2491,10 +3013,10 @@ export function RoomShelf3D({
 
                 <div className="space-y-1.5 rounded-2xl bg-white/6 p-3.5 ring-1 ring-white/10">
                   <p className="text-xs font-extrabold text-[#ffd166]">
-                    4. Estantes, Iluminação e Tela Cheia
+                    4. Estantes livres, Estilos, Iluminação e Tela Cheia
                   </p>
                   <p className="text-[11.5px] text-white/80">
-                    Na barra superior você pode adicionar até <b>3 estantes</b> e <b>6 prateleiras</b> por estante, trocar a cor e o brilho dos <b>LEDs</b>, regular a <b>Luz do quarto</b> (0% a 100%) e abrir em <b>Tela cheia</b>.
+                    Coloque até <b>6 estantes</b> em qualquer área livre do quarto (com proteção automática contra colisão com cama, mesa e porta!), estique a largura, escolha entre <b>6 estilos</b>, regule os <b>LEDs</b> e a <b>Luz do quarto</b> e explore em <b>Tela cheia</b>.
                   </p>
                 </div>
               </div>
@@ -2512,23 +3034,24 @@ export function RoomShelf3D({
           </div>
         )}
 
-        {/* MODAL INTERATIVO DA PRATELEIRA: Escrever texto / Colocar divisória */}
-        {shelfDialog && (
+        {/* MODAL INTERATIVO DA PRATELEIRA / ESTANTE: Escrever · Divisória · Esticar / Estilo · Nova estante */}
+        {shelfDialog && shelfDialogBookcase && (
           <div
             className="absolute inset-0 z-40 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
             onClick={() => setShelfDialog(null)}
           >
             <div
-              className="w-full max-w-md space-y-3 rounded-3xl bg-[#15131f] p-4 text-white shadow-2xl ring-1 ring-white/15"
+              className="max-h-[90%] w-full max-w-md space-y-3 overflow-y-auto rounded-3xl bg-[#15131f] p-4 text-white shadow-2xl ring-1 ring-white/15"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="font-[family-name:var(--font-display)] text-base font-extrabold">
-                    {getBookcaseLabel(shelfDialog.bookcase)} · Prateleira P{shelfDialog.shelf + 1}
+                    {getBookcaseLabel(shelfDialog.bookcase, room.bookcases)} · Prateleira P
+                    {shelfDialog.shelf + 1}
                   </h3>
                   <p className="text-[11px] text-white/60">
-                    Escreva uma plaquinha na frente da tábua ou adicione uma divisória 3D.
+                    Escreva plaquinha, coloque divisória, estique/estilize essa estante ou coloque uma nova!
                   </p>
                 </div>
                 <button
@@ -2545,24 +3068,46 @@ export function RoomShelf3D({
                   <button
                     type="button"
                     onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "label" } : null))}
-                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-extrabold transition ${
                       shelfDialog.tab === "label"
                         ? "bg-[#ffb627] text-[#141a38]"
                         : "bg-white/10 text-white/75 hover:bg-white/15"
                     }`}
                   >
-                    <Type size={14} /> Escrever na prateleira
+                    <Type size={13} /> Escrever
                   </button>
                   <button
                     type="button"
                     onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "divider" } : null))}
-                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-extrabold transition ${
                       shelfDialog.tab === "divider"
                         ? "bg-[#ffb627] text-[#141a38]"
                         : "bg-white/10 text-white/75 hover:bg-white/15"
                     }`}
                   >
-                    <Columns2 size={14} /> Colocar divisória
+                    <Columns2 size={13} /> Divisória
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "bookcase" } : null))}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-extrabold transition ${
+                      shelfDialog.tab === "bookcase"
+                        ? "bg-emerald-400 text-[#0c1a12]"
+                        : "bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-400/35 hover:bg-emerald-500/25"
+                    }`}
+                  >
+                    <Palette size={13} /> Esticar / Estilo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "new-bookcase" } : null))}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-extrabold transition ${
+                      shelfDialog.tab === "new-bookcase"
+                        ? "bg-emerald-400 text-[#0c1a12]"
+                        : "bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-400/35 hover:bg-emerald-500/25"
+                    }`}
+                  >
+                    <Plus size={13} /> Nova estante
                   </button>
                 </div>
               )}
@@ -2660,7 +3205,7 @@ export function RoomShelf3D({
                     </button>
                   </div>
                 </div>
-              ) : (
+              ) : shelfDialog.tab === "divider" ? (
                 <div className="space-y-3">
                   <div>
                     <p className="mb-1.5 text-[11px] font-bold text-white/70">
@@ -2709,12 +3254,189 @@ export function RoomShelf3D({
                     </button>
                   </div>
                 </div>
+              ) : shelfDialog.tab === "bookcase" ? (
+                <div className="space-y-3">
+                  <div>
+                    <div className="mb-1 flex justify-between text-[11px] font-bold">
+                      <span className="text-white/75">Esticar largura da estante:</span>
+                      <span className="text-emerald-300">
+                        {shelfDialogBookcase.width.toFixed(2)} m
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={MIN_BOOKCASE_W}
+                      max={MAX_BOOKCASE_W}
+                      step={0.12}
+                      value={shelfDialogBookcase.width}
+                      onChange={(e) =>
+                        handleUpdateBookcase(shelfDialogBookcase.id, {
+                          width: Number(e.target.value),
+                        })
+                      }
+                      className="w-full cursor-pointer accent-emerald-400"
+                    />
+                    <div className="mt-0.5 flex justify-between text-[10px] text-white/45">
+                      <span>Compacta (1.8m)</span>
+                      <span>Padrão (3.2m)</span>
+                      <span>Esticada (4.4m)</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-bold text-white/75">
+                      Prateleiras dessa estante:
+                    </p>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[4, 5, 6].map((cnt) => (
+                        <button
+                          key={cnt}
+                          type="button"
+                          onClick={() =>
+                            handleUpdateBookcase(shelfDialogBookcase.id, { shelfCount: cnt })
+                          }
+                          className={`rounded-xl py-1.5 text-xs font-extrabold ${
+                            shelfDialogBookcase.shelfCount === cnt
+                              ? "bg-[#ffb627] text-[#141a38]"
+                              : "bg-white/10 text-white/80 hover:bg-white/15"
+                          }`}
+                        >
+                          {cnt} prateleiras
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-bold text-white/75">
+                      Estilo da estante:
+                    </p>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {BOOKCASE_STYLES.map((st) => (
+                        <button
+                          key={st.key}
+                          type="button"
+                          onClick={() =>
+                            handleUpdateBookcase(shelfDialogBookcase.id, { style: st.key })
+                          }
+                          className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                            shelfDialogBookcase.style === st.key
+                              ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                              : "bg-white/8 text-white/85 hover:bg-white/14"
+                          }`}
+                        >
+                          <span
+                            className="h-4 w-4 shrink-0 rounded-full ring-1 ring-white/30"
+                            style={{
+                              background: `linear-gradient(135deg, ${st.swatch} 55%, ${st.accent} 100%)`,
+                            }}
+                          />
+                          <span className="truncate">{st.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => handleStartMoveBookcase(shelfDialogBookcase.id)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 py-2 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/30"
+                    >
+                      <Move size={13} /> Mover / Girar pelo quarto
+                    </button>
+                    {room.bookcases.length > MIN_BOOKCASE_COUNT && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveBookcaseById(shelfDialogBookcase.id)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-rose-500/20 px-3 py-2 text-xs font-bold text-rose-200 ring-1 ring-rose-400/30 hover:bg-rose-500/35"
+                      >
+                        <Trash2 size={13} /> Remover
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <p className="rounded-xl bg-emerald-500/12 px-3 py-2 text-[11px] text-emerald-200 ring-1 ring-emerald-400/30">
+                    Escolha o estilo e o tamanho da nova estante — depois clique em <b>qualquer lugar livre do quarto (inclusive no meio!)</b> sem bater em outros móveis!
+                  </p>
+
+                  <div>
+                    <div className="mb-1 flex justify-between text-[11px] font-bold">
+                      <span className="text-white/75">Largura da nova estante:</span>
+                      <span className="text-emerald-300">{newBcWidth.toFixed(2)} m</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={MIN_BOOKCASE_W}
+                      max={MAX_BOOKCASE_W}
+                      step={0.12}
+                      value={newBcWidth}
+                      onChange={(e) => setNewBcWidth(Number(e.target.value))}
+                      className="w-full cursor-pointer accent-emerald-400"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[4, 5, 6].map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        onClick={() => setNewBcShelves(cnt)}
+                        className={`rounded-xl py-1.5 text-xs font-extrabold ${
+                          newBcShelves === cnt
+                            ? "bg-[#ffb627] text-[#141a38]"
+                            : "bg-white/10 text-white/80"
+                        }`}
+                      >
+                        {cnt} prateleiras
+                      </button>
+                    ))}
+                  </div>
+
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-bold text-white/75">Estilo da estante:</p>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {BOOKCASE_STYLES.map((st) => (
+                        <button
+                          key={st.key}
+                          type="button"
+                          onClick={() => setNewBcStyle(st.key)}
+                          className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                            newBcStyle === st.key
+                              ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                              : "bg-white/8 text-white/85 hover:bg-white/14"
+                          }`}
+                        >
+                          <span
+                            className="h-4 w-4 shrink-0 rounded-full ring-1 ring-white/30"
+                            style={{
+                              background: `linear-gradient(135deg, ${st.swatch} 55%, ${st.accent} 100%)`,
+                            }}
+                          />
+                          <span className="truncate">{st.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleStartNewBookcasePlacement(newBcStyle, newBcWidth, newBcShelves)
+                    }
+                    className="w-full rounded-xl bg-emerald-400 py-2.5 text-xs font-extrabold text-[#0c1a12] shadow-lg hover:bg-emerald-300"
+                  >
+                    Escolher lugar no quarto (inclusive no meio!)
+                  </button>
+                </div>
               )}
             </div>
           </div>
         )}
 
-        {/* MODAL INTERATIVO DA PAREDE: Colocar / Editar pôster ou quadro iluminado */}
+        {/* MODAL INTERATIVO DA PAREDE OU ATRÁS DA PORTA: Buscar / Google / Criar pôster com IA */}
         {posterDialog && (
           <div
             className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
@@ -2728,10 +3450,14 @@ export function RoomShelf3D({
                 <div>
                   <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-base font-extrabold">
                     <Frame size={16} className="text-[#ffb627]" />
-                    {posterDialog.editingPosterId ? "Editar pôster / quadro" : "Colocar pôster na parede"}
+                    {posterDialog.editingPosterId
+                      ? "Editar pôster / quadro"
+                      : posterDialog.wall === "door"
+                        ? "Pôster atrás da porta"
+                        : "Colocar pôster na parede"}
                   </h3>
                   <p className="text-[11px] text-white/60">
-                    {WALL_NAMES[posterDialog.wall]} · digite o tema pra IA buscar ou gerar a arte!
+                    {WALL_NAMES[posterDialog.wall]} · procure no Google, busque ou peça pra IA criar do zero!
                   </p>
                 </div>
                 <button
@@ -2743,83 +3469,193 @@ export function RoomShelf3D({
                 </button>
               </div>
 
-              <div className="space-y-2">
-                <input
-                  type="text"
-                  autoFocus
-                  value={posterQuery}
-                  onChange={(e) => setPosterQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") void handleSearchPosterArt();
-                  }}
-                  placeholder="O que quer no pôster? (ex.: Resident Evil 2, God of War, Zelda…)"
-                  className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-2 text-sm text-white outline-none focus:border-[#ffb627]"
-                />
+              {/* Abas: Buscar / Google vs Criar Pôster com IA */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPosterMode("search")}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                    posterMode === "search"
+                      ? "bg-[#ffb627] text-[#141a38]"
+                      : "bg-white/10 text-white/75 hover:bg-white/15"
+                  }`}
+                >
+                  <Globe size={13} /> Buscar / Google
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPosterMode("ai")}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                    posterMode === "ai"
+                      ? "bg-purple-500 text-white"
+                      : "bg-purple-500/18 text-purple-200 ring-1 ring-purple-400/35 hover:bg-purple-500/28"
+                  }`}
+                >
+                  <Wand2 size={13} /> Criar pôster com IA
+                </button>
+              </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={posterSearching}
-                    onClick={() => void handleSearchPosterArt()}
-                    className="inline-flex items-center gap-1 rounded-xl bg-[#ffb627] px-3 py-1.5 text-xs font-extrabold text-[#141a38] disabled:opacity-55"
-                  >
-                    <Sparkles size={13} />
-                    {posterSearching ? "Buscando IA..." : "Buscar arte com IA"}
-                  </button>
+              {posterMode === "search" ? (
+                <div className="space-y-2">
                   <input
-                    ref={posterFileRef}
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => void handlePosterFileUpload(e.target.files?.[0] ?? null)}
+                    type="text"
+                    autoFocus
+                    value={posterQuery}
+                    onChange={(e) => setPosterQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void handleSearchPosterGoogle();
+                    }}
+                    placeholder="O que quer no pôster? (ex.: Resident Evil 2, Naruto, God of War…)"
+                    className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-2 text-sm text-white outline-none focus:border-[#ffb627]"
                   />
-                  <button
-                    type="button"
-                    onClick={() => posterFileRef.current?.click()}
-                    className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white/90 hover:bg-white/15"
-                  >
-                    <ImagePlus size={13} /> Subir foto
-                  </button>
-                </div>
 
-                {posterResults.length > 0 && (
-                  <div className="space-y-1">
-                    <p className="text-[11px] font-bold text-white/65">
-                      {posterResults.length} opções encontradas (tratamento HD automático ao salvar):
-                    </p>
-                    <div className="grid max-h-56 grid-cols-3 gap-1.5 overflow-y-auto pr-1">
-                      {posterResults.map((r) => (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={posterGoogleSearching || posterSearching}
+                      onClick={() => void handleSearchPosterGoogle()}
+                      className="inline-flex items-center gap-1 rounded-xl bg-sky-400 px-3 py-1.5 text-xs font-extrabold text-[#0b1326] disabled:opacity-55"
+                    >
+                      <Globe size={13} />
+                      {posterGoogleSearching ? "Buscando Google..." : "Procurar no Google"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={posterSearching || posterGoogleSearching}
+                      onClick={() => void handleSearchPosterArt()}
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#ffb627] px-2.5 py-1.5 text-xs font-extrabold text-[#141a38] disabled:opacity-55"
+                    >
+                      <Sparkles size={13} />
+                      {posterSearching ? "Buscando..." : "Acervo Games"}
+                    </button>
+                    <a
+                      href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
+                        (posterQuery.trim() || "poster games hd") + " poster hd",
+                      )}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white/90 hover:bg-white/18"
+                    >
+                      <ExternalLink size={12} /> Abrir Google Imagens
+                    </a>
+                    <input
+                      ref={posterFileRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => void handlePosterFileUpload(e.target.files?.[0] ?? null)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => posterFileRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white/90 hover:bg-white/15"
+                    >
+                      <ImagePlus size={13} /> Subir foto
+                    </button>
+                  </div>
+
+                  {posterResults.length > 0 && (
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-bold text-white/65">
+                        {posterResults.length} opções encontradas (tratamento HD automático ao salvar):
+                      </p>
+                      <div className="grid max-h-52 grid-cols-3 gap-1.5 overflow-y-auto pr-1">
+                        {posterResults.map((r) => (
+                          <button
+                            key={r.url}
+                            type="button"
+                            onClick={() => setPosterImageUrl(r.url)}
+                            className={`aspect-[3/4] overflow-hidden rounded-lg bg-black/40 ring-2 transition ${
+                              posterImageUrl === r.url
+                                ? "ring-[#ffb627]"
+                                : "ring-transparent hover:ring-white/40"
+                            }`}
+                          >
+                            <img
+                              src={r.url}
+                              alt={r.label}
+                              className="h-full w-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <input
+                    type="url"
+                    value={posterImageUrl.startsWith("data:") ? "" : posterImageUrl}
+                    onChange={(e) => setPosterImageUrl(e.target.value)}
+                    placeholder="Ou cola o link de qualquer imagem do Google aqui"
+                    className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-1.5 text-xs text-white outline-none focus:border-[#ffb627]"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <textarea
+                    rows={3}
+                    autoFocus
+                    value={posterAiPrompt}
+                    onChange={(e) => setPosterAiPrompt(e.target.value)}
+                    placeholder="Descreve o pôster que a IA vai criar! Ex.: Naruto dirigindo um Nissan Skyline pulando de uma ponte à noite..."
+                    className="w-full resize-none rounded-xl border border-purple-400/30 bg-black/35 px-3 py-2 text-xs text-white outline-none focus:border-purple-400"
+                  />
+
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-bold text-white/75">Estilo da arte:</p>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {POSTER_AI_STYLES.map((st) => (
                         <button
-                          key={r.url}
+                          key={st.key}
                           type="button"
-                          onClick={() => setPosterImageUrl(r.url)}
-                          className={`aspect-[3/4] overflow-hidden rounded-lg bg-black/40 ring-2 transition ${
-                            posterImageUrl === r.url
-                              ? "ring-[#ffb627]"
-                              : "ring-transparent hover:ring-white/40"
+                          onClick={() => setPosterAiStyle(st.key)}
+                          className={`rounded-xl px-2 py-2 text-center transition ${
+                            posterAiStyle === st.key
+                              ? "bg-purple-500 text-white ring-2 ring-purple-300"
+                              : "bg-white/10 text-white/80 hover:bg-white/15"
                           }`}
                         >
-                          <img
-                            src={r.url}
-                            alt={r.label}
-                            className="h-full w-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
+                          <p className="text-[11px] font-extrabold">{st.label}</p>
+                          <p className="mt-0.5 text-[9px] opacity-75">{st.desc}</p>
                         </button>
                       ))}
                     </div>
                   </div>
-                )}
 
-                <input
-                  type="url"
-                  value={posterImageUrl.startsWith("data:") ? "" : posterImageUrl}
-                  onChange={(e) => setPosterImageUrl(e.target.value)}
-                  placeholder="Ou cola link da imagem (deixe vazio pra gerar arte com o texto)"
-                  className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-1.5 text-xs text-white outline-none focus:border-[#ffb627]"
-                />
-                {posterError && <p className="text-[11px] font-semibold text-amber-300">{posterError}</p>}
-              </div>
+                  <button
+                    type="button"
+                    disabled={posterGeneratingAi}
+                    onClick={() => void handleGeneratePosterAI()}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-purple-500 to-fuchsia-500 py-2.5 text-xs font-extrabold text-white shadow-lg disabled:opacity-60"
+                  >
+                    <Wand2 size={14} />
+                    {posterGeneratingAi
+                      ? "Gemini IA pintando seu pôster em HD..."
+                      : "Gerar pôster exclusivo com IA"}
+                  </button>
+
+                  {posterImageUrl && (
+                    <div className="flex items-center gap-2.5 rounded-xl bg-white/6 p-2">
+                      <img
+                        src={posterImageUrl}
+                        alt="Prévia do pôster gerado pela IA"
+                        className="h-20 w-16 rounded-lg object-cover ring-1 ring-purple-400/50"
+                      />
+                      <div className="text-[11px] text-white/80">
+                        <p className="font-extrabold text-emerald-300">Arte pronta em HD!</p>
+                        <p className="text-white/60">
+                          Escolha tamanho, moldura e luz abaixo e clique em Pendurar.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {posterError && (
+                <p className="text-[11px] font-semibold text-amber-300">{posterError}</p>
+              )}
 
               {/* Tamanho do pôster / quadro */}
               <div>
@@ -2909,9 +3745,273 @@ export function RoomShelf3D({
                     ? "Tratando em HD..."
                     : posterDialog.editingPosterId
                       ? "Salvar pôster HD"
-                      : "Pendurar na parede (HD)"}
+                      : posterDialog.wall === "door"
+                        ? "Colocar atrás da porta (HD)"
+                        : "Pendurar na parede (HD)"}
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* MODAL INTERATIVO DE ACTION FIGURES 3D (Agumon na mesa do PC + criar qualquer personagem!) */}
+        {figureDialog && (
+          <div
+            className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+            onClick={() => setFigureDialog(null)}
+          >
+            <div
+              className="max-h-[90%] w-full max-w-md space-y-3 overflow-y-auto rounded-3xl bg-[#15131f] p-4 text-white shadow-2xl ring-1 ring-amber-400/35"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-base font-extrabold text-amber-300">
+                    <Sparkles size={16} />
+                    Action Figures 3D do Quarto
+                  </h3>
+                  <p className="text-[11px] text-white/65">
+                    Crie qualquer Action Figure 3D com a IA e coloque onde quiser no quarto!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFigureDialog(null)}
+                  className="rounded-full bg-white/10 p-1.5 text-white/70 hover:text-white"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {selectedFigure?.preset === "agumon" && (
+                <div className="rounded-2xl bg-amber-500/15 p-3 text-xs leading-relaxed text-amber-100 ring-1 ring-amber-400/40">
+                  <p className="font-extrabold text-amber-300">
+                    🦖 Agumon 3D (Exemplo de colecionador!)
+                  </p>
+                  <p className="mt-1 text-[11px] text-white/85">
+                    Esse Agumon fica na mesa do PC pra te lembrar que você pode <b>criar o Action Figure 3D do personagem que quiser</b> e colocar na mesa, nas prateleiras, no criado-mudo ou em cima das estantes!
+                  </p>
+                </div>
+              )}
+
+              {selectedFigure && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFigureDialog((d) => (d ? { ...d, tab: "edit" } : null))
+                    }
+                    className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                      figureDialog.tab === "edit"
+                        ? "bg-[#ffb627] text-[#141a38]"
+                        : "bg-white/10 text-white/75"
+                    }`}
+                  >
+                    Editar {selectedFigure.name.slice(0, 16)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFigureDialog((d) => (d ? { ...d, tab: "create" } : null))
+                    }
+                    className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                      figureDialog.tab === "create"
+                        ? "bg-emerald-400 text-[#0c1a12]"
+                        : "bg-emerald-500/18 text-emerald-200 ring-1 ring-emerald-400/35"
+                    }`}
+                  >
+                    + Criar novo Action Figure
+                  </button>
+                </div>
+              )}
+
+              {figureDialog.tab === "edit" && selectedFigure ? (
+                <div className="space-y-3">
+                  <div>
+                    <div className="mb-1 flex justify-between text-[11px] font-bold">
+                      <span className="text-white/75">Tamanho do Action Figure:</span>
+                      <span className="text-[#ffd166]">
+                        {Math.round((selectedFigure.scale || 1) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.65}
+                      max={1.85}
+                      step={0.05}
+                      value={selectedFigure.scale || 1}
+                      onChange={(e) => {
+                        const sc = Number(e.target.value);
+                        setRoom((prev) => ({
+                          ...prev,
+                          actionFigures: prev.actionFigures.map((f) =>
+                            f.id === selectedFigure.id ? { ...f, scale: sc } : f,
+                          ),
+                        }));
+                      }}
+                      className="w-full cursor-pointer accent-[#ffb627]"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRoom((prev) => ({
+                          ...prev,
+                          actionFigures: prev.actionFigures.map((f) =>
+                            f.id === selectedFigure.id ? { ...f, rotY: f.rotY - Math.PI / 4 } : f,
+                          ),
+                        }))
+                      }
+                      className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold hover:bg-white/18"
+                    >
+                      <RotateCcw size={13} /> Girar -45°
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRoom((prev) => ({
+                          ...prev,
+                          actionFigures: prev.actionFigures.map((f) =>
+                            f.id === selectedFigure.id ? { ...f, rotY: f.rotY + Math.PI / 4 } : f,
+                          ),
+                        }))
+                      }
+                      className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold hover:bg-white/18"
+                    >
+                      <RotateCw size={13} /> Girar +45°
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const { x: _x, y: _y, z: _z, rotY: _r, ...rest } = selectedFigure;
+                        setFigureDialog(null);
+                        setPendingFigure({
+                          mode: "move",
+                          movingId: selectedFigure.id,
+                          figure: rest,
+                        });
+                        setRoomToast(
+                          "Clique na mesa, prateleira, criado-mudo ou topo da estante pra mover o Action Figure!",
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-500/20 px-3 py-1.5 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/40"
+                    >
+                      <Move size={13} /> Colocar em outro lugar
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between border-t border-white/10 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoom((prev) => ({
+                          ...prev,
+                          actionFigures: prev.actionFigures.filter(
+                            (f) => f.id !== selectedFigure.id,
+                          ),
+                        }));
+                        setFigureDialog(null);
+                        setRoomToast(`Action Figure “${selectedFigure.name}” removido do quarto.`);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-rose-500/20 px-3 py-2 text-xs font-bold text-rose-200 ring-1 ring-rose-400/30 hover:bg-rose-500/35"
+                    >
+                      <Trash2 size={13} /> Remover do quarto
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFigureDialog({ tab: "create", editingFigureId: selectedFigure.id })
+                      }
+                      className="rounded-xl bg-[#ffb627] px-4 py-2 text-xs font-extrabold text-[#141a38]"
+                    >
+                      + Criar outro Action Figure
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <textarea
+                    rows={3}
+                    autoFocus
+                    value={figurePrompt}
+                    onChange={(e) => setFigurePrompt(e.target.value)}
+                    placeholder="Qual Action Figure 3D você quer criar? Ex.: Cloud Strife com Buster Sword, Goku Super Saiyajin, Kratos com machado, Sonic, Pikachu..."
+                    className="w-full resize-none rounded-xl border border-amber-400/30 bg-black/35 px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
+                  />
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={figureFileRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => void handleFigureRefUpload(e.target.files?.[0] ?? null)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => figureFileRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold text-white/90 hover:bg-white/18"
+                    >
+                      <ImagePlus size={13} /> Enviar foto de referência (opcional)
+                    </button>
+                    {figureRefPreview && (
+                      <div className="flex items-center gap-1.5">
+                        <img
+                          src={figureRefPreview}
+                          alt="Referência"
+                          className="h-8 w-8 rounded-lg object-cover ring-1 ring-amber-400/60"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFigureRefB64(null);
+                            setFigureRefMime(null);
+                            setFigureRefPreview(null);
+                          }}
+                          className="text-[11px] font-bold text-rose-300 hover:underline"
+                        >
+                          Limpar
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {figureError && (
+                    <p className="text-[11px] font-semibold text-amber-300">{figureError}</p>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={figureGenerating}
+                    onClick={() => void handleGenerateActionFigureAI()}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ffb627] py-2.5 text-xs font-extrabold text-[#141a38] shadow-lg disabled:opacity-60"
+                  >
+                    <Sparkles size={14} />
+                    {figureGenerating
+                      ? "Gemini IA esculpindo seu Action Figure 3D..."
+                      : "Criar Action Figure 3D e escolher onde colocar"}
+                  </button>
+
+                  {!room.actionFigures.some((f) => f.preset === "agumon") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoom((prev) => ({
+                          ...prev,
+                          actionFigures: [...prev.actionFigures, createDefaultAgumonFigure()],
+                        }));
+                        setFigureDialog(null);
+                        setRoomToast("Agumon 3D restaurado em cima da mesa do PC!");
+                      }}
+                      className="w-full rounded-xl bg-white/8 py-2 text-[11px] font-bold text-white/80 hover:bg-white/14"
+                    >
+                      🦖 Restaurar Agumon 3D na mesa do PC
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}
