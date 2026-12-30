@@ -62,6 +62,7 @@ import {
 } from "./artClient";
 import { startMascot3D, startMascotSpec3D } from "./mascot3d";
 import { GenreBadgeIcon, PlatformConsoleArt } from "./dashboardVisuals";
+import { GameRoomBackdrop } from "./GameRoomBackdrop";
 
 import cover007 from "./assets/covers/007.jpg";
 import coverAcOrigins from "./assets/covers/ac-origins.jpg";
@@ -1517,7 +1518,9 @@ export function App({
   const activeSection = sectionOf(section);
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+    <div className="relative min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <GameRoomBackdrop />
+      <div className="relative z-10">
       {/* Resumo da coleção */}
       <header className="pt-safe">
         <div className="mx-auto max-w-5xl px-4 pt-5">
@@ -1607,7 +1610,7 @@ export function App({
       {/* Abas: Dashboard + seções da coleção */}
       <nav
         aria-label="Seções da coleção"
-        className="sticky top-0 z-20 mt-4 bg-[var(--bg)]/92 backdrop-blur"
+        className="sticky top-0 z-20 mt-4 bg-[var(--bg)]/82 backdrop-blur-md"
       >
         <div className="mx-auto grid max-w-5xl grid-cols-5 gap-1 px-3 py-2 sm:gap-1.5 sm:px-4">
           <button
@@ -1796,6 +1799,7 @@ export function App({
           </>
         )}
       </main>
+      </div>
 
       {/* Botão de adicionar */}
       <button

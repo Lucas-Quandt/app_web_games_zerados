@@ -41,6 +41,12 @@
   --space-muted: var(--dim);
   --space-border: var(--border);
   --space-accent: var(--accent);
+  --bg-pattern-color: #3f4b8c;
+  --bg-pattern-opacity: 0.085;
+  --bg-glow-1: rgb(217 119 6 / 0.08);
+  --bg-glow-2: rgb(56 189 248 / 0.1);
+  --bg-glow-3: rgb(124 58 237 / 0.07);
+  --bg-vignette: rgb(99 102 241 / 0.06);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -54,6 +60,12 @@
     --accent: #ffb627;
     --on-accent: #241a00;
     --star: #ffb627;
+    --bg-pattern-color: #8ea0e6;
+    --bg-pattern-opacity: 0.085;
+    --bg-glow-1: rgb(255 182 39 / 0.085);
+    --bg-glow-2: rgb(34 211 238 / 0.075);
+    --bg-glow-3: rgb(139 92 246 / 0.09);
+    --bg-vignette: rgb(4 7 18 / 0.55);
   }
 }
 
@@ -63,7 +75,27 @@
   }
   body {
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background-color: var(--bg);
   }
+}
+
+/* Background temático discreto: luz ambiente de estante gamer + blueprint de consoles. */
+.game-bg-glow {
+  background:
+    radial-gradient(620px circle at 12% 8%, var(--bg-glow-1), transparent 65%),
+    radial-gradient(680px circle at 88% 18%, var(--bg-glow-2), transparent 62%),
+    radial-gradient(760px circle at 50% 92%, var(--bg-glow-3), transparent 66%);
+}
+.game-bg-pattern {
+  color: var(--bg-pattern-color);
+  opacity: var(--bg-pattern-opacity);
+}
+.game-bg-vignette {
+  background: radial-gradient(
+    ellipse 85% 75% at 50% 42%,
+    transparent 52%,
+    var(--bg-vignette) 100%
+  );
 }
 
 /* Capinha de jogo: lombada à esquerda e brilho de caixa plástica. */

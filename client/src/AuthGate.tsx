@@ -8,6 +8,7 @@ import type { Session, User } from "@supabase/supabase-js";
 import { useQueryClient } from "@tanstack/react-query";
 import { Gamepad2, KeyRound, Lock, LogIn, Mail, UserPlus } from "lucide-react";
 import { isSupabaseConfigured, supabase } from "./supabase";
+import { GameRoomBackdrop } from "./GameRoomBackdrop";
 
 type AuthRoute = "login" | "signup" | "forgot" | "reset";
 
@@ -270,8 +271,9 @@ export function AuthGate({
     "w-full rounded-2xl border border-[var(--border)] bg-[var(--bg)] py-2.5 pr-3.5 pl-10 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]";
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] px-4 py-8 text-[var(--text)]">
-      <div className="w-full max-w-md overflow-hidden rounded-3xl bg-[var(--surface)] shadow-2xl ring-1 ring-[var(--border)]/70">
+    <div className="relative flex min-h-screen items-center justify-center bg-[var(--bg)] px-4 py-8 text-[var(--text)]">
+      <GameRoomBackdrop />
+      <div className="relative z-10 w-full max-w-md overflow-hidden rounded-3xl bg-[var(--surface)] shadow-2xl ring-1 ring-[var(--border)]/70">
         <div className="relative overflow-hidden bg-gradient-to-br from-[#1b2450] via-[#232c63] to-[#3b2a6e] px-6 py-7 text-white">
           <div aria-hidden className="absolute -top-8 -right-6 opacity-15">
             <Gamepad2 size={140} />
