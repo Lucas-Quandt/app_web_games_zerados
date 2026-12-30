@@ -121,7 +121,31 @@ import backdropOnimusha from "./assets/backdrops/onimusha.jpg";
 type Game = ApiResponse<typeof api, "listGames">["games"][number];
 type SectionKey = Game["section"];
 type TabKey = "dashboard" | SectionKey;
-type SortKey = "recentes" | "nota" | "horas" | "titulo";
+type SortKey =
+  | "recentes"
+  | "nota"
+  | "horas"
+  | "lancamento-desc"
+  | "lancamento-asc"
+  | "titulo";
+
+function releaseYearOf(releaseOn: string | null): number | null {
+  if (!releaseOn) return null;
+  const m = releaseOn.match(/^(\d{4})/);
+  if (!m) return null;
+  const y = Number(m[1]);
+  return Number.isFinite(y) && y >= 1950 && y <= 2100 ? y : null;
+}
+
+function releaseDecadeOf(releaseOn: string | null): number | null {
+  const y = releaseYearOf(releaseOn);
+  return y != null ? Math.floor(y / 10) * 10 : null;
+}
+
+function formatDecadeLabel(decade: number): string {
+  const short = decade < 2000 ? `${decade - 1900}` : `${decade}`;
+  return `Anos ${short} (${decade}–${decade + 9})`;
+}
 
 const COVERS: Record<string, string> = {
   "007": cover007 as string,
@@ -2514,6 +2538,20 @@ function sortGames(list: Game[], sort: SortKey): Game[] {
       return copy.sort(
         (a, b) => (b.hoursSeconds ?? -1) - (a.hoursSeconds ?? -1) || byDate(a, b),
       );
+    case "lancamento-desc":
+      return copy.sort((a, b) => {
+        if (!a.releaseOn && !b.releaseOn) return byDate(a, b);
+        if (!a.releaseOn) return 1;
+        if (!b.releaseOn) return -1;
+        return b.releaseOn.localeCompare(a.releaseOn) || byDate(a, b);
+      });
+    case "lancamento-asc":
+      return copy.sort((a, b) => {
+        if (!a.releaseOn && !b.releaseOn) return byDate(a, b);
+        if (!a.releaseOn) return 1;
+        if (!b.releaseOn) return -1;
+        return a.releaseOn.localeCompare(b.releaseOn) || byDate(a, b);
+      });
     case "titulo":
       return copy.sort((a, b) => a.title.localeCompare(b.title, "pt-BR"));
     default:
@@ -2539,9 +2577,20 @@ export function App({
   const [section, setSection] = useState<SectionKey>("zerados");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("recentes");
+  const [filterGenre, setFilterGenre] = useState("");
+  const [filterDeveloper, setFilterDeveloper] = useState("");
+  const [filterDecade, setFilterDecade] = useState("");
+  const [filterReleaseYear, setFilterReleaseYear] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [formGame, setFormGame] = useState<Game | "new" | null>(null);
   const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    setFilterGenre("");
+    setFilterDeveloper("");
+    setFilterDecade("");
+    setFilterReleaseYear("");
+  }, [section]);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["games"] });
 
@@ -2577,13 +2626,74 @@ export function App({
     return dated[0] ?? null;
   }, [games]);
 
+  const sectionGames = useMemo(
+    () => games.filter((g) => g.section === section),
+    [games, section],
+  );
+
+  const filterOptions = useMemo(() => {
+    const genreCounts = new Map<string, number>();
+    const devCounts = new Map<string, number>();
+    const decadeCounts = new Map<number, number>();
+    const yearCounts = new Map<number, number>();
+    for (const g of sectionGames) {
+      const genre = g.genre?.trim();
+      if (genre) genreCounts.set(genre, (genreCounts.get(genre) ?? 0) + 1);
+      const dev = g.developer?.trim();
+      if (dev) devCounts.set(dev, (devCounts.get(dev) ?? 0) + 1);
+      const dec = releaseDecadeOf(g.releaseOn);
+      if (dec != null) decadeCounts.set(dec, (decadeCounts.get(dec) ?? 0) + 1);
+      const yr = releaseYearOf(g.releaseOn);
+      if (yr != null) yearCounts.set(yr, (yearCounts.get(yr) ?? 0) + 1);
+    }
+    return {
+      genres: [...genreCounts.entries()].sort((a, b) => a[0].localeCompare(b[0], "pt-BR")),
+      developers: [...devCounts.entries()].sort((a, b) => a[0].localeCompare(b[0], "pt-BR")),
+      decades: [...decadeCounts.entries()].sort((a, b) => a[0] - b[0]),
+      years: [...yearCounts.entries()].sort((a, b) => b[0] - a[0]),
+    };
+  }, [sectionGames]);
+
+  const hasActiveFilters = Boolean(
+    filterGenre || filterDeveloper || filterDecade || filterReleaseYear,
+  );
+
+  function clearShelfFilters() {
+    setFilterGenre("");
+    setFilterDeveloper("");
+    setFilterDecade("");
+    setFilterReleaseYear("");
+  }
+
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const filtered = games.filter(
-      (g) => g.section === section && (!q || g.title.toLowerCase().includes(q)),
-    );
+    const filtered = sectionGames.filter((g) => {
+      if (q) {
+        const hay = `${g.title} ${g.genre ?? ""} ${g.developer ?? ""} ${g.platform ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (filterGenre && (g.genre?.trim() ?? "") !== filterGenre) return false;
+      if (filterDeveloper && (g.developer?.trim() ?? "") !== filterDeveloper) return false;
+      if (filterDecade) {
+        const dec = releaseDecadeOf(g.releaseOn);
+        if (dec == null || String(dec) !== filterDecade) return false;
+      }
+      if (filterReleaseYear) {
+        const yr = releaseYearOf(g.releaseOn);
+        if (yr == null || String(yr) !== filterReleaseYear) return false;
+      }
+      return true;
+    });
     return sortGames(filtered, sort);
-  }, [games, section, query, sort]);
+  }, [
+    sectionGames,
+    query,
+    filterGenre,
+    filterDeveloper,
+    filterDecade,
+    filterReleaseYear,
+    sort,
+  ]);
 
   const selected = games.find((g) => g.id === selectedId) ?? null;
 
@@ -2800,33 +2910,146 @@ export function App({
           )
         ) : (
           <>
-        {/* Busca e ordenação */}
-        <div className="mt-2 flex gap-2">
-          <label className="relative flex-1">
-            <Search
-              size={18}
-              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-[var(--dim)]"
-            />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Buscar jogo…"
-              aria-label="Buscar jogo pelo título"
-              className="w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] pr-3 pl-10 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
-            />
-          </label>
-          <select
-            value={sort}
-            onChange={(e) => setSort(e.target.value as SortKey)}
-            aria-label="Ordenar jogos"
-            className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 text-base outline-none focus:border-[var(--accent)]"
-          >
-            <option value="recentes">Mais recentes</option>
-            <option value="nota">Melhor nota</option>
-            <option value="horas">Mais horas</option>
-            <option value="titulo">Nome (A–Z)</option>
-          </select>
+        {/* Busca, ordenação e filtros */}
+        <div className="mt-2 space-y-2">
+          <div className="flex flex-wrap gap-2">
+            <label className="relative min-w-[180px] flex-1">
+              <Search
+                size={18}
+                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-[var(--dim)]"
+              />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Buscar jogo, gênero ou estúdio…"
+                aria-label="Buscar jogo pelo título, gênero ou desenvolvedora"
+                className="w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] py-2 pr-3 pl-10 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
+              />
+            </label>
+            <select
+              value={sort}
+              onChange={(e) => setSort(e.target.value as SortKey)}
+              aria-label="Ordenar jogos"
+              className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-semibold outline-none focus:border-[var(--accent)] sm:text-base"
+            >
+              <option value="recentes">Zerados mais recentes</option>
+              <option value="lancamento-desc">Lançamento (mais novos)</option>
+              <option value="lancamento-asc">Lançamento (mais antigos)</option>
+              <option value="nota">Melhor nota</option>
+              <option value="horas">Mais horas</option>
+              <option value="titulo">Nome (A–Z)</option>
+            </select>
+          </div>
+
+          {/* Filtros por Gênero, Desenvolvedora, Década e Ano de lançamento */}
+          {sectionGames.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {filterOptions.genres.length > 0 && (
+                <select
+                  value={filterGenre}
+                  onChange={(e) => setFilterGenre(e.target.value)}
+                  aria-label="Filtrar por gênero"
+                  className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold outline-none transition sm:text-sm ${
+                    filterGenre
+                      ? "border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--text)]"
+                      : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] focus:border-[var(--accent)]"
+                  }`}
+                >
+                  <option value="">Todos os gêneros</option>
+                  {filterOptions.genres.map(([genre, count]) => (
+                    <option key={genre} value={genre}>
+                      {genre} ({count})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {filterOptions.developers.length > 0 && (
+                <select
+                  value={filterDeveloper}
+                  onChange={(e) => setFilterDeveloper(e.target.value)}
+                  aria-label="Filtrar por desenvolvedora"
+                  className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold outline-none transition sm:text-sm ${
+                    filterDeveloper
+                      ? "border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--text)]"
+                      : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] focus:border-[var(--accent)]"
+                  }`}
+                >
+                  <option value="">Todas as desenvolvedoras</option>
+                  {filterOptions.developers.map(([dev, count]) => (
+                    <option key={dev} value={dev}>
+                      {dev} ({count})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {filterOptions.decades.length > 0 && (
+                <select
+                  value={filterDecade}
+                  onChange={(e) => {
+                    setFilterDecade(e.target.value);
+                    if (e.target.value && filterReleaseYear) {
+                      const yr = Number(filterReleaseYear);
+                      if (Math.floor(yr / 10) * 10 !== Number(e.target.value)) {
+                        setFilterReleaseYear("");
+                      }
+                    }
+                  }}
+                  aria-label="Filtrar por década de lançamento"
+                  className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold outline-none transition sm:text-sm ${
+                    filterDecade
+                      ? "border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--text)]"
+                      : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] focus:border-[var(--accent)]"
+                  }`}
+                >
+                  <option value="">Todas as décadas</option>
+                  {filterOptions.decades.map(([dec, count]) => (
+                    <option key={dec} value={String(dec)}>
+                      {formatDecadeLabel(dec)} ({count})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {filterOptions.years.length > 0 && (
+                <select
+                  value={filterReleaseYear}
+                  onChange={(e) => {
+                    const nextYear = e.target.value;
+                    setFilterReleaseYear(nextYear);
+                    if (nextYear) {
+                      setFilterDecade(String(Math.floor(Number(nextYear) / 10) * 10));
+                    }
+                  }}
+                  aria-label="Filtrar por ano de lançamento"
+                  className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold outline-none transition sm:text-sm ${
+                    filterReleaseYear
+                      ? "border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--text)]"
+                      : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] focus:border-[var(--accent)]"
+                  }`}
+                >
+                  <option value="">Ano de lançamento</option>
+                  {filterOptions.years.map(([yr, count]) => (
+                    <option key={yr} value={String(yr)}>
+                      {yr} ({count})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={clearShelfFilters}
+                  className="inline-flex items-center gap-1 rounded-xl bg-[var(--surface-2)] px-2.5 py-1.5 text-xs font-bold text-[var(--text)] ring-1 ring-[var(--border)]/60 transition hover:ring-[var(--accent)] sm:text-sm"
+                >
+                  <X size={14} /> Limpar filtros ({visible.length}/{sectionGames.length})
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {gamesQuery.isPending ? (
@@ -2861,14 +3084,27 @@ export function App({
             <h2 className="font-[family-name:var(--font-display)] mt-4 text-xl font-bold">
               {query.trim()
                 ? `Nada de “${query.trim()}” em ${activeSection.label}`
-                : activeSection.emptyTitle}
+                : hasActiveFilters
+                  ? `Nenhum jogo encontrado com esses filtros em ${activeSection.label}`
+                  : activeSection.emptyTitle}
             </h2>
             <p className="mx-auto mt-1 max-w-xs text-[var(--dim)]">
-              {query.trim()
-                ? "Confere o nome ou limpa a busca pra ver a prateleira toda."
+              {query.trim() || hasActiveFilters
+                ? "Limpa a busca ou os filtros pra ver toda a prateleira."
                 : activeSection.emptyText}
             </p>
-            {!query.trim() && (
+            {query.trim() || hasActiveFilters ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  clearShelfFilters();
+                }}
+                className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-[var(--surface)] px-5 py-3 font-bold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)]"
+              >
+                <X size={17} /> Limpar busca e filtros
+              </button>
+            ) : (
               <button
                 type="button"
                 onClick={() => setFormGame("new")}
@@ -3093,6 +3329,31 @@ function Dashboard({
   const mostHours = withHours[0] ?? null;
   const leastHours = withHours.length > 1 ? (withHours[withHours.length - 1] ?? null) : null;
   const noHours = zerados.filter((g) => g.hoursSeconds == null);
+
+  // Jogo com mais horas e menos horas dentro de cada gênero
+  const hoursByGenre = useMemo(() => {
+    const groups = new Map<string, Game[]>();
+    for (const g of withHours) {
+      const label = g.genre?.trim();
+      if (!label) continue;
+      const list = groups.get(label) ?? [];
+      list.push(g);
+      groups.set(label, list);
+    }
+    return [...groups.entries()]
+      .map(([genre, list]) => {
+        const sorted = [...list].sort(
+          (a, b) => (b.hoursSeconds ?? 0) - (a.hoursSeconds ?? 0),
+        );
+        return {
+          genre,
+          count: sorted.length,
+          most: sorted[0]!,
+          least: sorted.length > 1 ? (sorted[sorted.length - 1] ?? null) : null,
+        };
+      })
+      .sort((a, b) => b.count - a.count || a.genre.localeCompare(b.genre, "pt-BR"));
+  }, [withHours]);
 
   const hasMoreThanTop10 = withHours.length > HOURS_TOP_LIMIT;
   const totalHoursPages = Math.max(1, Math.ceil(withHours.length / HOURS_PAGE_SIZE));
@@ -3544,6 +3805,91 @@ function Dashboard({
               ),
           )}
         </div>
+      )}
+
+      {/* Mais e menos horas por gênero */}
+      {hoursByGenre.length > 0 && (
+        <section
+          aria-label="Jogos com mais e menos horas por gênero"
+          className="mt-4 rounded-3xl bg-[var(--surface)] p-5 shadow-sm ring-1 ring-[var(--border)]/50"
+        >
+          <h3 className="font-[family-name:var(--font-display)] text-lg font-extrabold">
+            Mais e menos horas por gênero
+          </h3>
+          <p className="text-sm text-[var(--dim)]">
+            O zeramento mais longo e o mais rápido em cada gênero da tua coleção.
+          </p>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            {hoursByGenre.map(({ genre, count, most, least }) => (
+              <div
+                key={genre}
+                className="rounded-2xl bg-[var(--surface-2)]/70 p-3.5 ring-1 ring-[var(--border)]/45"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/35 pb-2.5">
+                  <span className="flex min-w-0 items-center gap-2 font-[family-name:var(--font-display)] text-base font-extrabold">
+                    <GenreBadgeIcon genre={genre} size={22} />
+                    <span className="truncate">{genre}</span>
+                  </span>
+                  <span className="shrink-0 rounded-full bg-[var(--surface)] px-2 py-0.5 text-[11px] font-bold text-[var(--dim)]">
+                    {count} {count === 1 ? "jogo" : "jogos"}
+                  </span>
+                </div>
+
+                <div className="mt-2.5 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => onSelect(most.id)}
+                    aria-label={`${genre} — mais horas: ${most.title}, ${fmtHoursFull(most.hoursSeconds)}. Abrir ficha`}
+                    className="flex w-full items-center gap-2.5 rounded-xl bg-[var(--surface)]/80 p-2 text-left ring-1 ring-[var(--border)]/30 transition hover:ring-[#ffb627] active:scale-[0.99]"
+                  >
+                    <span className="w-9 shrink-0">
+                      <Cover game={most} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="inline-block rounded-full bg-[#ffb627] px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-[#141a38] uppercase">
+                        Mais horas
+                      </span>
+                      <span className="mt-0.5 block truncate text-sm font-bold">
+                        {most.title}
+                      </span>
+                      <span className="flex items-center gap-1 text-xs font-semibold text-[var(--dim)] tabular-nums">
+                        <Clock3 size={12} /> {fmtHoursFull(most.hoursSeconds)}
+                      </span>
+                    </span>
+                  </button>
+
+                  {least ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelect(least.id)}
+                      aria-label={`${genre} — menos horas: ${least.title}, ${fmtHoursFull(least.hoursSeconds)}. Abrir ficha`}
+                      className="flex w-full items-center gap-2.5 rounded-xl bg-[var(--surface)]/80 p-2 text-left ring-1 ring-[var(--border)]/30 transition hover:ring-[#22d3ee] active:scale-[0.99]"
+                    >
+                      <span className="w-9 shrink-0">
+                        <Cover game={least} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="inline-block rounded-full bg-[#22d3ee] px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-[#141a38] uppercase">
+                          Menos horas
+                        </span>
+                        <span className="mt-0.5 block truncate text-sm font-bold">
+                          {least.title}
+                        </span>
+                        <span className="flex items-center gap-1 text-xs font-semibold text-[var(--dim)] tabular-nums">
+                          <Clock3 size={12} /> {fmtHoursFull(least.hoursSeconds)}
+                        </span>
+                      </span>
+                    </button>
+                  ) : (
+                    <p className="rounded-xl bg-[var(--surface)]/45 px-2.5 py-2 text-xs text-[var(--dim)]">
+                      Só 1 jogo com horas registradas em {genre} — quando zerar outro, o mais rápido aparece aqui.
+                    </p>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* Plataformas e anos */}
