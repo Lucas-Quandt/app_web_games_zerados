@@ -844,3 +844,182 @@
     animation: none;
   }
 }
+
+/* ---------------- Meu Quarto 3D — estante de madeira escura com LED ---------------- */
+.room3d-viewport {
+  background:
+    radial-gradient(ellipse 85% 60% at 50% 10%, rgb(46 28 19 / 0.55), transparent 65%),
+    linear-gradient(180deg, #120d0c 0%, #0d0908 58%, #090605 100%);
+  cursor: grab;
+}
+.room3d-viewport:active {
+  cursor: grabbing;
+}
+
+.room3d-camera-scene {
+  perspective: 1200px;
+  perspective-origin: 50% 48%;
+}
+
+.room3d-bookcase {
+  position: relative;
+  width: min(860px, 100%);
+  transform-style: preserve-3d;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Textura de madeira escura nobre (nogueira / imbuia) */
+.room3d-wood-back {
+  position: absolute;
+  inset: 0;
+  transform: translateZ(-54px);
+  border-radius: 10px;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgb(255 210 165 / 0.025) 0px,
+      rgb(255 210 165 / 0.025) 2px,
+      transparent 2px,
+      transparent 26px
+    ),
+    linear-gradient(180deg, #27160e 0%, #1c0f09 50%, #140a06 100%);
+  box-shadow:
+    inset 0 0 60px rgb(0 0 0 / 0.8),
+    0 32px 64px rgb(0 0 0 / 0.85);
+}
+
+.room3d-wood-side {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 68px;
+  background:
+    repeating-linear-gradient(
+      180deg,
+      rgb(255 215 170 / 0.04) 0px,
+      rgb(255 215 170 / 0.04) 3px,
+      transparent 3px,
+      transparent 18px
+    ),
+    linear-gradient(90deg, #3e2416 0%, #2b180e 55%, #1c0e07 100%);
+  box-shadow: inset 0 0 18px rgb(0 0 0 / 0.65);
+}
+
+.room3d-wood-left {
+  left: -34px;
+  transform: rotateY(90deg) translateZ(-20px);
+}
+
+.room3d-wood-right {
+  right: -34px;
+  transform: rotateY(-90deg) translateZ(-20px);
+}
+
+.room3d-wood-cap {
+  position: absolute;
+  left: -6px;
+  right: -6px;
+  height: 68px;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgb(255 215 170 / 0.04) 0px,
+      rgb(255 215 170 / 0.04) 2px,
+      transparent 2px,
+      transparent 22px
+    ),
+    linear-gradient(180deg, #4a2b1b 0%, #2f1a0f 65%, #1d0f08 100%);
+}
+
+.room3d-wood-top {
+  top: -34px;
+  transform: rotateX(-90deg) translateZ(-20px);
+}
+
+.room3d-wood-bottom {
+  bottom: -34px;
+  transform: rotateX(90deg) translateZ(-20px);
+}
+
+.room3d-shelves-stack {
+  border: 10px solid #382013;
+  border-radius: 10px;
+  box-shadow:
+    inset 0 0 24px rgb(0 0 0 / 0.72),
+    0 0 0 1px rgb(255 205 150 / 0.14),
+    0 24px 48px rgb(0 0 0 / 0.7);
+  transform-style: preserve-3d;
+}
+
+.room3d-shelf-bay {
+  transform-style: preserve-3d;
+  background: linear-gradient(180deg, rgb(0 0 0 / 0.42) 0%, transparent 24%, transparent 78%, rgb(0 0 0 / 0.36) 100%);
+}
+
+.room3d-led-strip {
+  position: absolute;
+  top: 2px;
+  left: 10px;
+  right: 10px;
+  height: 3.5px;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 18;
+}
+
+.room3d-led-wash {
+  position: absolute;
+  inset: 0 4px 16px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.room3d-slots-row {
+  transform-style: preserve-3d;
+}
+
+.room3d-plank-top {
+  position: relative;
+  height: 16px;
+  margin-top: -4px;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgb(255 210 160 / 0.05) 0px,
+      rgb(255 210 160 / 0.05) 2px,
+      transparent 2px,
+      transparent 24px
+    ),
+    linear-gradient(180deg, #2b180e 0%, #4b2c1b 68%, #5b3622 100%);
+  transform: perspective(600px) rotateX(48deg);
+  transform-origin: bottom center;
+  box-shadow: inset 0 4px 10px rgb(0 0 0 / 0.65);
+}
+
+.room3d-plank-front {
+  position: relative;
+  height: 14px;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgb(255 210 160 / 0.06) 0px,
+      rgb(255 210 160 / 0.06) 3px,
+      transparent 3px,
+      transparent 28px
+    ),
+    linear-gradient(180deg, #563320 0%, #3a2114 48%, #22120a 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 214 170 / 0.24),
+    0 8px 16px rgb(0 0 0 / 0.68);
+}
+
+.room-item-box3d {
+  transform-style: preserve-3d;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.room-slot-box-btn:hover .room-item-box3d,
+.room-slot-box-btn:focus-visible .room-item-box3d {
+  transform: translateY(-6px) translateZ(var(--box-hover-z, 22px)) rotateX(3deg) rotateY(14deg) scale(1.06) !important;
+}

@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  BookOpen,
   CalendarDays,
   Car,
   ChevronDown,
@@ -81,6 +82,7 @@ import {
 } from "./mediaConfig";
 import { GenreBadgeIcon, PlatformConsoleArt } from "./dashboardVisuals";
 import { GameRoomBackdrop } from "./GameRoomBackdrop";
+import { RoomShelf3D } from "./RoomShelf3D";
 
 import cover007 from "./assets/covers/007.jpg";
 import coverAcOrigins from "./assets/covers/ac-origins.jpg";
@@ -120,7 +122,7 @@ import backdropOnimusha from "./assets/backdrops/onimusha.jpg";
 
 type Game = ApiResponse<typeof api, "listGames">["games"][number];
 type SectionKey = Game["section"];
-type TabKey = "dashboard" | SectionKey;
+type TabKey = "dashboard" | "quarto" | SectionKey;
 type SortKey =
   | "recentes"
   | "nota"
@@ -2833,12 +2835,12 @@ export function App({
         </div>
       </header>
 
-      {/* Abas: Dashboard + seções da coleção */}
+      {/* Abas: Dashboard + Meu Quarto 3D + seções da coleção */}
       <nav
         aria-label="Seções da coleção"
         className="sticky top-0 z-20 mt-4 bg-[var(--bg)]/82 backdrop-blur-md"
       >
-        <div className="mx-auto grid max-w-5xl grid-cols-5 gap-1 px-3 py-2 sm:gap-1.5 sm:px-4">
+        <div className="mx-auto grid max-w-5xl grid-cols-3 gap-1 px-3 py-2 sm:grid-cols-6 sm:gap-1.5 sm:px-4">
           <button
             type="button"
             onClick={() => setTab("dashboard")}
@@ -2857,6 +2859,26 @@ export function App({
               className={`block text-xs ${tab === "dashboard" ? "text-[#141a38]/70" : ""}`}
             >
               estatísticas
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab("quarto")}
+            aria-pressed={tab === "quarto"}
+            className={`rounded-2xl px-0.5 py-2 text-center transition ${
+              tab === "quarto"
+                ? "bg-[#f59e0b] text-[#141a38] shadow-md"
+                : "bg-[var(--surface)] text-[var(--dim)]"
+            }`}
+          >
+            <span className="flex items-center justify-center gap-1 text-xs font-bold tracking-tight whitespace-nowrap sm:text-sm">
+              <BookOpen size={15} className="hidden shrink-0 sm:block" />
+              Quarto 3D
+            </span>
+            <span
+              className={`block text-xs ${tab === "quarto" ? "text-[#141a38]/70" : ""}`}
+            >
+              estante
             </span>
           </button>
           {SECTIONS.map((s) => {
@@ -2908,6 +2930,12 @@ export function App({
           ) : (
             <Dashboard games={games} onSelect={openGame} />
           )
+        ) : tab === "quarto" ? (
+          <RoomShelf3D
+            games={games}
+            coverOf={coverSrc}
+            backCoverOf={backCoverSrc}
+          />
         ) : (
           <>
         {/* Busca, ordenação e filtros */}

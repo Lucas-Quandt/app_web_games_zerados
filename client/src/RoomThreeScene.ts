@@ -1,0 +1,3906 @@
+/**
+ * Motor 3D Three.js do "Meu Quarto 3D" (inspiração BOXROOM):
+ * - Quarto gamer 3D completo (4 paredes, teto, janela com luar, piso de madeira,
+ *   tapete, mesa com setup e estantes de madeira escura com fitas LED reais).
+ * - Câmera em primeira pessoa TOTALMENTE LIVRE: anda pelo quarto todo (WASD/setas),
+ *   olha 360° e pra cima/baixo livremente (arraste no fundo ou botão direito),
+ *   e sobe/desce a altura dos olhos pra inspecionar da base ao topo da estante.
+ * - Estantes e prateleiras expansíveis (1 a 3 estantes, 4 a 6 prateleiras).
+ * - Texturas HD com filtragem anisotrópica máxima pra lombadas e capas nítidas
+ *   tanto de perto quanto à distância.
+ * - Caixinhas nas proporções reais de cada console, mídias ópticas bem fininhas
+ *   (~1,6mm) e trava central oculta quando a caixinha está fechada.
+ */
+
+import * as THREE from "three";
+import { realCaseDimensions3D, type BoxFormatSpec } from "./boxFormats";
+import { physicalMediaInfo } from "./media3d";
+import { detectDefaultShellAppearance, loadMediaOverride } from "./mediaConfig";
+import {
+  BOOKCASE_W,
+  DEFAULT_SHELF_COUNT,
+  getBookcaseCenterX,
+  getBookcaseHeight,
+  getShelfTopYs,
+  MAX_BOOKCASE_COUNT,
+  MAX_SHELF_COUNT,
+  MIN_BOOKCASE_COUNT,
+  MIN_SHELF_COUNT,
+  POSTER_SIZES,
+  ROOM_LEDS,
+  SHELF_INNER_HALF_D,
+  SHELF_INNER_HALF_W,
+  type RoomLedKey,
+  type RoomPlacement,
+  type RoomWallId,
+  type ShelfDivider,
+  type ShelfLabel,
+  type WallPoster,
+} from "./roomShelfStore";
+
+export interface SceneItemData {
+  uid: string;
+  title: string;
+  platform: string | null;
+  spec: BoxFormatSpec;
+  coverUrl: string | null;
+  backCoverUrl: string | null;
+  badge: string;
+  badgeColor: string;
+  collectionGameId?: number;
+  discCount?: number;
+  discLabels?: string[];
+  discArtUrls?: string[];
+  placement: RoomPlacement;
+}
+
+export interface RoomHoverInfo {
+  uid: string;
+  title: string;
+  platform: string | null;
+  badge: string;
+  badgeColor: string;
+  bookcase: number;
+  shelf: number;
+  screenX: number;
+  screenY: number;
+}
+
+export interface RoomSceneCallbacks {
+  onHover?: (info: RoomHoverInfo | null) => void;
+  onInspectStart?: (uid: string) => void;
+  onPlacementCommit?: (
+    uid: string,
+    next: {
+      bookcase: number;
+      shelf: number;
+      x: number;
+      z: number;
+      rotY: number;
+      flat: boolean;
+      stackLevel: number;
+    },
+  ) => void;
+  onPlaceNewAt?: (target: {
+    bookcase: number;
+    shelf: number;
+    x: number;
+    z: number;
+    stackLevel: number;
+  }) => void;
+  onMediaPulledChange?: (pulled: boolean, discIndex: number) => void;
+  onShelfClick?: (hit: {
+    bookcase: number;
+    shelf: number;
+    x: number;
+    surface: "front" | "top";
+  }) => void;
+  onLabelClick?: (labelId: string) => void;
+  onDividerClick?: (dividerId: string) => void;
+  onDividerMove?: (dividerId: string, x: number) => void;
+  onWallClick?: (hit: { wall: RoomWallId; u: number; y: number }) => void;
+  onPosterClick?: (posterId: string) => void;
+  onPosterMove?: (posterId: string, next: { wall: RoomWallId; u: number; y: number }) => void;
+  onPcScreenClick?: () => void;
+}
+
+const BOOKCASE_D = 0.44;
+const PLANK_THICK = 0.04;
+const SIDE_THICK = 0.055;
+
+// Dimensões internas do quarto 3D completo (em metros virtuais)
+const ROOM_HALF_W = 5.65;
+const ROOM_BACK_Z = -BOOKCASE_D / 2 - 0.06;
+const ROOM_FRONT_Z = 6.2;
+const ROOM_CEIL_Y = 3.25;
+const FLOOR_Y = -0.06;
+const ROOM_CENTER_Z = (ROOM_BACK_Z + ROOM_FRONT_Z) / 2;
+
+function wallCoordsToWorld(
+  wall: RoomWallId,
+  u: number,
+  y: number,
+  offset: number,
+): { pos: THREE.Vector3; rotY: number } {
+  switch (wall) {
+    case "back":
+      return { pos: new THREE.Vector3(u, y, ROOM_BACK_Z + offset), rotY: 0 };
+    case "front":
+      return { pos: new THREE.Vector3(-u, y, ROOM_FRONT_Z - offset), rotY: Math.PI };
+    case "left":
+      return { pos: new THREE.Vector3(-ROOM_HALF_W + offset, y, ROOM_CENTER_Z - u), rotY: Math.PI / 2 };
+    case "right":
+      return { pos: new THREE.Vector3(ROOM_HALF_W - offset, y, ROOM_CENTER_Z + u), rotY: -Math.PI / 2 };
+  }
+}
+
+function worldPointToWallCoords(wall: RoomWallId, pt: THREE.Vector3): { u: number; y: number } {
+  const y = Math.max(0.65, Math.min(ROOM_CEIL_Y - 0.55, pt.y));
+  const halfD = (ROOM_FRONT_Z - ROOM_BACK_Z) / 2 - 0.55;
+  const halfW = ROOM_HALF_W - 0.55;
+  switch (wall) {
+    case "back":
+      return { u: Math.max(-halfW, Math.min(halfW, pt.x)), y };
+    case "front":
+      return { u: Math.max(-halfW, Math.min(halfW, -pt.x)), y };
+    case "left":
+      return { u: Math.max(-halfD, Math.min(halfD, ROOM_CENTER_Z - pt.z)), y };
+    case "right":
+      return { u: Math.max(-halfD, Math.min(halfD, pt.z - ROOM_CENTER_Z)), y };
+  }
+}
+
+function createShelfLabelTexture(label: ShelfLabel, maxAniso: number): THREE.CanvasTexture {
+  const W = 1024;
+  const H = 128;
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext("2d")!;
+
+  const palettes: Record<
+    ShelfLabel["style"],
+    { bg: string; border: string; fg: string; glow?: string }
+  > = {
+    gold: { bg: "#1c130b", border: "#f5b83b", fg: "#ffd875" },
+    white: { bg: "#f4f6fb", border: "#cbd5e1", fg: "#0f172a" },
+    "neon-cyan": { bg: "#081721", border: "#22d3ee", fg: "#67e8f9", glow: "#22d3ee" },
+    "neon-blue": { bg: "#0a1638", border: "#3b82f6", fg: "#93c5fd", glow: "#3b82f6" },
+    "neon-rose": { bg: "#240a16", border: "#fb7185", fg: "#fda4af", glow: "#fb7185" },
+    wood: { bg: "#311c10", border: "#6e4628", fg: "#f3d5a5" },
+  };
+  const pal = palettes[label.style] ?? palettes.gold;
+
+  ctx.fillStyle = pal.bg;
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = pal.border;
+  ctx.lineWidth = 8;
+  ctx.strokeRect(8, 8, W - 16, H - 16);
+
+  // Parafusinhos sutis nos cantos (plaquinha colecionador!)
+  ctx.fillStyle = pal.border;
+  for (const sx of [30, W - 30]) {
+    ctx.beginPath();
+    ctx.arc(sx, H / 2, 7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const text = label.text.trim() || "Prateleira";
+  let fz = 66;
+  ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
+  while (ctx.measureText(text).width > W - 120 && fz > 28) {
+    fz -= 2;
+    ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
+  }
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  if (pal.glow) {
+    ctx.shadowColor = pal.glow;
+    ctx.shadowBlur = 16;
+  }
+  ctx.fillStyle = pal.fg;
+  ctx.fillText(text, W / 2, H / 2 + 2);
+
+  const tex = new THREE.CanvasTexture(c);
+  configureSharpTexture(tex, maxAniso);
+  return tex;
+}
+
+function drawPosterCanvas(
+  canvas: HTMLCanvasElement,
+  poster: WallPoster,
+  img: HTMLImageElement | null,
+) {
+  const sz = POSTER_SIZES[poster.size] ?? POSTER_SIZES.medium;
+  const W = 1280;
+  const H = Math.max(720, Math.min(1760, Math.round(W * (sz.h / sz.w))));
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d")!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  if (img && img.naturalWidth > 0) {
+    const sc = Math.max(W / img.naturalWidth, H / img.naturalHeight);
+    const dw = img.naturalWidth * sc;
+    const dh = img.naturalHeight * sc;
+    ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    return;
+  }
+
+  // Arte de pôster estilizada gerada em alta resolução quando sem foto externa
+  const hue = hueOf(poster.title || "Games");
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, `hsl(${hue}, 64%, 22%)`);
+  bg.addColorStop(0.55, `hsl(${(hue + 40) % 360}, 60%, 12%)`);
+  bg.addColorStop(1, "#090b14");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Halo geométrico retrô gamer
+  const rad = ctx.createRadialGradient(W / 2, H * 0.42, 20, W / 2, H * 0.42, W * 0.46);
+  rad.addColorStop(0, poster.lightColor || "#ffb627");
+  rad.addColorStop(0.55, "rgba(255,255,255,0.06)");
+  rad.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.globalAlpha = 0.45;
+  ctx.fillStyle = rad;
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalAlpha = 1;
+
+  ctx.strokeStyle = "rgba(255,255,255,0.35)";
+  ctx.lineWidth = 8;
+  ctx.strokeRect(28, 28, W - 56, H - 56);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const words = (poster.title || "GAME POSTER").toUpperCase().split(/\s+/);
+  const lines: string[] = [];
+  let curr = "";
+  for (const w of words) {
+    if ((curr + " " + w).trim().length > 13 && curr) {
+      lines.push(curr);
+      curr = w;
+    } else {
+      curr = (curr + " " + w).trim();
+    }
+  }
+  if (curr) lines.push(curr);
+  let fz = 74;
+  ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
+  while (lines.some((l) => ctx.measureText(l).width > W - 110) && fz > 32) {
+    fz -= 3;
+    ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
+  }
+  lines.slice(0, 4).forEach((line, i) => {
+    ctx.fillText(line, W / 2, H * 0.48 + (i - (lines.length - 1) / 2) * (fz * 1.18));
+  });
+}
+
+function drawPcScreenCanvas(
+  canvas: HTMLCanvasElement,
+  wallpaperImg: HTMLImageElement | null,
+  glowColor: string,
+  showTaskbar: boolean,
+) {
+  const W = 1280;
+  const H = 580;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d")!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  if (wallpaperImg && wallpaperImg.naturalWidth > 0) {
+    const sc = Math.max(W / wallpaperImg.naturalWidth, H / wallpaperImg.naturalHeight);
+    const dw = wallpaperImg.naturalWidth * sc;
+    const dh = wallpaperImg.naturalHeight * sc;
+    ctx.drawImage(wallpaperImg, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  } else {
+    // Papel de parede gamer padrão vibrante (estilo desktop ultrawide aceso!)
+    const bg = ctx.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, "#0b1433");
+    bg.addColorStop(0.5, "#191c4a");
+    bg.addColorStop(1, "#0d243b");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    const orb1 = ctx.createRadialGradient(W * 0.3, H * 0.42, 10, W * 0.3, H * 0.42, 340);
+    orb1.addColorStop(0, glowColor || "#38bdf8");
+    orb1.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = orb1;
+    ctx.fillRect(0, 0, W, H);
+
+    const orb2 = ctx.createRadialGradient(W * 0.74, H * 0.38, 10, W * 0.74, H * 0.38, 300);
+    orb2.addColorStop(0, "#a855f7");
+    orb2.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = orb2;
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = 1;
+
+    // Grade sutil estilo synthwave no horizonte
+    ctx.strokeStyle = "rgba(255,255,255,0.08)";
+    ctx.lineWidth = 2;
+    for (let y = H * 0.56; y < H; y += 26) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(W, y);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "rgba(255,255,255,0.92)";
+    ctx.font = '900 44px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("MEUS JOGOS ZERADOS", W / 2, H * 0.42);
+    ctx.fillStyle = "rgba(255,255,255,0.68)";
+    ctx.font = '600 22px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText("Clique na tela para trocar o papel de parede", W / 2, H * 0.52);
+  }
+
+  // Reflexo diagonal sutil de vidro LCD ligado
+  const sheen = ctx.createLinearGradient(0, 0, W * 0.65, H * 0.85);
+  sheen.addColorStop(0, "rgba(255,255,255,0.12)");
+  sheen.addColorStop(0.45, "rgba(255,255,255,0.02)");
+  sheen.addColorStop(1, "rgba(0,0,0,0.08)");
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, W, H);
+
+  if (showTaskbar) {
+    // Ícones discretos no canto esquerdo do desktop
+    const desktopIcons = ["#38bdf8", "#ffb627", "#a855f7"];
+    desktopIcons.forEach((col, i) => {
+      const iy = 36 + i * 68;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.55)";
+      ctx.fillRect(28, iy, 42, 42);
+      ctx.fillStyle = col;
+      ctx.fillRect(36, iy + 8, 26, 26);
+    });
+
+    // Barra de tarefas translúcida estilo Windows 11 no rodapé!
+    const barH = 48;
+    ctx.fillStyle = "rgba(10, 14, 26, 0.82)";
+    ctx.fillRect(0, H - barH, W, barH);
+    ctx.fillStyle = "rgba(255,255,255,0.14)";
+    ctx.fillRect(0, H - barH, W, 2);
+
+    // Ícones centralizados na barra de tarefas
+    const dockColors = ["#38bdf8", "#f59e0b", "#6366f1", "#10b981", "#fb7185"];
+    const startX = W / 2 - ((dockColors.length - 1) * 44) / 2;
+    dockColors.forEach((col, idx) => {
+      const cx = startX + idx * 44;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.roundRect(cx - 13, H - barH + 11, 26, 26, 6);
+      ctx.fill();
+    });
+
+    // Relógio no canto direito
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.font = '700 18px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText("22:40", W - 26, H - barH / 2);
+  }
+}
+
+/* ---------------- Texturas procedurais com nitidez anisotrópica ---------------- */
+
+function configureSharpTexture(tex: THREE.Texture, maxAniso: number) {
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.max(1, Math.min(16, maxAniso));
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+}
+
+function createDarkWoodTexture(vertical: boolean, maxAniso: number): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext("2d")!;
+
+  const grad = ctx.createLinearGradient(0, 0, vertical ? 512 : 0, vertical ? 0 : 512);
+  grad.addColorStop(0, "#3a2215");
+  grad.addColorStop(0.35, "#2d190f");
+  grad.addColorStop(0.7, "#362013");
+  grad.addColorStop(1, "#24130b");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 512);
+
+  for (let i = 0; i < 160; i++) {
+    const pos = (i / 160) * 512;
+    const alpha = 0.04 + ((i * 37) % 10) * 0.011;
+    ctx.strokeStyle =
+      i % 3 === 0 ? `rgba(18, 9, 4, ${alpha * 1.4})` : `rgba(110, 68, 38, ${alpha})`;
+    ctx.lineWidth = 1 + (i % 4);
+    ctx.beginPath();
+    for (let s = 0; s <= 512; s += 32) {
+      const wave = Math.sin(s * 0.014 + i * 0.7) * 5 + Math.cos(s * 0.031 + i) * 2;
+      if (vertical) {
+        if (s === 0) ctx.moveTo(pos + wave, s);
+        else ctx.lineTo(pos + wave, s);
+      } else {
+        if (s === 0) ctx.moveTo(s, pos + wave);
+        else ctx.lineTo(s, pos + wave);
+      }
+    }
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  configureSharpTexture(tex, maxAniso);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createFloorWoodTexture(maxAniso: number): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#1c120c";
+  ctx.fillRect(0, 0, 512, 512);
+  for (let row = 0; row < 8; row++) {
+    const y = row * 64;
+    ctx.fillStyle = row % 2 === 0 ? "#251811" : "#1f140e";
+    ctx.fillRect(0, y + 1, 512, 62);
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.fillRect(0, y, 512, 2);
+    const splitX = ((row * 173 + 90) % 400) + 40;
+    ctx.fillRect(splitX, y, 2, 64);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  configureSharpTexture(tex, maxAniso);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(7, 5);
+  return tex;
+}
+
+function hueOf(text: string): number {
+  let h = 0;
+  for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) % 360;
+  return h;
+}
+
+function drawCoverCanvas(
+  canvas: HTMLCanvasElement,
+  item: SceneItemData,
+  img: HTMLImageElement | null,
+  isBack: boolean,
+) {
+  const W = 768;
+  const H = Math.max(448, Math.min(1088, Math.round(W / item.spec.aspect)));
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d")!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  const hue = hueOf(item.title);
+
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  if (isBack) {
+    bg.addColorStop(0, "#232c63");
+    bg.addColorStop(1, "#0d1226");
+  } else {
+    bg.addColorStop(0, `hsl(${hue}, 62%, 34%)`);
+    bg.addColorStop(1, `hsl(${(hue + 52) % 360}, 68%, 14%)`);
+  }
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  if (img && img.naturalWidth > 0) {
+    const sc = Math.max(W / img.naturalWidth, H / img.naturalHeight);
+    const dw = img.naturalWidth * sc;
+    const dh = img.naturalHeight * sc;
+    ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  } else {
+    ctx.fillStyle = "rgba(255,255,255,0.94)";
+    ctx.font = `900 ${Math.round(W * 0.082)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const words = item.title.split(/\s+/);
+    const lines: string[] = [];
+    let curr = "";
+    for (const w of words) {
+      if ((curr + " " + w).trim().length > 14 && curr) {
+        lines.push(curr);
+        curr = w;
+      } else {
+        curr = (curr + " " + w).trim();
+      }
+    }
+    if (curr) lines.push(curr);
+    lines.slice(0, 4).forEach((l, i) => {
+      ctx.fillText(l, W / 2, H * 0.44 + (i - (lines.length - 1) / 2) * (W * 0.1));
+    });
+    if (item.platform) {
+      ctx.fillStyle = "rgba(255,255,255,0.75)";
+      ctx.font = `700 ${Math.round(W * 0.048)}px "Segoe UI", system-ui, sans-serif`;
+      ctx.fillText(item.platform, W / 2, H * 0.72);
+    }
+    if (isBack) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(W - 210, H - 108, 168, 68);
+      ctx.fillStyle = "#111111";
+      for (let bx = W - 196; bx < W - 54; bx += 9) {
+        ctx.fillRect(bx, H - 96, bx % 2 === 0 ? 5 : 3, 44);
+      }
+    }
+  }
+
+  const band = item.spec.band;
+  if (band) {
+    const pct = parseFloat(band.height) / 100 || 0.1;
+    const bh = Math.round(H * pct);
+    ctx.fillStyle = band.bg ?? "#141824";
+    ctx.fillRect(0, 0, W, bh);
+    ctx.fillStyle = band.color;
+    ctx.font = `${band.italic ? "italic " : ""}900 ${Math.round(bh * 0.56)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.textAlign = band.align === "left" ? "left" : "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(band.text, band.align === "left" ? 40 : W / 2, bh / 2 + 2);
+  }
+}
+
+function isDarkHex(hex: string): boolean {
+  const clean = hex.replace("#", "").trim();
+  if (clean.length !== 6) return true;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b < 130;
+}
+
+/** Textura HD 256×1024 pra lombada super legível com compensação de proporção 1:1! */
+function createSpineTexture(
+  item: SceneItemData,
+  dims: { w: number; h: number; d: number },
+  maxAniso: number,
+): THREE.CanvasTexture {
+  const W = 256;
+  const H = 1024;
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext("2d")!;
+
+  const bgColor = item.spec.spineBg?.startsWith("#") ? item.spec.spineBg : item.spec.edge;
+  ctx.fillStyle = bgColor;
+  ctx.fillRect(0, 0, W, H);
+
+  // Sombreamento sutil nas bordas da lombada sem borrar o centro
+  const sheen = ctx.createLinearGradient(0, 0, W, 0);
+  sheen.addColorStop(0, "rgba(0,0,0,0.22)");
+  sheen.addColorStop(0.18, "rgba(255,255,255,0.06)");
+  sheen.addColorStop(0.82, "rgba(255,255,255,0.03)");
+  sheen.addColorStop(1, "rgba(0,0,0,0.26)");
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, W, H);
+
+  // Fator de compensação UV: garante letras com proporção real 1:1 mesmo em lombadas finas (PS1/PS3/Switch)!
+  const physicalRatio = dims.h / Math.max(0.014, dims.d);
+  const canvasRatio = H / W; // 4
+  const stretch = Math.max(0.85, Math.min(2.6, physicalRatio / canvasRatio));
+
+  // Selo do console no topo da lombada
+  const topBandH = Math.round(Math.max(88, Math.min(132, 118 / Math.sqrt(stretch))));
+  if (item.spec.band?.text) {
+    ctx.fillStyle = item.spec.band.bg ?? "rgba(0,0,0,0.35)";
+    ctx.fillRect(0, 0, W, topBandH);
+    ctx.fillStyle = item.spec.band.color;
+    const bandLabel = item.spec.band.text.slice(0, 10);
+    let bandFont = 52;
+    ctx.font = `900 ${bandFont}px "Segoe UI", system-ui, sans-serif`;
+    while (ctx.measureText(bandLabel).width > W - 22 && bandFont > 26) {
+      bandFont -= 2;
+      ctx.font = `900 ${bandFont}px "Segoe UI", system-ui, sans-serif`;
+    }
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(bandLabel, W / 2, topBandH / 2 + 2);
+  }
+
+  // Título vertical HD com proporção real 1:1 + auto-ajuste + contorno de contraste!
+  const titleText = item.title.trim() || "Jogo";
+  const maxTextSpan = 730;
+  let fontSize = Math.min(168, Math.round(74 * stretch));
+  ctx.save();
+  ctx.translate(W / 2, 540);
+  ctx.rotate(Math.PI / 2);
+  ctx.scale(1 / stretch, 1);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `900 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
+  while (ctx.measureText(titleText).width / stretch > maxTextSpan && fontSize > 38) {
+    fontSize -= 3;
+    ctx.font = `900 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
+  }
+  let displayTitle = titleText;
+  if (ctx.measureText(displayTitle).width / stretch > maxTextSpan) {
+    while (
+      displayTitle.length > 4 &&
+      ctx.measureText(displayTitle + "…").width / stretch > maxTextSpan
+    ) {
+      displayTitle = displayTitle.slice(0, -1);
+    }
+    displayTitle += "…";
+  }
+
+  const textDark = isDarkHex(item.spec.spineText);
+  ctx.lineWidth = Math.max(4, Math.round(fontSize * 0.08));
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = textDark ? "rgba(255,255,255,0.28)" : "rgba(0,0,0,0.52)";
+  ctx.strokeText(displayTitle, 0, 0);
+  ctx.fillStyle = item.spec.spineText;
+  ctx.fillText(displayTitle, 0, 0);
+  ctx.restore();
+
+  // Pontinho da categoria na base da lombada
+  ctx.fillStyle = item.badgeColor;
+  ctx.beginPath();
+  ctx.ellipse(W / 2, H - 54, 24, Math.round(24 / stretch), 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  configureSharpTexture(tex, maxAniso);
+  return tex;
+}
+
+function createManualTexture(item: SceneItemData, maxAniso: number): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 680;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#161c36";
+  ctx.fillRect(0, 0, 512, 680);
+  ctx.strokeStyle = "rgba(255,255,255,0.22)";
+  ctx.lineWidth = 10;
+  ctx.strokeRect(28, 28, 456, 624);
+  ctx.fillStyle = item.badgeColor;
+  ctx.font = '800 32px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = "center";
+  ctx.fillText("MANUAL DE INSTRUÇÕES", 256, 120);
+  ctx.fillStyle = "#ffffff";
+  let fz = 52;
+  ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
+  while (ctx.measureText(item.title).width > 400 && fz > 24) {
+    fz -= 2;
+    ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
+  }
+  ctx.fillText(item.title.slice(0, 28), 256, 336);
+  ctx.fillStyle = "rgba(255,255,255,0.68)";
+  ctx.font = '700 30px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(item.platform ?? item.spec.label.slice(0, 22), 256, 424);
+  const tex = new THREE.CanvasTexture(c);
+  configureSharpTexture(tex, maxAniso);
+  return tex;
+}
+
+/* ---------------- Dimensões físicas e colisão 3D na estante ---------------- */
+
+function footprintHalfX(
+  dims: { w: number; h: number; d: number },
+  rotY: number,
+  flat: boolean,
+): number {
+  const c = Math.abs(Math.cos(rotY));
+  const s = Math.abs(Math.sin(rotY));
+  if (flat) return (c * dims.w + s * dims.h) / 2;
+  return (c * dims.w + s * dims.d) / 2;
+}
+
+function footprintHalfZ(
+  dims: { w: number; h: number; d: number },
+  rotY: number,
+  flat: boolean,
+): number {
+  const c = Math.abs(Math.cos(rotY));
+  const s = Math.abs(Math.sin(rotY));
+  if (flat) return (s * dims.w + c * dims.h) / 2;
+  return (s * dims.w + c * dims.d) / 2;
+}
+
+function drawDiscFaceCanvas(
+  canvas: HTMLCanvasElement,
+  item: SceneItemData,
+  discIndex: number,
+  discCount: number,
+  customDiscImg: HTMLImageElement | null,
+  fallbackFrontImg: HTMLImageElement | null,
+) {
+  const S = 512;
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext("2d")!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  if (customDiscImg && customDiscImg.naturalWidth > 0) {
+    const sc = Math.max(S / customDiscImg.naturalWidth, S / customDiscImg.naturalHeight);
+    const dw = customDiscImg.naturalWidth * sc;
+    const dh = customDiscImg.naturalHeight * sc;
+    ctx.drawImage(customDiscImg, (S - dw) / 2, (S - dh) / 2, dw, dh);
+    if (discCount > 1) {
+      // Discreta faixa identificadora se o usuário usou a mesma imagem pra múltiplos discos
+      ctx.fillStyle = "rgba(10, 12, 20, 0.78)";
+      ctx.fillRect(S * 0.25, S * 0.76, S * 0.5, 34);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = '900 20px "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const lbl = item.discLabels?.[discIndex] || `DISC ${discIndex + 1} OF ${discCount}`;
+      ctx.fillText(lbl.slice(0, 22), S / 2, S * 0.76 + 17);
+    }
+    return;
+  }
+
+  // Paleta autêntica por disco (estilo Gran Turismo 2 vermelho/azul no PS1 ou prata/azul no PS2!)
+  const discPalettes = [
+    ["#d1242f", "#9e1420"],
+    ["#1850c8", "#0e328a"],
+    ["#0e8c56", "#085735"],
+    ["#c48612", "#875906"],
+  ];
+  const pal = discPalettes[discIndex % discPalettes.length]!;
+  const isPs1 = item.spec.key === "ps1";
+  const isPs2 = item.spec.key === "ps2";
+
+  if (fallbackFrontImg && fallbackFrontImg.naturalWidth > 0) {
+    const sc = Math.max(S / fallbackFrontImg.naturalWidth, S / fallbackFrontImg.naturalHeight);
+    const dw = fallbackFrontImg.naturalWidth * sc;
+    const dh = fallbackFrontImg.naturalHeight * sc;
+    ctx.drawImage(fallbackFrontImg, (S - dw) / 2, (S - dh) / 2, dw, dh);
+    if (discCount > 1) {
+      ctx.fillStyle = pal[0]!;
+      ctx.globalAlpha = 0.24;
+      ctx.fillRect(0, 0, S, S);
+      ctx.globalAlpha = 1;
+    }
+  } else {
+    const grad = ctx.createLinearGradient(0, 0, S, S);
+    if (isPs1 && discCount > 1) {
+      grad.addColorStop(0, pal[0]!);
+      grad.addColorStop(0.52, pal[1]!);
+      grad.addColorStop(0.525, "#eef2f8");
+      grad.addColorStop(1, "#cfd8e6");
+    } else if (isPs2) {
+      grad.addColorStop(0, "#1c48ba");
+      grad.addColorStop(0.5, "#11245c");
+      grad.addColorStop(1, "#0b132b");
+    } else {
+      grad.addColorStop(0, pal[0]!);
+      grad.addColorStop(1, "#141828");
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, S, S);
+  }
+
+  // Faixa superior com nome do jogo e plataforma
+  ctx.fillStyle = "rgba(8, 10, 18, 0.72)";
+  ctx.fillRect(0, 44, S, 76);
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  let fz = 30;
+  ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
+  while (ctx.measureText(item.title).width > 340 && fz > 16) {
+    fz -= 2;
+    ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
+  }
+  ctx.fillText(item.title.slice(0, 28), S / 2, 72);
+  ctx.fillStyle = isPs2 ? "#93c5fd" : "#e2e8f0";
+  ctx.font = '800 17px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(
+    isPs1 ? "PlayStation · COMPACT DISC" : isPs2 ? "PlayStation 2 · DVD-ROM" : (item.platform || item.spec.label).toUpperCase().slice(0, 24),
+    S / 2,
+    102,
+  );
+
+  // Rodapé do disco (ex.: DISC 1 OF 2 · ARCADE MODE)
+  ctx.fillStyle = "rgba(8, 10, 18, 0.78)";
+  ctx.fillRect(0, S - 114, S, 64);
+  ctx.fillStyle = discCount > 1 ? "#ffd166" : "#ffffff";
+  ctx.font = '900 22px "Segoe UI", system-ui, sans-serif';
+  const discTag =
+    item.discLabels?.[discIndex] ||
+    (discCount > 1 ? `DISC ${discIndex + 1} OF ${discCount}` : isPs1 ? "COMPACT DISC" : "DVD-ROM");
+  ctx.fillText(discTag.toUpperCase().slice(0, 26), S / 2, S - 82);
+}
+
+function createJewelHingeRibTexture(maxAniso: number): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 256;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#16181f";
+  ctx.fillRect(0, 0, 64, 256);
+  for (let y = 0; y < 256; y += 6) {
+    ctx.fillStyle = "rgba(255,255,255,0.09)";
+    ctx.fillRect(4, y, 56, 2);
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.fillRect(4, y + 3, 56, 2);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  configureSharpTexture(tex, maxAniso);
+  return tex;
+}
+
+/* ---------------- Construtor da mídia física 3D dentro da caixinha ---------------- */
+
+function buildPhysicalMediaGroup(
+  item: SceneItemData,
+  mediaFaceTex: THREE.Texture,
+  caseW: number,
+  caseH: number,
+): THREE.Group {
+  const group = new THREE.Group();
+  const format = item.spec.key;
+  const info = physicalMediaInfo(format);
+  const override = item.collectionGameId != null ? loadMediaOverride(item.collectionGameId) : null;
+  const defaults = detectDefaultShellAppearance(item.title, format);
+  const shellHex = override?.shellColor || defaults.color;
+  const translucent = override?.translucent ?? defaults.translucent;
+
+  if (info.kind === "disc" || info.kind === "umd") {
+    const outerR =
+      format === "gamecube" ? Math.min(caseW, caseH) * 0.31 : Math.min(caseW, caseH) * 0.41;
+    const holeR = outerR * 0.14;
+    const clampR = outerR * 0.27;
+    // Espessura realista de CD / DVD / Blu-ray (~1,6mm total, super fininho!)
+    const halfT = 0.0008;
+
+    const backColor =
+      format === "ps1"
+        ? 0x0b0d14
+        : format === "ps2"
+          ? 0x3b2c85
+          : format === "gamecube"
+            ? 0xc8c2ec
+            : 0xc2d8ee;
+
+    // Face frontal estampada (do anel de acrílico central até a borda)
+    const frontGeo = new THREE.RingGeometry(clampR, outerR, 56);
+    const frontMat = new THREE.MeshStandardMaterial({
+      map: mediaFaceTex,
+      roughness: 0.24,
+      metalness: 0.14,
+    });
+    const frontMesh = new THREE.Mesh(frontGeo, frontMat);
+    frontMesh.position.z = halfT;
+    group.add(frontMesh);
+
+    // Anel central de acrílico translúcido (igual CD/DVD/Blu-ray real!)
+    const clampMat = new THREE.MeshPhysicalMaterial({
+      color: 0xdbeafe,
+      roughness: 0.14,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+    });
+    const clampRingGeo = new THREE.RingGeometry(holeR, clampR, 44);
+    const clampFront = new THREE.Mesh(clampRingGeo, clampMat);
+    clampFront.position.z = halfT * 0.95;
+    group.add(clampFront);
+
+    // Verso espelhado de dados (PS1 preto, PS2 índigo, Blu-ray prata/azulado)
+    const backGeo = new THREE.RingGeometry(clampR, outerR, 56);
+    const backMat = new THREE.MeshStandardMaterial({
+      color: backColor,
+      roughness: format === "ps1" ? 0.08 : 0.13,
+      metalness: 0.9,
+    });
+    const backMesh = new THREE.Mesh(backGeo, backMat);
+    backMesh.rotation.y = Math.PI;
+    backMesh.position.z = -halfT;
+    group.add(backMesh);
+
+    // Aro externo bem fininho de policarbonato + aro interno do furo
+    const rimMat = new THREE.MeshStandardMaterial({
+      color: 0xdce6f2,
+      roughness: 0.18,
+      metalness: 0.65,
+    });
+    const outerRimGeo = new THREE.CylinderGeometry(outerR, outerR, halfT * 2, 56, 1, true);
+    outerRimGeo.rotateX(Math.PI / 2);
+    group.add(new THREE.Mesh(outerRimGeo, rimMat));
+
+    const innerRimGeo = new THREE.CylinderGeometry(holeR, holeR, halfT * 2, 36, 1, true);
+    innerRimGeo.rotateX(Math.PI / 2);
+    const innerRimMat = new THREE.MeshStandardMaterial({
+      color: 0xdce6f2,
+      roughness: 0.2,
+      metalness: 0.4,
+      side: THREE.BackSide,
+    });
+    group.add(new THREE.Mesh(innerRimGeo, innerRimMat));
+
+    if (info.kind === "umd") {
+      // Casca branca translúcida fininha do UMD de PSP
+      const umdGeo = new THREE.BoxGeometry(outerR * 2.12, outerR * 2.02, 0.0068);
+      const umdMat = new THREE.MeshPhysicalMaterial({
+        color: 0xf1f5f9,
+        roughness: 0.18,
+        transparent: true,
+        opacity: 0.44,
+      });
+      group.add(new THREE.Mesh(umdGeo, umdMat));
+    }
+    return group;
+  }
+
+  // Cartuchos e Game Cards 3D fiéis por console
+  const isWide =
+    format === "snes" || format === "gba" || format === "n64" || format === "mega-drive";
+  const isSmallCard =
+    format === "switch" ||
+    format === "switch-2" ||
+    format === "ds" ||
+    format === "3ds" ||
+    format === "ps-vita";
+  const cw = isSmallCard ? 0.105 : isWide ? 0.195 : 0.145;
+  const ch = isSmallCard
+    ? format === "switch" || format === "switch-2"
+      ? 0.145
+      : 0.112
+    : isWide
+      ? 0.125
+      : 0.165;
+  const cd = isSmallCard ? 0.0065 : 0.025;
+
+  const shellMat = translucent
+    ? new THREE.MeshPhysicalMaterial({
+        color: shellHex,
+        roughness: 0.16,
+        metalness: 0.04,
+        transparent: true,
+        opacity: 0.62,
+        transmission: 0.25,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: shellHex,
+        roughness: defaults.metallic ? 0.28 : 0.48,
+        metalness: defaults.metallic ? 0.72 : 0.08,
+      });
+
+  const body = new THREE.Mesh(new THREE.BoxGeometry(cw, ch, cd), shellMat);
+  group.add(body);
+
+  if (translucent) {
+    const pcb = new THREE.Mesh(
+      new THREE.BoxGeometry(cw * 0.84, ch * 0.78, cd * 0.26),
+      new THREE.MeshStandardMaterial({ color: 0x146c37, roughness: 0.45 }),
+    );
+    group.add(pcb);
+    const chip = new THREE.Mesh(
+      new THREE.BoxGeometry(cw * 0.34, ch * 0.3, cd * 0.38),
+      new THREE.MeshStandardMaterial({ color: 0x151820, roughness: 0.4 }),
+    );
+    chip.position.set(-cw * 0.12, -ch * 0.08, 0.002);
+    group.add(chip);
+    const battery = new THREE.Mesh(
+      new THREE.CylinderGeometry(cw * 0.13, cw * 0.13, cd * 0.4, 20),
+      new THREE.MeshStandardMaterial({ color: 0xdce2ec, roughness: 0.18, metalness: 0.9 }),
+    );
+    battery.rotation.x = Math.PI / 2;
+    battery.position.set(cw * 0.2, ch * 0.18, 0.002);
+    group.add(battery);
+  }
+
+  if (format === "3ds") {
+    const ear = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.028, cd), shellMat);
+    ear.position.set(cw / 2 + 0.009, ch * 0.34, 0);
+    group.add(ear);
+  }
+
+  if (format === "gba") {
+    const lip = new THREE.Mesh(new THREE.BoxGeometry(cw * 1.09, ch * 0.24, cd * 1.05), shellMat);
+    lip.position.set(0, ch * 0.42, 0);
+    group.add(lip);
+  }
+
+  if (format === "snes") {
+    const ribMat = new THREE.MeshStandardMaterial({ color: 0x5c606c, roughness: 0.6 });
+    for (let i = 0; i < 5; i++) {
+      const y = ch * 0.34 - i * (ch * 0.16);
+      const ribL = new THREE.Mesh(new THREE.BoxGeometry(cw * 0.18, 0.004, 0.004), ribMat);
+      ribL.position.set(-cw * 0.39, y, cd / 2 + 0.001);
+      group.add(ribL);
+      const ribR = ribL.clone();
+      ribR.position.x = cw * 0.39;
+      group.add(ribR);
+    }
+  }
+
+  const sticker = new THREE.Mesh(
+    new THREE.PlaneGeometry(
+      cw * (format === "snes" ? 0.58 : 0.8),
+      ch * (format === "snes" ? 0.52 : 0.68),
+    ),
+    new THREE.MeshStandardMaterial({ map: mediaFaceTex, roughness: 0.25 }),
+  );
+  sticker.position.set(0, format === "snes" ? ch * 0.18 : 0, cd / 2 + 0.0012);
+  group.add(sticker);
+
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: 0xe5b83b,
+    roughness: 0.2,
+    metalness: 0.9,
+  });
+  const pinCount = isSmallCard ? 9 : 12;
+  const pinsW = cw * 0.72;
+  for (let i = 0; i < pinCount; i++) {
+    const px = -pinsW / 2 + ((i + 0.5) / pinCount) * pinsW;
+    if (isSmallCard) {
+      const pin = new THREE.Mesh(
+        new THREE.BoxGeometry((pinsW / pinCount) * 0.6, ch * 0.28, 0.002),
+        goldMat,
+      );
+      pin.position.set(px, -ch * 0.26, -cd / 2 - 0.001);
+      group.add(pin);
+    } else {
+      const pin = new THREE.Mesh(
+        new THREE.BoxGeometry((pinsW / pinCount) * 0.6, 0.012, cd * 0.28),
+        goldMat,
+      );
+      pin.position.set(px, -ch / 2 - 0.004, 0);
+      group.add(pin);
+    }
+  }
+
+  return group;
+}
+
+/* ---------------- Estrutura de cada caixinha 3D na cena Three.js ---------------- */
+
+interface DiscSlotEntry {
+  discIndex: number;
+  side: "right" | "left";
+  group: THREE.Group;
+  restPos: THREE.Vector3;
+  restRotY: number;
+  tex: THREE.CanvasTexture;
+  canvas: HTMLCanvasElement;
+}
+
+interface CaseObject {
+  uid: string;
+  item: SceneItemData;
+  discCount: number;
+  root: THREE.Group;
+  lidPivot: THREE.Group;
+  rightInteriorGroup: THREE.Group;
+  leftInteriorGroup: THREE.Group;
+  discSlots: DiscSlotEntry[];
+  /** Mídia extra flutuante quando puxamos Disco 3 ou 4 de um jogo PS1 multi-disco! */
+  extraDiscTextures: Map<number, THREE.CanvasTexture>;
+  dims: { w: number; h: number; d: number };
+  targetPos: THREE.Vector3;
+  targetQuat: THREE.Quaternion;
+  lidAngle: number;
+  mediaPull: number;
+  pulledDiscIndex: number;
+  mediaRotX: number;
+  mediaRotY: number;
+  disposables: Array<{ dispose: () => void }>;
+}
+
+/** Constrói o berço circular + trava rosette (3 garras PS2 ou 10 dentes PS1) no interior! */
+function addDiscTrayDetails(
+  parent: THREE.Group,
+  x: number,
+  y: number,
+  z: number,
+  outerR: number,
+  isPs2: boolean,
+  isPs1: boolean,
+  trayColor: number,
+  disposables: Array<{ dispose: () => void }>,
+) {
+  // Aro circular em relevo que envolve o disco
+  const wellRimGeo = new THREE.RingGeometry(outerR * 1.01, outerR * 1.07, 48);
+  const wellRimMat = new THREE.MeshStandardMaterial({
+    color: isPs2 ? 0x1a42ad : isPs1 ? 0x0f1116 : trayColor,
+    roughness: 0.35,
+    metalness: 0.08,
+  });
+  const wellRim = new THREE.Mesh(wellRimGeo, wellRimMat);
+  wellRim.position.set(x, y, z + 0.0006);
+  parent.add(wellRim);
+
+  // Recorte circular levemente mais escuro sob o disco
+  const wellFloorGeo = new THREE.CircleGeometry(outerR * 1.01, 44);
+  const wellFloorMat = new THREE.MeshStandardMaterial({
+    color: isPs2 ? 0x1e4bc4 : isPs1 ? 0x151820 : trayColor,
+    roughness: 0.48,
+    metalness: 0.05,
+  });
+  const wellFloor = new THREE.Mesh(wellFloorGeo, wellFloorMat);
+  wellFloor.position.set(x, y, z + 0.0003);
+  parent.add(wellFloor);
+
+  // Trava central (rosette 3-prong do PS2 ou trava preta dentada do PS1!)
+  const hubGeo = new THREE.CylinderGeometry(0.015, 0.018, 0.0036, isPs2 ? 18 : 24);
+  hubGeo.rotateX(Math.PI / 2);
+  const hubMat = new THREE.MeshStandardMaterial({
+    color: isPs2 ? 0x3b6ef0 : 0x1d2029,
+    roughness: 0.34,
+    metalness: 0.12,
+  });
+  const hub = new THREE.Mesh(hubGeo, hubMat);
+  hub.position.set(x, y, z + 0.0018);
+  parent.add(hub);
+
+  // 3 garras radiais características do botão push-button do PS2!
+  const prongGeo = new THREE.BoxGeometry(0.004, 0.022, 0.003);
+  const prongMat = new THREE.MeshStandardMaterial({
+    color: isPs2 ? 0x6b95ff : 0x313644,
+    roughness: 0.3,
+  });
+  for (let p = 0; p < 3; p++) {
+    const prong = new THREE.Mesh(prongGeo, prongMat);
+    prong.position.set(x, y, z + 0.0024);
+    prong.rotation.z = (p * Math.PI * 2) / 3;
+    parent.add(prong);
+  }
+
+  disposables.push(wellRimGeo, wellRimMat, wellFloorGeo, wellFloorMat, hubGeo, hubMat, prongGeo, prongMat);
+}
+
+function buildCaseObject(item: SceneItemData, maxAniso: number): CaseObject {
+  const mediaInfo = physicalMediaInfo(item.spec.key);
+  const isDiscCase = mediaInfo.kind === "disc" || mediaInfo.kind === "umd";
+  const isPs1 = item.spec.key === "ps1";
+  const isPs2 = item.spec.key === "ps2";
+  const discCount = isDiscCase ? Math.max(1, Math.min(4, item.discCount ?? 1)) : 1;
+  const dims = realCaseDimensions3D(item.spec, discCount);
+  const { w, h, d } = dims;
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  const root = new THREE.Group();
+  root.userData.uid = item.uid;
+
+  // Texturas HD com filtragem anisotrópica máxima
+  const frontCanvas = document.createElement("canvas");
+  drawCoverCanvas(frontCanvas, item, null, false);
+  const frontTex = new THREE.CanvasTexture(frontCanvas);
+  configureSharpTexture(frontTex, maxAniso);
+  disposables.push(frontTex);
+
+  const backCanvas = document.createElement("canvas");
+  drawCoverCanvas(backCanvas, item, null, true);
+  const backTex = new THREE.CanvasTexture(backCanvas);
+  configureSharpTexture(backTex, maxAniso);
+  disposables.push(backTex);
+
+  const spineTex = createSpineTexture(item, dims, maxAniso);
+  const manualTex = createManualTexture(item, maxAniso);
+  disposables.push(spineTex, manualTex);
+
+  let loadedFrontImg: HTMLImageElement | null = null;
+  const discSlots: DiscSlotEntry[] = [];
+  const extraDiscTextures = new Map<number, THREE.CanvasTexture>();
+  const discCustomImages = new Map<number, HTMLImageElement>();
+
+  const redrawAllDiscFaces = () => {
+    for (const slot of discSlots) {
+      drawDiscFaceCanvas(
+        slot.canvas,
+        item,
+        slot.discIndex,
+        discCount,
+        discCustomImages.get(slot.discIndex) ?? null,
+        loadedFrontImg,
+      );
+      slot.tex.needsUpdate = true;
+    }
+  };
+
+  if (item.coverUrl) {
+    const img = new Image();
+    if (!item.coverUrl.startsWith("data:")) img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        loadedFrontImg = img;
+        drawCoverCanvas(frontCanvas, item, img, false);
+        frontTex.needsUpdate = true;
+        redrawAllDiscFaces();
+      } catch {
+        // mantém gerada se CORS bloquear
+      }
+    };
+    img.src = item.coverUrl;
+  }
+  if (item.backCoverUrl) {
+    const img = new Image();
+    if (!item.backCoverUrl.startsWith("data:")) img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        drawCoverCanvas(backCanvas, item, img, true);
+        backTex.needsUpdate = true;
+      } catch {
+        // ignora
+      }
+    };
+    img.src = item.backCoverUrl;
+  }
+
+  const edgeColor = isPs2 ? "#1e4cc4" : item.spec.edge;
+  const spineSolidColor = item.spec.spineBg?.startsWith("#")
+    ? item.spec.spineBg
+    : edgeColor;
+  const isCardboard = item.spec.faceClass === "box-cardboard";
+  const shellRough = isCardboard ? 0.68 : isPs1 ? 0.14 : 0.28;
+
+  // PS1: acrílico cristal brilhante; PS2: plástico azul royal autêntico!
+  const edgeMat = isPs1
+    ? new THREE.MeshPhysicalMaterial({
+        color: 0xe6ecf5,
+        roughness: 0.14,
+        metalness: 0.06,
+        transparent: true,
+        opacity: 0.82,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: edgeColor,
+        roughness: shellRough,
+        metalness: 0.05,
+      });
+  const spineSolidMat = isPs1
+    ? new THREE.MeshStandardMaterial({ color: 0x181a22, roughness: 0.42 })
+    : new THREE.MeshStandardMaterial({
+        color: spineSolidColor,
+        roughness: shellRough,
+        metalness: 0.04,
+      });
+  const spineMat = new THREE.MeshStandardMaterial({
+    map: spineTex,
+    roughness: shellRough,
+    metalness: 0.03,
+  });
+  const frontMat = new THREE.MeshStandardMaterial({
+    map: frontTex,
+    roughness: isPs1 ? 0.16 : shellRough,
+    metalness: 0.03,
+  });
+  const backMat = new THREE.MeshStandardMaterial({
+    map: backTex,
+    roughness: isPs1 ? 0.16 : shellRough,
+    metalness: 0.03,
+  });
+
+  const interiorColorHex = isPs2 ? 0x2456d6 : isPs1 ? 0x14161c : new THREE.Color(mediaInfo.trayBg).getHex();
+  const trayMat = new THREE.MeshStandardMaterial({
+    color: interiorColorHex,
+    roughness: isPs1 ? 0.76 : isPs2 ? 0.42 : 0.54,
+    metalness: isPs1 ? 0.02 : 0.06,
+  });
+  const manualMat = new THREE.MeshStandardMaterial({
+    map: manualTex,
+    roughness: 0.52,
+  });
+  disposables.push(edgeMat, spineSolidMat, spineMat, frontMat, backMat, trayMat, manualMat);
+
+  // 1. Metade traseira da caixinha (verso + lombada única + berço interno direito)
+  // Em PS1 multi-CD (fat jewel case), metade traseira e metade frontal têm espessuras mais equilibradas!
+  const lidRatio = isPs1 && discCount >= 2 ? 0.44 : 0.16;
+  const backDepth = d * (1 - lidRatio);
+  const lidThick = d * lidRatio;
+
+  const backBodyGeo = new THREE.BoxGeometry(w, h, backDepth);
+  disposables.push(backBodyGeo);
+  const backBody = new THREE.Mesh(backBodyGeo, [
+    edgeMat,
+    spineMat,
+    edgeMat,
+    edgeMat,
+    trayMat,
+    backMat,
+  ]);
+  backBody.position.z = -(d - backDepth) / 2;
+  backBody.castShadow = true;
+  backBody.receiveShadow = true;
+  backBody.userData.uid = item.uid;
+  root.add(backBody);
+
+  const traySurfaceZ = backBody.position.z + backDepth / 2;
+
+  // Grupo interior DIREITO (oculto quando fechado -> zero artefatos na frente!)
+  const rightInteriorGroup = new THREE.Group();
+  rightInteriorGroup.visible = false;
+  root.add(rightInteriorGroup);
+
+  const discCenterY = isPs2 ? -h * 0.095 : 0;
+  const outerDiscR =
+    item.spec.key === "gamecube" ? Math.min(w, h) * 0.31 : Math.min(w, h) * 0.41;
+
+  // Detalhes autênticos do interior do PS2 (suporte de Memory Card no topo + berço azul!)
+  if (isPs2) {
+    const mcMat = new THREE.MeshStandardMaterial({
+      color: 0x1b45b8,
+      roughness: 0.38,
+      metalness: 0.08,
+    });
+    const mcRecessGeo = new THREE.BoxGeometry(w * 0.44, h * 0.21, 0.0022);
+    const mcRecess = new THREE.Mesh(mcRecessGeo, mcMat);
+    mcRecess.position.set(0, h * 0.34, traySurfaceZ + 0.001);
+    rightInteriorGroup.add(mcRecess);
+
+    // 4 cantoneiras em relevo do encaixe de Memory Card PS2 (igual às fotos reais!)
+    const bracketMat = new THREE.MeshStandardMaterial({
+      color: 0x3569eb,
+      roughness: 0.34,
+      metalness: 0.1,
+    });
+    const bVGeo = new THREE.BoxGeometry(0.006, h * 0.055, 0.0055);
+    const bHGeo = new THREE.BoxGeometry(w * 0.12, 0.006, 0.0055);
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        const bv = new THREE.Mesh(bVGeo, bracketMat);
+        bv.position.set(sx * w * 0.215, h * 0.34 + sy * h * 0.075, traySurfaceZ + 0.003);
+        rightInteriorGroup.add(bv);
+        const bh = new THREE.Mesh(bHGeo, bracketMat);
+        bh.position.set(sx * w * 0.16, h * 0.34 + sy * h * 0.102, traySurfaceZ + 0.003);
+        rightInteriorGroup.add(bh);
+      }
+    }
+    disposables.push(mcMat, mcRecessGeo, bracketMat, bVGeo, bHGeo);
+  }
+
+  if (isDiscCase) {
+    addDiscTrayDetails(
+      rightInteriorGroup,
+      0,
+      discCenterY,
+      traySurfaceZ,
+      outerDiscR,
+      isPs2,
+      isPs1,
+      interiorColorHex,
+      disposables,
+    );
+  }
+
+  // 2. Tampa frontal articulada na dobradiça esquerda (-w/2, 0, d/2 - lidThick/2)
+  const lidPivot = new THREE.Group();
+  lidPivot.position.set(-w / 2, 0, d / 2 - lidThick / 2);
+  root.add(lidPivot);
+
+  const lidGeo = new THREE.BoxGeometry(w, h, lidThick);
+  disposables.push(lidGeo);
+  const lidMesh = new THREE.Mesh(lidGeo, [
+    edgeMat,
+    spineSolidMat,
+    edgeMat,
+    edgeMat,
+    frontMat,
+    trayMat,
+  ]);
+  lidMesh.position.set(w / 2, 0, 0);
+  lidMesh.castShadow = true;
+  lidMesh.receiveShadow = true;
+  lidMesh.userData.uid = item.uid;
+  lidPivot.add(lidMesh);
+
+  // Faixa plástica preta estriada à esquerda da tampa do PS1 (igual MediEvil / Overboard!)
+  if (isPs1) {
+    const ribTex = createJewelHingeRibTexture(maxAniso);
+    const ribMat = new THREE.MeshStandardMaterial({ map: ribTex, roughness: 0.45 });
+    const ribW = w * 0.095;
+    const ribGeo = new THREE.BoxGeometry(ribW, h * 0.992, 0.0018);
+    const ribStrip = new THREE.Mesh(ribGeo, ribMat);
+    ribStrip.position.set(ribW / 2 + 0.001, 0, lidThick / 2 + 0.001);
+    ribStrip.userData.uid = item.uid;
+    lidPivot.add(ribStrip);
+    disposables.push(ribTex, ribMat, ribGeo);
+  }
+
+  // Grupo interior ESQUERDO (oculto quando fechado!)
+  const leftInteriorGroup = new THREE.Group();
+  leftInteriorGroup.visible = false;
+  lidPivot.add(leftInteriorGroup);
+  const leftInnerZ = -lidThick / 2;
+
+  const hasDualTray = isDiscCase && discCount >= 2;
+
+  // Presilhas de manual internas do PS2 (2 abinhas semicirculares à esquerda, igual às fotos!)
+  if (isPs2) {
+    const clipMat = new THREE.MeshStandardMaterial({ color: 0x3b6ef0, roughness: 0.35 });
+    const clipGeo = new THREE.BoxGeometry(w * 0.14, 0.016, 0.0045);
+    for (const cy of [h * 0.38, -h * 0.38]) {
+      const clip = new THREE.Mesh(clipGeo, clipMat);
+      clip.position.set(w - w * 0.11, cy, leftInnerZ - 0.0024);
+      leftInteriorGroup.add(clip);
+    }
+    disposables.push(clipMat, clipGeo);
+  }
+
+  // Manual interno (exibido quando não há 2ª bandeja de disco ocupando o lado esquerdo)
+  if (!hasDualTray) {
+    const manualGeo = new THREE.PlaneGeometry(w * 0.72, h * 0.74);
+    disposables.push(manualGeo);
+    const manualMesh = new THREE.Mesh(manualGeo, manualMat);
+    manualMesh.rotation.y = Math.PI;
+    manualMesh.position.set(w / 2, 0, leftInnerZ - 0.0016);
+    leftInteriorGroup.add(manualMesh);
+  } else {
+    // 2ª BANDEJA DE DISCO (PS1 Multi-CD estilo Gran Turismo 2 OU PS2 2-DVDs azul!)
+    const leftTrayHolder = new THREE.Group();
+    leftTrayHolder.rotation.y = Math.PI;
+    leftTrayHolder.position.set(w / 2, 0, leftInnerZ - 0.0012);
+    leftInteriorGroup.add(leftTrayHolder);
+
+    if (isPs2) {
+      // Bandeja azul moldada na metade inferior esquerda do PS2 2-discos (igual foto 7!)
+      const subTrayGeo = new THREE.BoxGeometry(w * 0.88, h * 0.64, 0.003);
+      const subTrayMat = new THREE.MeshStandardMaterial({ color: 0x295de0, roughness: 0.4 });
+      const subTray = new THREE.Mesh(subTrayGeo, subTrayMat);
+      subTray.position.set(0, discCenterY, 0.0015);
+      leftTrayHolder.add(subTray);
+      disposables.push(subTrayGeo, subTrayMat);
+    }
+
+    addDiscTrayDetails(
+      leftTrayHolder,
+      0,
+      discCenterY,
+      0.003,
+      outerDiscR,
+      isPs2,
+      isPs1,
+      interiorColorHex,
+      disposables,
+    );
+  }
+
+  // 3. Constrói a(s) mídia(s) física(s) 3D!
+  const createDiscSlot = (discIndex: number, side: "right" | "left") => {
+    const canvas = document.createElement("canvas");
+    drawDiscFaceCanvas(canvas, item, discIndex, discCount, null, loadedFrontImg);
+    const tex = new THREE.CanvasTexture(canvas);
+    configureSharpTexture(tex, maxAniso);
+    disposables.push(tex);
+
+    const mediaGroup = buildPhysicalMediaGroup(
+      item,
+      isDiscCase ? tex : frontTex,
+      w,
+      h,
+    );
+    mediaGroup.traverse((child) => {
+      child.userData.uid = item.uid;
+      child.userData.isMedia = true;
+      child.userData.discIndex = discIndex;
+    });
+
+    const restPos =
+      side === "right"
+        ? new THREE.Vector3(0, discCenterY, traySurfaceZ + 0.0032)
+        : new THREE.Vector3(w / 2, discCenterY, leftInnerZ - 0.0055);
+    const restRotY = side === "right" ? 0 : Math.PI;
+
+    mediaGroup.position.copy(restPos);
+    mediaGroup.rotation.y = restRotY;
+
+    if (side === "right") {
+      rightInteriorGroup.add(mediaGroup);
+    } else {
+      leftInteriorGroup.add(mediaGroup);
+    }
+
+    const slot: DiscSlotEntry = {
+      discIndex,
+      side,
+      group: mediaGroup,
+      restPos,
+      restRotY,
+      tex,
+      canvas,
+    };
+    discSlots.push(slot);
+
+    // Carrega estampa real do disco assincronamente se houver URL pesquisada/enviada!
+    const customUrl = item.discArtUrls?.[discIndex] || (discIndex === 0 ? item.discArtUrls?.[0] : undefined);
+    if (customUrl) {
+      const dImg = new Image();
+      if (!customUrl.startsWith("data:")) dImg.crossOrigin = "anonymous";
+      dImg.onload = () => {
+        try {
+          discCustomImages.set(discIndex, dImg);
+          drawDiscFaceCanvas(canvas, item, discIndex, discCount, dImg, loadedFrontImg);
+          tex.needsUpdate = true;
+        } catch {
+          // ignora se CORS bloquear
+        }
+      };
+      dImg.src = customUrl;
+    }
+  };
+
+  if (hasDualTray) {
+    if (isPs1) {
+      // PS1 Multi-CD (igual Gran Turismo 2!): Disco 1 na bandeja ESQUERDA, Disco 2 na DIREITA!
+      createDiscSlot(0, "left");
+      createDiscSlot(1, "right");
+    } else {
+      // PS2 2-DVDs (igual foto 7!): Disco 1 na bandeja DIREITA (sob Memory Card), Disco 2 na ESQUERDA!
+      createDiscSlot(0, "right");
+      createDiscSlot(1, "left");
+    }
+  } else {
+    createDiscSlot(0, "right");
+  }
+
+  // Pré-gera texturas pros Discos 3 e 4 (jogos PS1 de 3 ou 4 CDs, ex.: FF7/FF8/FF9!)
+  for (let extraIdx = 2; extraIdx < discCount; extraIdx++) {
+    const ec = document.createElement("canvas");
+    drawDiscFaceCanvas(ec, item, extraIdx, discCount, null, loadedFrontImg);
+    const etex = new THREE.CanvasTexture(ec);
+    configureSharpTexture(etex, maxAniso);
+    disposables.push(etex);
+    extraDiscTextures.set(extraIdx, etex);
+    const extraUrl = item.discArtUrls?.[extraIdx];
+    if (extraUrl) {
+      const eImg = new Image();
+      if (!extraUrl.startsWith("data:")) eImg.crossOrigin = "anonymous";
+      eImg.onload = () => {
+        try {
+          drawDiscFaceCanvas(ec, item, extraIdx, discCount, eImg, loadedFrontImg);
+          etex.needsUpdate = true;
+        } catch {
+          // ignora
+        }
+      };
+      eImg.src = extraUrl;
+    }
+  }
+
+  return {
+    uid: item.uid,
+    item,
+    discCount,
+    root,
+    lidPivot,
+    rightInteriorGroup,
+    leftInteriorGroup,
+    discSlots,
+    extraDiscTextures,
+    dims,
+    targetPos: new THREE.Vector3(),
+    targetQuat: new THREE.Quaternion(),
+    lidAngle: 0,
+    mediaPull: 0,
+    pulledDiscIndex: 0,
+    mediaRotX: 0.14,
+    mediaRotY: -0.35,
+    disposables,
+  };
+}
+
+/** Calcula posição e rotação exatas de uma caixinha apoiada na tábua de madeira da sua estante. */
+function computeShelfTransform(
+  placement: RoomPlacement,
+  dims: { w: number; h: number; d: number },
+  shelfTopYs: number[],
+  stackUnderHeight = 0,
+): { pos: THREE.Vector3; quat: THREE.Quaternion } {
+  const bcIdx = placement.bookcase ?? 0;
+  const bcCenterX = getBookcaseCenterX(bcIdx);
+  const safeShelf = Math.max(0, Math.min(shelfTopYs.length - 1, placement.shelf));
+  const topY = shelfTopYs[safeShelf] ?? shelfTopYs[0] ?? 0.04;
+  const localX = Math.max(-SHELF_INNER_HALF_W, Math.min(SHELF_INNER_HALF_W, placement.x));
+  const z = Math.max(-SHELF_INNER_HALF_D, Math.min(SHELF_INNER_HALF_D, placement.z));
+  const worldX = bcCenterX + localX;
+  const euler = new THREE.Euler(0, 0, 0, "YXZ");
+
+  if (placement.flat) {
+    euler.set(-Math.PI / 2, placement.rotY, 0, "YXZ");
+    const y = topY + dims.d / 2 + stackUnderHeight;
+    return {
+      pos: new THREE.Vector3(worldX, y, z),
+      quat: new THREE.Quaternion().setFromEuler(euler),
+    };
+  }
+
+  euler.set(0, placement.rotY, 0, "YXZ");
+  const y = topY + dims.h / 2;
+  return {
+    pos: new THREE.Vector3(worldX, y, z),
+    quat: new THREE.Quaternion().setFromEuler(euler),
+  };
+}
+
+/* ---------------- Controlador da cena Three.js ---------------- */
+
+export class RoomThreeController {
+  private container: HTMLElement;
+  private callbacks: RoomSceneCallbacks;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private maxAniso: number;
+
+  // Layout dinâmico de estantes & prateleiras
+  private bookcaseCount = 1;
+  private shelfCount = DEFAULT_SHELF_COUNT;
+  private shelfTopYs: number[] = getShelfTopYs(DEFAULT_SHELF_COUNT);
+  private currentLedKey: RoomLedKey = "amber";
+  private currentLedOn = true;
+  private roomBrightness = 65;
+  private ledBrightness = 80;
+
+  // Luzes do quarto (reguláveis em tempo real!)
+  private hemiLight!: THREE.HemisphereLight;
+  private keyLight!: THREE.DirectionalLight;
+  private fillLight!: THREE.DirectionalLight;
+  private ceilLight!: THREE.PointLight;
+  private ceilDiffuserMat!: THREE.MeshBasicMaterial;
+
+  // Materiais reutilizados na reconstrução das estantes
+  private woodMatH!: THREE.MeshStandardMaterial;
+  private woodMatV!: THREE.MeshStandardMaterial;
+  private woodBackMat!: THREE.MeshStandardMaterial;
+
+  private bookcasesGroup = new THREE.Group();
+  private bookcasesDisposables: Array<{ dispose: () => void }> = [];
+  private labelsGroup = new THREE.Group();
+  private labelsDisposables: Array<{ dispose: () => void }> = [];
+  private activeLabels: ShelfLabel[] = [];
+  private dividersGroup = new THREE.Group();
+  private dividersDisposables: Array<{ dispose: () => void }> = [];
+  private activeDividers: ShelfDivider[] = [];
+  private dividerMeshes = new Map<string, THREE.Mesh>();
+  private postersGroup = new THREE.Group();
+  private postersDisposables: Array<{ dispose: () => void }> = [];
+  private activePosters: WallPoster[] = [];
+  private posterGroups = new Map<string, THREE.Group>();
+
+  // Tela do PC gamer (papel de parede + brilho real de monitor ligado!)
+  private pcScreenCanvas!: HTMLCanvasElement;
+  private pcScreenTex!: THREE.CanvasTexture;
+  private pcScreenMesh!: THREE.Mesh;
+  private pcScreenLight!: THREE.PointLight;
+  private pcBiasStripMat!: THREE.MeshBasicMaterial;
+  private pcWallpaperUrl: string | null = null;
+  private pcGlowColor = "#38bdf8";
+  private pcShowTaskbar = true;
+  private pcLoadedImg: HTMLImageElement | null = null;
+
+  private cases = new Map<string, CaseObject>();
+  private ledBars: THREE.MeshBasicMaterial[] = [];
+  private ledLights: THREE.PointLight[] = [];
+  private roomWallGlow: THREE.PointLight;
+  private shelfPlanes: Array<{ bookcase: number; shelf: number; mesh: THREE.Mesh }> = [];
+  private plankMeshes: THREE.Mesh[] = [];
+  private wallMeshes: Array<{ wall: RoomWallId; mesh: THREE.Mesh }> = [];
+  private dragFrontPlanes: Array<{ bookcase: number; mesh: THREE.Mesh }> = [];
+  private placementCursor: THREE.Mesh;
+
+  // Arraste de divisória na prateleira e de pôster na parede
+  private draggingDividerId: string | null = null;
+  private draggingDividerX = 0;
+  private draggingPosterId: string | null = null;
+  private draggingPosterPos: { wall: RoomWallId; u: number; y: number } | null = null;
+
+  // Câmera em primeira pessoa LIVRE pelo quarto todo!
+  private camPos = new THREE.Vector3(0, 1.24, 3.25);
+  private desiredPos = new THREE.Vector3(0, 1.24, 3.25);
+  private camYaw = 0;
+  private desiredYaw = 0;
+  private camPitch = -0.04;
+  private desiredPitch = -0.04;
+
+  // Estados de interação
+  private placingNewMode = false;
+  private hoveredUid: string | null = null;
+  private draggingUid: string | null = null;
+  private dragPlacement: {
+    bookcase: number;
+    shelf: number;
+    x: number;
+    z: number;
+    rotY: number;
+    flat: boolean;
+    stackLevel: number;
+  } | null = null;
+
+  // Modo "Na mão em primeira pessoa"
+  private inspectingUid: string | null = null;
+  private handOpen = false;
+  private handMediaPulled = false;
+  private handPulledDiscIndex = 0;
+  private handRotX = 0.08;
+  private handRotY = 0.34;
+
+  // Pointer & teclado
+  private raycaster = new THREE.Raycaster();
+  private pointer = new THREE.Vector2();
+  private camDrag: {
+    pointerId: number;
+    lastX: number;
+    lastY: number;
+    moved: number;
+    button: number;
+    mode: "camera" | "hand-box" | "hand-media" | "drag-shelf" | "drag-divider" | "drag-poster";
+  } | null = null;
+  private keysPressed = new Set<string>();
+
+  private raf = 0;
+  private lastTime = performance.now();
+  private disposed = false;
+  private resizeObserver: ResizeObserver | null = null;
+
+  constructor(container: HTMLElement, callbacks: RoomSceneCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x0d0b10);
+    // Neblina muito suave apenas fora do quarto pra nunca embaçar texto à distância!
+    this.scene.fog = new THREE.Fog(0x0d0b10, 12, 26);
+
+    const w = Math.max(320, container.clientWidth || 860);
+    const h = Math.max(420, container.clientHeight || 620);
+    this.camera = new THREE.PerspectiveCamera(46, w / h, 0.04, 35);
+    this.camera.rotation.order = "YXZ";
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: false,
+      powerPreference: "high-performance",
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(w, h);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.className = "block h-full w-full touch-none outline-none";
+
+    this.maxAniso = Math.min(16, this.renderer.capabilities.getMaxAnisotropy() || 8);
+
+    container.replaceChildren(this.renderer.domElement);
+
+    // Iluminação aconchegante do quarto inteiro (armazenada pra regulagem de brilho!)
+    this.hemiLight = new THREE.HemisphereLight(0xffeedd, 0x1a1528, 0.62);
+    this.scene.add(this.hemiLight);
+
+    this.keyLight = new THREE.DirectionalLight(0xfff1dc, 1.05);
+    this.keyLight.position.set(2.8, 4.4, 4.8);
+    this.keyLight.castShadow = true;
+    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.camera.near = 0.5;
+    this.keyLight.shadow.camera.far = 16;
+    this.keyLight.shadow.camera.left = -6.0;
+    this.keyLight.shadow.camera.right = 6.0;
+    this.keyLight.shadow.camera.top = 3.5;
+    this.keyLight.shadow.camera.bottom = -0.8;
+    this.keyLight.shadow.bias = -0.0005;
+    this.scene.add(this.keyLight);
+
+    this.fillLight = new THREE.DirectionalLight(0x99bbff, 0.34);
+    this.fillLight.position.set(-3.2, 2.0, 2.8);
+    this.scene.add(this.fillLight);
+
+    this.roomWallGlow = new THREE.PointLight(0xffb627, 2.0, 8.5, 1.5);
+    this.roomWallGlow.position.set(0, 1.55, 1.15);
+    this.scene.add(this.roomWallGlow);
+
+    // Texturas de madeira escura pra estantes
+    const woodH = createDarkWoodTexture(false, this.maxAniso);
+    const woodV = createDarkWoodTexture(true, this.maxAniso);
+    this.woodMatH = new THREE.MeshStandardMaterial({
+      map: woodH,
+      roughness: 0.44,
+      metalness: 0.05,
+    });
+    this.woodMatV = new THREE.MeshStandardMaterial({
+      map: woodV,
+      roughness: 0.46,
+      metalness: 0.05,
+    });
+    this.woodBackMat = new THREE.MeshStandardMaterial({
+      map: woodH,
+      color: 0x856653,
+      roughness: 0.68,
+      metalness: 0.02,
+    });
+
+    // Cursor luminoso de posicionamento na madeira (criado antes do rebuildBookcases!)
+    const cursorGeo = new THREE.RingGeometry(0.055, 0.085, 28);
+    cursorGeo.rotateX(-Math.PI / 2);
+    const cursorMat = new THREE.MeshBasicMaterial({
+      color: 0xffb627,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+    });
+    this.placementCursor = new THREE.Mesh(cursorGeo, cursorMat);
+    this.placementCursor.visible = false;
+    this.scene.add(this.placementCursor);
+
+    // Constrói o quarto fechado 360° e as estantes dinâmicas
+    this.buildEnclosedBedroom();
+    this.scene.add(this.bookcasesGroup);
+    this.scene.add(this.labelsGroup);
+    this.scene.add(this.dividersGroup);
+    this.scene.add(this.postersGroup);
+    this.rebuildBookcases();
+    this.applyLightingLevels();
+
+    this.bindEvents();
+    this.loop(performance.now());
+  }
+
+  /** Constrói o quarto fechado 360° (4 paredes, teto, janela, tapete, mesa gamer). */
+  private buildEnclosedBedroom() {
+    const floorTex = createFloorWoodTexture(this.maxAniso);
+    const roomW = ROOM_HALF_W * 2;
+    const roomD = ROOM_FRONT_Z - ROOM_BACK_Z;
+    const roomCenterZ = (ROOM_BACK_Z + ROOM_FRONT_Z) / 2;
+    const wallH = ROOM_CEIL_Y - FLOOR_Y;
+    const wallCenterY = FLOOR_Y + wallH / 2;
+
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: 0x16141f,
+      roughness: 0.92,
+      metalness: 0.02,
+    });
+    const sideWallMat = new THREE.MeshStandardMaterial({
+      color: 0x14121c,
+      roughness: 0.92,
+      metalness: 0.02,
+    });
+    const ceilMat = new THREE.MeshStandardMaterial({
+      color: 0x100e16,
+      roughness: 0.95,
+    });
+
+    // Parede principal (atrás das estantes)
+    const backWall = new THREE.Mesh(new THREE.PlaneGeometry(roomW, wallH), wallMat);
+    backWall.position.set(0, wallCenterY, ROOM_BACK_Z);
+    backWall.receiveShadow = true;
+    backWall.userData.roomWall = "back" satisfies RoomWallId;
+    this.scene.add(backWall);
+    this.wallMeshes.push({ wall: "back", mesh: backWall });
+
+    // Parede oposta (atrás do jogador quando olha pras estantes)
+    const frontWall = new THREE.Mesh(new THREE.PlaneGeometry(roomW, wallH), wallMat);
+    frontWall.rotation.y = Math.PI;
+    frontWall.position.set(0, wallCenterY, ROOM_FRONT_Z);
+    frontWall.receiveShadow = true;
+    frontWall.userData.roomWall = "front" satisfies RoomWallId;
+    this.scene.add(frontWall);
+    this.wallMeshes.push({ wall: "front", mesh: frontWall });
+
+    // Parede esquerda
+    const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(roomD, wallH), sideWallMat);
+    leftWall.rotation.y = Math.PI / 2;
+    leftWall.position.set(-ROOM_HALF_W, wallCenterY, roomCenterZ);
+    leftWall.receiveShadow = true;
+    leftWall.userData.roomWall = "left" satisfies RoomWallId;
+    this.scene.add(leftWall);
+    this.wallMeshes.push({ wall: "left", mesh: leftWall });
+
+    // Parede direita
+    const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(roomD, wallH), sideWallMat);
+    rightWall.rotation.y = -Math.PI / 2;
+    rightWall.position.set(ROOM_HALF_W, wallCenterY, roomCenterZ);
+    rightWall.receiveShadow = true;
+    rightWall.userData.roomWall = "right" satisfies RoomWallId;
+    this.scene.add(rightWall);
+    this.wallMeshes.push({ wall: "right", mesh: rightWall });
+
+    // Teto + luminária quente central do quarto
+    const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(roomW, roomD), ceilMat);
+    ceiling.rotation.x = Math.PI / 2;
+    ceiling.position.set(0, ROOM_CEIL_Y, roomCenterZ);
+    this.scene.add(ceiling);
+
+    const lampMount = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.18, 0.22, 0.06, 24),
+      new THREE.MeshStandardMaterial({ color: 0x201d28, roughness: 0.5, metalness: 0.4 }),
+    );
+    lampMount.position.set(0, ROOM_CEIL_Y - 0.03, 2.75);
+    this.scene.add(lampMount);
+    this.ceilDiffuserMat = new THREE.MeshBasicMaterial({ color: 0xfff0cc });
+    const lampDiffuser = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.16, 0.16, 0.025, 24),
+      this.ceilDiffuserMat,
+    );
+    lampDiffuser.position.set(0, ROOM_CEIL_Y - 0.065, 2.75);
+    this.scene.add(lampDiffuser);
+    this.ceilLight = new THREE.PointLight(0xffe6ba, 1.35, 11, 1.4);
+    this.ceilLight.position.set(0, ROOM_CEIL_Y - 0.22, 2.75);
+    this.scene.add(this.ceilLight);
+
+    // Piso de madeira corrida
+    const floorMat = new THREE.MeshStandardMaterial({
+      map: floorTex,
+      roughness: 0.56,
+      metalness: 0.08,
+    });
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(roomW, roomD), floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(0, FLOOR_Y, roomCenterZ);
+    floor.receiveShadow = true;
+    this.scene.add(floor);
+
+    // Tapete aconchegante no meio do quarto
+    const rug = new THREE.Mesh(
+      new THREE.BoxGeometry(3.5, 0.014, 2.3),
+      new THREE.MeshStandardMaterial({ color: 0x231d33, roughness: 0.96 }),
+    );
+    rug.position.set(0, FLOOR_Y + 0.007, 2.75);
+    rug.receiveShadow = true;
+    this.scene.add(rug);
+    const rugBorder = new THREE.Mesh(
+      new THREE.BoxGeometry(3.64, 0.01, 2.44),
+      new THREE.MeshStandardMaterial({ color: 0x3a2c4f, roughness: 0.96 }),
+    );
+    rugBorder.position.set(0, FLOOR_Y + 0.005, 2.75);
+    this.scene.add(rugBorder);
+
+    // Rodapés de madeira escura nas 4 paredes
+    const bbBack = new THREE.Mesh(new THREE.BoxGeometry(roomW, 0.14, 0.04), this.woodMatH);
+    bbBack.position.set(0, FLOOR_Y + 0.07, ROOM_BACK_Z + 0.02);
+    this.scene.add(bbBack);
+    const bbFront = bbBack.clone();
+    bbFront.position.z = ROOM_FRONT_Z - 0.02;
+    this.scene.add(bbFront);
+    const bbLeft = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, roomD), this.woodMatH);
+    bbLeft.position.set(-ROOM_HALF_W + 0.02, FLOOR_Y + 0.07, roomCenterZ);
+    this.scene.add(bbLeft);
+    const bbRight = bbLeft.clone();
+    bbRight.position.x = ROOM_HALF_W - 0.02;
+    this.scene.add(bbRight);
+
+    // Janela noturna aconchegante na parede esquerda
+    const winGroup = new THREE.Group();
+    winGroup.position.set(-ROOM_HALF_W + 0.03, 1.62, 2.85);
+    winGroup.rotation.y = Math.PI / 2;
+    const winFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(1.72, 1.38, 0.07),
+      this.woodMatH,
+    );
+    winGroup.add(winFrame);
+    const winGlass = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.54, 1.2),
+      new THREE.MeshBasicMaterial({ color: 0x1e2c54 }),
+    );
+    winGlass.position.z = 0.038;
+    winGroup.add(winGlass);
+    // Cruz da moldura da janela
+    const barV = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.22, 0.05), this.woodMatV);
+    barV.position.z = 0.04;
+    winGroup.add(barV);
+    const barH = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.05, 0.05), this.woodMatH);
+    barH.position.z = 0.04;
+    winGroup.add(barH);
+    const moonLight = new THREE.PointLight(0x6c8cff, 0.65, 5.5, 1.6);
+    moonLight.position.set(0, 0, 0.35);
+    winGroup.add(moonLight);
+    this.scene.add(winGroup);
+
+    // Mesa gamer com PC ligado (tela brilhante personalizável + gabinete RGB!)
+    const deskGroup = new THREE.Group();
+    deskGroup.position.set(ROOM_HALF_W - 0.54, FLOOR_Y, 3.35);
+    const deskTop = new THREE.Mesh(
+      new THREE.BoxGeometry(0.88, 0.05, 2.08),
+      this.woodMatH,
+    );
+    deskTop.position.set(0, 0.76, 0);
+    deskTop.castShadow = true;
+    deskTop.receiveShadow = true;
+    deskGroup.add(deskTop);
+    const legGeo = new THREE.BoxGeometry(0.06, 0.74, 0.06);
+    const legMat = new THREE.MeshStandardMaterial({ color: 0x191b22, roughness: 0.4, metalness: 0.6 });
+    for (const [lx, lz] of [
+      [-0.38, -0.94],
+      [0.38, -0.94],
+      [-0.38, 0.94],
+      [0.38, 0.94],
+    ] as const) {
+      const leg = new THREE.Mesh(legGeo, legMat);
+      leg.position.set(lx, 0.37, lz);
+      deskGroup.add(leg);
+    }
+
+    // Monitor ultrawide ligado com brilho emissivo real e papel de parede clicável!
+    const monBase = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.02, 0.34), legMat);
+    monBase.position.set(0.2, 0.795, -0.14);
+    deskGroup.add(monBase);
+    const monStand = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.28, 0.1), legMat);
+    monStand.position.set(0.24, 0.93, -0.14);
+    deskGroup.add(monStand);
+    const monFrame = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.53, 1.12), legMat);
+    monFrame.position.set(0.19, 1.16, -0.14);
+    monFrame.castShadow = true;
+    deskGroup.add(monFrame);
+
+    this.pcScreenCanvas = document.createElement("canvas");
+    drawPcScreenCanvas(this.pcScreenCanvas, null, this.pcGlowColor, this.pcShowTaskbar);
+    this.pcScreenTex = new THREE.CanvasTexture(this.pcScreenCanvas);
+    configureSharpTexture(this.pcScreenTex, this.maxAniso);
+
+    const pcScreenMat = new THREE.MeshStandardMaterial({
+      map: this.pcScreenTex,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: this.pcScreenTex,
+      emissiveIntensity: 0.96,
+      roughness: 0.68,
+      metalness: 0.02,
+    });
+    this.pcScreenMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.06, 0.48), pcScreenMat);
+    this.pcScreenMesh.rotation.y = -Math.PI / 2;
+    this.pcScreenMesh.position.set(0.169, 1.16, -0.14);
+    this.pcScreenMesh.userData.pcMonitor = true;
+    deskGroup.add(this.pcScreenMesh);
+
+    // Fita de luz ambiente atrás do monitor + luz real da tela iluminando a mesa!
+    this.pcBiasStripMat = new THREE.MeshBasicMaterial({ color: this.pcGlowColor });
+    const pcBiasStrip = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.42, 0.98), this.pcBiasStripMat);
+    pcBiasStrip.position.set(0.215, 1.16, -0.14);
+    deskGroup.add(pcBiasStrip);
+
+    this.pcScreenLight = new THREE.PointLight(this.pcGlowColor, 1.35, 3.8, 1.5);
+    this.pcScreenLight.position.set(-0.36, 1.06, -0.14);
+    deskGroup.add(this.pcScreenLight);
+
+    // Gabinete PC gamer com vidro temperado e 3 ventoinhas RGB na direita da mesa!
+    const towerBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.48, 0.24),
+      new THREE.MeshStandardMaterial({ color: 0x151822, roughness: 0.36, metalness: 0.55 }),
+    );
+    towerBody.position.set(0.08, 1.025, 0.72);
+    towerBody.castShadow = true;
+    deskGroup.add(towerBody);
+    const fanRingGeo = new THREE.TorusGeometry(0.044, 0.006, 10, 20);
+    const fanMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    for (const fy of [0.89, 1.02, 1.15]) {
+      const fan = new THREE.Mesh(fanRingGeo, fanMat);
+      fan.rotation.y = Math.PI / 2;
+      fan.position.set(-0.132, fy, 0.72);
+      deskGroup.add(fan);
+    }
+
+    // Mousepad, teclado RGB e mouse gamer
+    const pad = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.006, 0.84),
+      new THREE.MeshStandardMaterial({ color: 0x141720, roughness: 0.9 }),
+    );
+    pad.position.set(-0.14, 0.788, -0.12);
+    deskGroup.add(pad);
+    const kb = new THREE.Mesh(
+      new THREE.BoxGeometry(0.15, 0.022, 0.44),
+      new THREE.MeshStandardMaterial({
+        color: 0x1c1f29,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 0.42,
+      }),
+    );
+    kb.position.set(-0.14, 0.8, -0.2);
+    deskGroup.add(kb);
+    const mouse = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 0.024, 0.064),
+      new THREE.MeshStandardMaterial({
+        color: 0x1c1f29,
+        emissive: 0xa855f7,
+        emissiveIntensity: 0.4,
+      }),
+    );
+    mouse.position.set(-0.14, 0.8, 0.16);
+    deskGroup.add(mouse);
+    this.scene.add(deskGroup);
+
+    // CAMA 3D ACONCHEGANTE (canto esquerdo da parede oposta às estantes!)
+    const bedGroup = new THREE.Group();
+    bedGroup.position.set(-3.75, FLOOR_Y, ROOM_FRONT_Z - 1.18);
+
+    const bedFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(1.68, 0.3, 2.22),
+      this.woodMatH,
+    );
+    bedFrame.position.set(0, 0.19, 0);
+    bedFrame.castShadow = true;
+    bedFrame.receiveShadow = true;
+    bedGroup.add(bedFrame);
+
+    // Pés da cama
+    const footGeo = new THREE.BoxGeometry(0.08, 0.1, 0.08);
+    for (const [fx, fz] of [
+      [-0.78, -1.04],
+      [0.78, -1.04],
+      [-0.78, 1.04],
+      [0.78, 1.04],
+    ] as const) {
+      const foot = new THREE.Mesh(footGeo, this.woodMatV);
+      foot.position.set(fx, 0.05, fz);
+      bedGroup.add(foot);
+    }
+
+    // Cabeceira de madeira escura encostada na parede oposta (+Z) com almofada estofada
+    const headboard = new THREE.Mesh(
+      new THREE.BoxGeometry(1.76, 1.14, 0.08),
+      this.woodMatH,
+    );
+    headboard.position.set(0, 0.59, 1.09);
+    headboard.castShadow = true;
+    headboard.receiveShadow = true;
+    bedGroup.add(headboard);
+
+    const headCushion = new THREE.Mesh(
+      new THREE.BoxGeometry(1.56, 0.64, 0.05),
+      new THREE.MeshStandardMaterial({ color: 0x222638, roughness: 0.92 }),
+    );
+    headCushion.position.set(0, 0.72, 1.035);
+    bedGroup.add(headCushion);
+
+    // Colchão branco confortável
+    const mattress = new THREE.Mesh(
+      new THREE.BoxGeometry(1.56, 0.24, 2.08),
+      new THREE.MeshStandardMaterial({ color: 0xe8eaf2, roughness: 0.9 }),
+    );
+    mattress.position.set(0, 0.44, -0.02);
+    mattress.castShadow = true;
+    mattress.receiveShadow = true;
+    bedGroup.add(mattress);
+
+    // Edredom azul-marinho aconchegante cobrindo a cama
+    const duvet = new THREE.Mesh(
+      new THREE.BoxGeometry(1.62, 0.22, 1.54),
+      new THREE.MeshStandardMaterial({ color: 0x1e294a, roughness: 0.92 }),
+    );
+    duvet.position.set(0, 0.46, -0.32);
+    duvet.castShadow = true;
+    duvet.receiveShadow = true;
+    bedGroup.add(duvet);
+
+    // Manta dobrada nos pés da cama
+    const throwBlanket = new THREE.Mesh(
+      new THREE.BoxGeometry(1.64, 0.09, 0.46),
+      new THREE.MeshStandardMaterial({ color: 0x3b2454, roughness: 0.94 }),
+    );
+    throwBlanket.position.set(0, 0.54, -0.84);
+    bedGroup.add(throwBlanket);
+
+    // Dois travesseiros macios apoiados na cabeceira
+    const pillowMat = new THREE.MeshStandardMaterial({ color: 0xd8dceb, roughness: 0.92 });
+    const pillowGeo = new THREE.BoxGeometry(0.64, 0.16, 0.36);
+    for (const px of [-0.38, 0.38]) {
+      const pillow = new THREE.Mesh(pillowGeo, pillowMat);
+      pillow.position.set(px, 0.62, 0.74);
+      pillow.rotation.x = 0.28;
+      pillow.castShadow = true;
+      bedGroup.add(pillow);
+    }
+
+    // Criado-mudo de madeira escura ao lado da cama com abajur aconchegante!
+    const nightstand = new THREE.Mesh(
+      new THREE.BoxGeometry(0.52, 0.54, 0.46),
+      this.woodMatH,
+    );
+    nightstand.position.set(1.2, 0.27, 0.84);
+    nightstand.castShadow = true;
+    nightstand.receiveShadow = true;
+    bedGroup.add(nightstand);
+    const nsHandle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.018, 0.02),
+      new THREE.MeshStandardMaterial({ color: 0xd4a553, roughness: 0.3, metalness: 0.8 }),
+    );
+    nsHandle.position.set(1.2, 0.38, 0.605);
+    bedGroup.add(nsHandle);
+    const nsLampBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.05, 0.07, 0.06, 16),
+      new THREE.MeshStandardMaterial({ color: 0x20232d, roughness: 0.4, metalness: 0.5 }),
+    );
+    nsLampBase.position.set(1.2, 0.57, 0.84);
+    bedGroup.add(nsLampBase);
+    const nsLampShade = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.09, 0.12, 0.16, 18),
+      new THREE.MeshBasicMaterial({ color: 0xffe4b0 }),
+    );
+    nsLampShade.position.set(1.2, 0.68, 0.84);
+    bedGroup.add(nsLampShade);
+    const nsLight = new THREE.PointLight(0xffcf82, 0.75, 3.2, 1.6);
+    nsLight.position.set(1.2, 0.74, 0.74);
+    bedGroup.add(nsLight);
+    this.scene.add(bedGroup);
+
+    // PORTA 3D DO QUARTO (parede oposta às estantes, lado direito!)
+    const doorGroup = new THREE.Group();
+    doorGroup.position.set(2.55, FLOOR_Y, ROOM_FRONT_Z - 0.02);
+    doorGroup.rotation.y = Math.PI;
+
+    const doorFrameW = 1.08;
+    const doorFrameH = 2.26;
+    const doorW = 0.94;
+    const doorH = 2.16;
+
+    // Guarnição / batente de madeira escura
+    const frameTop = new THREE.Mesh(new THREE.BoxGeometry(doorFrameW, 0.08, 0.07), this.woodMatH);
+    frameTop.position.set(0, doorFrameH - 0.04, 0.02);
+    doorGroup.add(frameTop);
+    for (const sx of [-1, 1]) {
+      const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.07, doorFrameH, 0.07), this.woodMatV);
+      jamb.position.set(sx * (doorFrameW / 2 - 0.035), doorFrameH / 2, 0.02);
+      doorGroup.add(jamb);
+    }
+
+    // Folha principal da porta + 2 painéis arquitetônicos em relevo
+    const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(doorW, doorH, 0.045), this.woodMatV);
+    doorLeaf.position.set(0, doorH / 2, 0.015);
+    doorLeaf.castShadow = true;
+    doorLeaf.receiveShadow = true;
+    doorGroup.add(doorLeaf);
+
+    const panelMat = new THREE.MeshStandardMaterial({
+      color: 0x26150c,
+      roughness: 0.52,
+      metalness: 0.05,
+    });
+    const upperPanel = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.82, 0.016), panelMat);
+    upperPanel.position.set(0, 1.54, 0.042);
+    doorGroup.add(upperPanel);
+    const lowerPanel = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.72, 0.016), panelMat);
+    lowerPanel.position.set(0, 0.58, 0.042);
+    doorGroup.add(lowerPanel);
+
+    // Maçaneta metálica escovada + espelho da fechadura
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xd9b15f,
+      roughness: 0.25,
+      metalness: 0.88,
+    });
+    const lockPlate = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.17, 0.01), brassMat);
+    lockPlate.position.set(-0.37, 1.02, 0.044);
+    doorGroup.add(lockPlate);
+    const handleStem = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.05, 12), brassMat);
+    handleStem.rotation.x = Math.PI / 2;
+    handleStem.position.set(-0.37, 1.05, 0.068);
+    doorGroup.add(handleStem);
+    const handleBar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.02, 0.018), brassMat);
+    handleBar.position.set(-0.32, 1.05, 0.09);
+    doorGroup.add(handleBar);
+    this.scene.add(doorGroup);
+  }
+
+  /** Reconstrói dinamicamente 1..3 estantes de madeira escura com 4..6 prateleiras cada! */
+  private rebuildBookcases() {
+    while (this.bookcasesGroup.children.length > 0) {
+      this.bookcasesGroup.remove(this.bookcasesGroup.children[0]!);
+    }
+    for (const d of this.bookcasesDisposables) d.dispose();
+    this.bookcasesDisposables = [];
+    this.ledBars = [];
+    this.ledLights = [];
+    this.shelfPlanes = [];
+    this.plankMeshes = [];
+    this.dragFrontPlanes = [];
+
+    this.shelfTopYs = getShelfTopYs(this.shelfCount);
+    const bookcaseH = getBookcaseHeight(this.shelfCount);
+    const innerW = BOOKCASE_W - SIDE_THICK * 2;
+
+    const sideGeo = new THREE.BoxGeometry(SIDE_THICK, bookcaseH, BOOKCASE_D);
+    const backPanelGeo = new THREE.BoxGeometry(BOOKCASE_W - SIDE_THICK, bookcaseH - 0.04, 0.026);
+    const topCapGeo = new THREE.BoxGeometry(BOOKCASE_W + 0.06, 0.065, BOOKCASE_D + 0.05);
+    const plinthGeo = new THREE.BoxGeometry(BOOKCASE_W + 0.02, 0.08, BOOKCASE_D + 0.02);
+    const plankGeo = new THREE.BoxGeometry(innerW, PLANK_THICK, BOOKCASE_D - 0.03);
+    const hitPlaneGeo = new THREE.PlaneGeometry(innerW, BOOKCASE_D - 0.04);
+    const ledBarGeo = new THREE.BoxGeometry(innerW - 0.1, 0.011, 0.014);
+    const dragPlaneGeo = new THREE.PlaneGeometry(BOOKCASE_W + 0.36, bookcaseH + 0.7);
+    const invisibleMat = new THREE.MeshBasicMaterial({ visible: false });
+    this.bookcasesDisposables.push(
+      sideGeo,
+      backPanelGeo,
+      topCapGeo,
+      plinthGeo,
+      plankGeo,
+      hitPlaneGeo,
+      ledBarGeo,
+      dragPlaneGeo,
+      invisibleMat,
+    );
+
+    // Alturas das fitas de LED embutidas no teto de cada vão
+    const ledCeilingYs: number[] = [];
+    for (let s = 0; s < this.shelfCount; s++) {
+      if (s === 0) {
+        ledCeilingYs.push(bookcaseH - 0.095);
+      } else {
+        ledCeilingYs.push(this.shelfTopYs[s - 1]! - PLANK_THICK - 0.004);
+      }
+    }
+
+    for (let bc = 0; bc < this.bookcaseCount; bc++) {
+      const cx = getBookcaseCenterX(bc);
+      const unit = new THREE.Group();
+      unit.position.set(cx, 0, 0);
+      this.bookcasesGroup.add(unit);
+
+      const leftSide = new THREE.Mesh(sideGeo, this.woodMatV);
+      leftSide.position.set(-BOOKCASE_W / 2 + SIDE_THICK / 2, bookcaseH / 2 - 0.06, 0);
+      leftSide.castShadow = true;
+      leftSide.receiveShadow = true;
+      unit.add(leftSide);
+
+      const rightSide = new THREE.Mesh(sideGeo, this.woodMatV);
+      rightSide.position.set(BOOKCASE_W / 2 - SIDE_THICK / 2, bookcaseH / 2 - 0.06, 0);
+      rightSide.castShadow = true;
+      rightSide.receiveShadow = true;
+      unit.add(rightSide);
+
+      const backPanel = new THREE.Mesh(backPanelGeo, this.woodBackMat);
+      backPanel.position.set(0, bookcaseH / 2 - 0.06, -BOOKCASE_D / 2 + 0.015);
+      backPanel.receiveShadow = true;
+      unit.add(backPanel);
+
+      const topCap = new THREE.Mesh(topCapGeo, this.woodMatH);
+      topCap.position.set(0, bookcaseH - 0.06, 0.01);
+      topCap.castShadow = true;
+      topCap.receiveShadow = true;
+      unit.add(topCap);
+
+      const plinth = new THREE.Mesh(plinthGeo, this.woodMatH);
+      plinth.position.set(0, -0.02, 0.005);
+      plinth.receiveShadow = true;
+      unit.add(plinth);
+
+      // Plano frontal invisível por estante pra arrastar caixinhas entre estantes e prateleiras
+      const dragPlane = new THREE.Mesh(dragPlaneGeo, invisibleMat);
+      dragPlane.position.set(0, bookcaseH / 2, 0.02);
+      dragPlane.userData.bookcaseIndex = bc;
+      unit.add(dragPlane);
+      this.dragFrontPlanes.push({ bookcase: bc, mesh: dragPlane });
+
+      for (let s = 0; s < this.shelfCount; s++) {
+        const topY = this.shelfTopYs[s]!;
+        const plank = new THREE.Mesh(plankGeo, this.woodMatH);
+        plank.position.set(0, topY - PLANK_THICK / 2, 0.005);
+        plank.castShadow = true;
+        plank.receiveShadow = true;
+        plank.userData.bookcaseIndex = bc;
+        plank.userData.shelfIndex = s;
+        unit.add(plank);
+        this.plankMeshes.push(plank);
+
+        const hitPlane = new THREE.Mesh(hitPlaneGeo, invisibleMat);
+        hitPlane.rotation.x = -Math.PI / 2;
+        hitPlane.position.set(0, topY + 0.001, 0.005);
+        hitPlane.userData.bookcaseIndex = bc;
+        hitPlane.userData.shelfIndex = s;
+        unit.add(hitPlane);
+        this.shelfPlanes.push({ bookcase: bc, shelf: s, mesh: hitPlane });
+
+        // Fita LED real embutida no vão
+        const ledY = ledCeilingYs[s]!;
+        const ledMat = new THREE.MeshBasicMaterial({ color: 0xffb627 });
+        this.bookcasesDisposables.push(ledMat);
+        const ledBar = new THREE.Mesh(ledBarGeo, ledMat);
+        ledBar.position.set(0, ledY, BOOKCASE_D / 2 - 0.055);
+        unit.add(ledBar);
+        this.ledBars.push(ledMat);
+
+        // Pontos de luz reais da fita LED (equilibrados pra performance com até 3 estantes!)
+        const lightOffsets = this.bookcaseCount === 1 ? [-0.85, 0.85] : [0];
+        for (const lx of lightOffsets) {
+          const ledLight = new THREE.PointLight(
+            0xffb627,
+            this.bookcaseCount === 1 ? 0.62 : 0.85,
+            2.6,
+            1.6,
+          );
+          ledLight.position.set(lx, ledY - 0.05, 0.16);
+          unit.add(ledLight);
+          this.ledLights.push(ledLight);
+        }
+      }
+
+      // Decoração sutil no topo da estante principal (abajur + mini console retrô)
+      if (bc === 0) {
+        const lampBaseGeo = new THREE.CylinderGeometry(0.055, 0.07, 0.04, 18);
+        const lampBaseMat = new THREE.MeshStandardMaterial({
+          color: 0x222630,
+          roughness: 0.4,
+          metalness: 0.5,
+        });
+        const lampBulbGeo = new THREE.SphereGeometry(0.068, 18, 14);
+        const lampBulbMat = new THREE.MeshBasicMaterial({ color: 0xffe4a8 });
+        const retroGeo = new THREE.BoxGeometry(0.32, 0.065, 0.22);
+        const retroMat = new THREE.MeshStandardMaterial({
+          color: 0x2a2d38,
+          roughness: 0.45,
+          metalness: 0.2,
+        });
+        const retroLedGeo = new THREE.BoxGeometry(0.03, 0.01, 0.01);
+        const retroLedMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+        this.bookcasesDisposables.push(
+          lampBaseGeo,
+          lampBaseMat,
+          lampBulbGeo,
+          lampBulbMat,
+          retroGeo,
+          retroMat,
+          retroLedGeo,
+          retroLedMat,
+        );
+
+        const lampBase = new THREE.Mesh(lampBaseGeo, lampBaseMat);
+        lampBase.position.set(1.22, bookcaseH - 0.008, 0.02);
+        unit.add(lampBase);
+        const lampBulb = new THREE.Mesh(lampBulbGeo, lampBulbMat);
+        lampBulb.position.set(1.22, bookcaseH + 0.065, 0.02);
+        unit.add(lampBulb);
+        const lampLight = new THREE.PointLight(0xffd280, 0.75, 3.2, 1.6);
+        lampLight.position.set(1.22, bookcaseH + 0.12, 0.14);
+        unit.add(lampLight);
+
+        const retroBox = new THREE.Mesh(retroGeo, retroMat);
+        retroBox.position.set(-1.12, bookcaseH + 0.005, 0.02);
+        retroBox.castShadow = true;
+        unit.add(retroBox);
+        const retroLed = new THREE.Mesh(retroLedGeo, retroLedMat);
+        retroLed.position.set(-1.02, bookcaseH + 0.005, 0.132);
+        unit.add(retroLed);
+      }
+    }
+
+    this.setLed(this.currentLedKey, this.currentLedOn);
+    this.refreshShelfTargets();
+    this.rebuildShelfLabels();
+    this.rebuildShelfDividers();
+  }
+
+  private applyLightingLevels() {
+    const rt = Math.max(0, Math.min(1, this.roomBrightness / 100));
+    const lt = Math.max(0, Math.min(1, this.ledBrightness / 100));
+
+    this.hemiLight.intensity = 0.06 + rt * 1.18;
+    this.keyLight.intensity = 0.05 + rt * 1.65;
+    this.fillLight.intensity = 0.03 + rt * 0.62;
+    this.ceilLight.intensity = rt * 2.25;
+    this.ceilDiffuserMat.color.setRGB(
+      0.22 + rt * 0.78,
+      0.19 + rt * 0.75,
+      0.15 + rt * 0.65,
+    );
+    this.renderer.toneMappingExposure = 0.86 + rt * 0.42;
+
+    const baseIntensity = (this.bookcaseCount === 1 ? 0.68 : 0.92) * lt;
+    for (const light of this.ledLights) {
+      light.intensity = this.currentLedOn ? baseIntensity : 0;
+    }
+    this.roomWallGlow.intensity = this.currentLedOn ? 2.2 * lt : 0.12 * rt;
+  }
+
+  private rebuildShelfLabels() {
+    while (this.labelsGroup.children.length > 0) {
+      this.labelsGroup.remove(this.labelsGroup.children[0]!);
+    }
+    for (const d of this.labelsDisposables) d.dispose();
+    this.labelsDisposables = [];
+
+    for (const label of this.activeLabels) {
+      if (label.bookcase >= this.bookcaseCount || label.shelf >= this.shelfCount) continue;
+      const topY = this.shelfTopYs[label.shelf] ?? 0.04;
+      const cx = getBookcaseCenterX(label.bookcase);
+      const textLen = Math.max(6, Math.min(36, label.text.trim().length));
+      const plateW = Math.max(0.28, Math.min(1.18, 0.14 + textLen * 0.028));
+      const plateH = PLANK_THICK * 0.88;
+      const plateD = 0.006;
+
+      const tex = createShelfLabelTexture(label, this.maxAniso);
+      const isNeon = label.style.startsWith("neon-");
+      const frontMat = new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.32,
+        metalness: label.style === "gold" ? 0.35 : 0.08,
+        emissive: isNeon ? new THREE.Color(0xffffff) : new THREE.Color(0x000000),
+        emissiveMap: isNeon ? tex : null,
+        emissiveIntensity: isNeon ? 0.55 : 0,
+      });
+      const sideMat = new THREE.MeshStandardMaterial({
+        color: label.style === "white" ? 0xcbd5e1 : 0x1b120b,
+        roughness: 0.45,
+      });
+      const geo = new THREE.BoxGeometry(plateW, plateH, plateD);
+      const mesh = new THREE.Mesh(geo, [sideMat, sideMat, sideMat, sideMat, frontMat, sideMat]);
+      const clampedX = Math.max(
+        -SHELF_INNER_HALF_W + plateW / 2,
+        Math.min(SHELF_INNER_HALF_W - plateW / 2, label.x),
+      );
+      mesh.position.set(cx + clampedX, topY - PLANK_THICK / 2, BOOKCASE_D / 2 - 0.007);
+      mesh.userData.shelfLabelId = label.id;
+      this.labelsGroup.add(mesh);
+      this.labelsDisposables.push(tex, frontMat, sideMat, geo);
+    }
+  }
+
+  private rebuildShelfDividers() {
+    while (this.dividersGroup.children.length > 0) {
+      this.dividersGroup.remove(this.dividersGroup.children[0]!);
+    }
+    for (const d of this.dividersDisposables) d.dispose();
+    this.dividersDisposables = [];
+    this.dividerMeshes.clear();
+
+    const bookcaseH = getBookcaseHeight(this.shelfCount);
+    const divThick = 0.018;
+    const divDepth = BOOKCASE_D - 0.055;
+
+    for (const div of this.activeDividers) {
+      if (div.bookcase >= this.bookcaseCount || div.shelf >= this.shelfCount) continue;
+      const topY = this.shelfTopYs[div.shelf] ?? 0.04;
+      const ceilY =
+        div.shelf === 0
+          ? bookcaseH - 0.1
+          : (this.shelfTopYs[div.shelf - 1] ?? bookcaseH) - PLANK_THICK - 0.006;
+      const bayH = Math.max(0.24, ceilY - topY);
+
+      const geo = new THREE.BoxGeometry(divThick, bayH, divDepth);
+      let mat: THREE.Material;
+      if (div.style === "acrylic") {
+        mat = new THREE.MeshPhysicalMaterial({
+          color: 0x1e293b,
+          roughness: 0.12,
+          metalness: 0.08,
+          transparent: true,
+          opacity: 0.56,
+        });
+        this.dividersDisposables.push(mat);
+      } else if (div.style === "metal") {
+        mat = new THREE.MeshStandardMaterial({
+          color: 0x20242e,
+          roughness: 0.34,
+          metalness: 0.78,
+        });
+        this.dividersDisposables.push(mat);
+      } else {
+        mat = this.woodMatV;
+      }
+
+      const mesh = new THREE.Mesh(geo, mat);
+      const clampedX = Math.max(-SHELF_INNER_HALF_W + 0.04, Math.min(SHELF_INNER_HALF_W - 0.04, div.x));
+      mesh.position.set(getBookcaseCenterX(div.bookcase) + clampedX, topY + bayH / 2, 0.005);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData.shelfDividerId = div.id;
+      this.dividersGroup.add(mesh);
+      this.dividerMeshes.set(div.id, mesh);
+      this.dividersDisposables.push(geo);
+    }
+  }
+
+  private rebuildWallPosters() {
+    while (this.postersGroup.children.length > 0) {
+      this.postersGroup.remove(this.postersGroup.children[0]!);
+    }
+    for (const d of this.postersDisposables) d.dispose();
+    this.postersDisposables = [];
+    this.posterGroups.clear();
+
+    for (const poster of this.activePosters) {
+      const sz = POSTER_SIZES[poster.size] ?? POSTER_SIZES.medium;
+      const group = new THREE.Group();
+      const { pos, rotY } = wallCoordsToWorld(poster.wall, poster.u, poster.y, 0.014);
+      group.position.copy(pos);
+      group.rotation.y = rotY;
+
+      const artCanvas = document.createElement("canvas");
+      drawPosterCanvas(artCanvas, poster, null);
+      const artTex = new THREE.CanvasTexture(artCanvas);
+      configureSharpTexture(artTex, this.maxAniso);
+      this.postersDisposables.push(artTex);
+
+      if (poster.imageUrl) {
+        const img = new Image();
+        if (!poster.imageUrl.startsWith("data:")) img.crossOrigin = "anonymous";
+        img.onload = () => {
+          try {
+            drawPosterCanvas(artCanvas, poster, img);
+            artTex.needsUpdate = true;
+          } catch {
+            // mantém arte gerada se CORS bloquear
+          }
+        };
+        img.src = poster.imageUrl;
+      }
+
+      const depth = poster.framed ? 0.028 : 0.006;
+      const framePad = poster.framed ? 0.045 : 0;
+
+      // Moldura / suporte do pôster
+      const backGeo = new THREE.BoxGeometry(sz.w + framePad * 2, sz.h + framePad * 2, depth);
+      const frameMat = new THREE.MeshStandardMaterial({
+        color: poster.framed ? 0x1a1310 : 0x101118,
+        roughness: poster.framed ? 0.44 : 0.7,
+        metalness: poster.framed ? 0.12 : 0.02,
+      });
+      const frameMesh = new THREE.Mesh(backGeo, frameMat);
+      frameMesh.position.z = depth / 2;
+      frameMesh.castShadow = true;
+      frameMesh.receiveShadow = true;
+      frameMesh.userData.wallPosterId = poster.id;
+      group.add(frameMesh);
+
+      // Arte frontal nítida
+      const artGeo = new THREE.PlaneGeometry(sz.w, sz.h);
+      const artMat = new THREE.MeshStandardMaterial({
+        map: artTex,
+        roughness: poster.framed ? 0.58 : 0.74,
+        metalness: 0.02,
+        emissive: poster.lit ? new THREE.Color(0xffffff) : new THREE.Color(0x000000),
+        emissiveMap: poster.lit ? artTex : null,
+        emissiveIntensity: poster.lit ? 0.24 : 0,
+      });
+      const artMesh = new THREE.Mesh(artGeo, artMat);
+      artMesh.position.z = depth + 0.0018;
+      artMesh.userData.wallPosterId = poster.id;
+      group.add(artMesh);
+
+      this.postersDisposables.push(backGeo, frameMat, artGeo, artMat);
+
+      // Iluminação dedicada no pôster/quadro (backlight LED + luminária de galeria no topo!)
+      if (poster.lit) {
+        const lColor = new THREE.Color(poster.lightColor || "#ffb627");
+        const haloGeo = new THREE.PlaneGeometry(sz.w + framePad * 2 + 0.06, sz.h + framePad * 2 + 0.06);
+        const haloMat = new THREE.MeshBasicMaterial({
+          color: lColor,
+          transparent: true,
+          opacity: 0.42,
+        });
+        const halo = new THREE.Mesh(haloGeo, haloMat);
+        halo.position.z = 0.002;
+        group.add(halo);
+
+        // Barra luminária de galeria acima do quadro/pôster
+        const barW = Math.min(sz.w * 0.72, 0.76);
+        const barGeo = new THREE.BoxGeometry(barW, 0.022, 0.075);
+        const barMat = new THREE.MeshStandardMaterial({
+          color: 0x181a22,
+          roughness: 0.35,
+          metalness: 0.7,
+        });
+        const bar = new THREE.Mesh(barGeo, barMat);
+        bar.position.set(0, sz.h / 2 + framePad + 0.042, 0.048);
+        group.add(bar);
+
+        const stripGeo = new THREE.BoxGeometry(barW - 0.04, 0.008, 0.014);
+        const stripMat = new THREE.MeshBasicMaterial({ color: lColor });
+        const strip = new THREE.Mesh(stripGeo, stripMat);
+        strip.position.set(0, sz.h / 2 + framePad + 0.029, 0.072);
+        group.add(strip);
+
+        const spotLight = new THREE.PointLight(lColor, 1.05, 3.2, 1.55);
+        spotLight.position.set(0, sz.h * 0.25, 0.38);
+        group.add(spotLight);
+
+        this.postersDisposables.push(haloGeo, haloMat, barGeo, barMat, stripGeo, stripMat);
+      }
+
+      this.postersGroup.add(group);
+      this.posterGroups.set(poster.id, group);
+    }
+  }
+
+  private getStackUnderHeight(
+    placement: RoomPlacement,
+    dims: { w: number; h: number; d: number },
+    ignoreUid?: string,
+  ): number {
+    if (!placement.flat || placement.stackLevel <= 0) return 0;
+    const bc = placement.bookcase ?? 0;
+    const halfX = footprintHalfX(dims, placement.rotY, true);
+    let total = 0;
+    for (const other of this.cases.values()) {
+      if (other.uid === ignoreUid) continue;
+      const p = other.item.placement;
+      if ((p.bookcase ?? 0) !== bc || p.shelf !== placement.shelf || !p.flat) continue;
+      if (p.stackLevel >= placement.stackLevel) continue;
+      const otherHalfX = footprintHalfX(other.dims, p.rotY, true);
+      if (Math.abs(p.x - placement.x) < Math.min(halfX, otherHalfX) * 0.95) {
+        total += other.dims.d + 0.002;
+      }
+    }
+    return total;
+  }
+
+  private refreshShelfTargets() {
+    for (const obj of this.cases.values()) {
+      if (this.draggingUid === obj.uid || this.inspectingUid === obj.uid) continue;
+      const under = this.getStackUnderHeight(obj.item.placement, obj.dims, obj.uid);
+      const tf = computeShelfTransform(obj.item.placement, obj.dims, this.shelfTopYs, under);
+      obj.targetPos.copy(tf.pos);
+      obj.targetQuat.copy(tf.quat);
+    }
+  }
+
+  private clampCameraPosition(pos: THREE.Vector3) {
+    pos.x = Math.max(-ROOM_HALF_W + 0.45, Math.min(ROOM_HALF_W - 0.45, pos.x));
+    pos.z = Math.max(0.46, Math.min(ROOM_FRONT_Z - 0.45, pos.z));
+    pos.y = Math.max(0.38, Math.min(2.42, pos.y));
+    // Evita entrar dentro da mesa gamer no canto direito
+    if (pos.x > ROOM_HALF_W - 1.38 && pos.z > 2.05 && pos.z < 4.65) {
+      pos.x = ROOM_HALF_W - 1.38;
+    }
+    // Evita entrar dentro da cama no canto esquerdo-fundo
+    if (pos.x < -2.15 && pos.z > 3.52) {
+      const dx = -2.15 - pos.x;
+      const dz = pos.z - 3.52;
+      if (dx < dz) pos.x = -2.15;
+      else pos.z = 3.52;
+    }
+  }
+
+  /* ---------------- API pública chamada pelo React ---------------- */
+
+  public setLayout(bookcaseCount: number, shelfCount: number) {
+    const nextBc = Math.max(MIN_BOOKCASE_COUNT, Math.min(MAX_BOOKCASE_COUNT, Math.round(bookcaseCount)));
+    const nextSh = Math.max(MIN_SHELF_COUNT, Math.min(MAX_SHELF_COUNT, Math.round(shelfCount)));
+    if (nextBc === this.bookcaseCount && nextSh === this.shelfCount) return;
+    this.bookcaseCount = nextBc;
+    this.shelfCount = nextSh;
+    this.rebuildBookcases();
+  }
+
+  public syncItems(items: SceneItemData[]) {
+    const nextUids = new Set(items.map((i) => i.uid));
+
+    for (const [uid, obj] of this.cases) {
+      if (!nextUids.has(uid)) {
+        this.scene.remove(obj.root);
+        obj.disposables.forEach((d) => d.dispose());
+        this.cases.delete(uid);
+        if (this.inspectingUid === uid) this.inspectingUid = null;
+        if (this.draggingUid === uid) {
+          this.draggingUid = null;
+          this.dragPlacement = null;
+        }
+      }
+    }
+
+    const newlyCreated: CaseObject[] = [];
+    for (const item of items) {
+      let obj = this.cases.get(item.uid);
+      const needsRebuild =
+        !obj ||
+        obj.item.spec.key !== item.spec.key ||
+        obj.item.coverUrl !== item.coverUrl ||
+        obj.item.backCoverUrl !== item.backCoverUrl ||
+        obj.item.title !== item.title ||
+        (obj.item.discCount ?? 1) !== (item.discCount ?? 1) ||
+        JSON.stringify(obj.item.discArtUrls ?? []) !== JSON.stringify(item.discArtUrls ?? []);
+
+      if (needsRebuild) {
+        if (obj) {
+          this.scene.remove(obj.root);
+          obj.disposables.forEach((d) => d.dispose());
+        }
+        obj = buildCaseObject(item, this.maxAniso);
+        this.scene.add(obj.root);
+        this.cases.set(item.uid, obj);
+        newlyCreated.push(obj);
+      } else if (obj) {
+        obj.item = item;
+      }
+    }
+
+    this.refreshShelfTargets();
+    for (const obj of newlyCreated) {
+      obj.root.position.copy(obj.targetPos);
+      obj.root.quaternion.copy(obj.targetQuat);
+    }
+  }
+
+  public setLed(ledKey: RoomLedKey, enabled: boolean) {
+    this.currentLedKey = ledKey;
+    this.currentLedOn = enabled;
+    const spec = ROOM_LEDS.find((l) => l.key === ledKey) ?? ROOM_LEDS[0]!;
+    const color = new THREE.Color(spec.hex);
+    for (const mat of this.ledBars) {
+      mat.color.copy(enabled ? color : new THREE.Color(0x2a1f1a));
+    }
+    for (const light of this.ledLights) {
+      light.color.copy(color);
+    }
+    this.roomWallGlow.color.copy(color);
+    if (this.placementCursor) {
+      (this.placementCursor.material as THREE.MeshBasicMaterial).color.copy(color);
+    }
+    this.applyLightingLevels();
+  }
+
+  public setRoomLighting(roomBrightness: number, ledBrightness: number) {
+    this.roomBrightness = Math.max(0, Math.min(100, roomBrightness));
+    this.ledBrightness = Math.max(0, Math.min(100, ledBrightness));
+    this.applyLightingLevels();
+  }
+
+  public syncShelfLabels(labels: ShelfLabel[]) {
+    this.activeLabels = labels;
+    this.rebuildShelfLabels();
+  }
+
+  public syncShelfDividers(dividers: ShelfDivider[]) {
+    this.activeDividers = dividers;
+    this.rebuildShelfDividers();
+  }
+
+  public syncWallPosters(posters: WallPoster[]) {
+    this.activePosters = posters;
+    this.rebuildWallPosters();
+  }
+
+  public setPcScreen(wallpaperUrl: string | null, glowColor: string, showTaskbar: boolean) {
+    const urlChanged = wallpaperUrl !== this.pcWallpaperUrl;
+    this.pcWallpaperUrl = wallpaperUrl;
+    this.pcGlowColor = glowColor || "#38bdf8";
+    this.pcShowTaskbar = showTaskbar;
+
+    const col = new THREE.Color(this.pcGlowColor);
+    if (this.pcScreenLight) this.pcScreenLight.color.copy(col);
+    if (this.pcBiasStripMat) this.pcBiasStripMat.color.copy(col);
+
+    if (!wallpaperUrl) {
+      this.pcLoadedImg = null;
+      drawPcScreenCanvas(this.pcScreenCanvas, null, this.pcGlowColor, this.pcShowTaskbar);
+      this.pcScreenTex.needsUpdate = true;
+      return;
+    }
+
+    if (!urlChanged && this.pcLoadedImg) {
+      drawPcScreenCanvas(this.pcScreenCanvas, this.pcLoadedImg, this.pcGlowColor, this.pcShowTaskbar);
+      this.pcScreenTex.needsUpdate = true;
+      return;
+    }
+
+    const img = new Image();
+    if (!wallpaperUrl.startsWith("data:")) img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        this.pcLoadedImg = img;
+        drawPcScreenCanvas(this.pcScreenCanvas, img, this.pcGlowColor, this.pcShowTaskbar);
+        this.pcScreenTex.needsUpdate = true;
+      } catch {
+        // ignora se CORS bloquear
+      }
+    };
+    img.src = wallpaperUrl;
+  }
+
+  public setModes(opts: { placingNew: boolean }) {
+    this.placingNewMode = opts.placingNew;
+    if (!opts.placingNew && !this.draggingUid) {
+      this.placementCursor.visible = false;
+    }
+  }
+
+  public focusShelf(target: "all" | number, bookcaseIndex = 0) {
+    const bc = Math.max(0, Math.min(this.bookcaseCount - 1, bookcaseIndex));
+    const cx = getBookcaseCenterX(bc);
+    const bookcaseH = getBookcaseHeight(this.shelfCount);
+
+    if (target === "all") {
+      this.desiredPos.set(cx, bookcaseH * 0.52, 3.35);
+      this.desiredYaw = 0;
+      this.desiredPitch = -0.03;
+      this.clampCameraPosition(this.desiredPos);
+      return;
+    }
+
+    const safeShelf = Math.max(0, Math.min(this.shelfCount - 1, target));
+    const y = (this.shelfTopYs[safeShelf] ?? 1.0) + 0.2;
+    this.desiredPos.set(cx, y, 1.62);
+    this.desiredYaw = 0;
+    this.desiredPitch = -0.02;
+    this.clampCameraPosition(this.desiredPos);
+  }
+
+  public zoomStep(delta: number) {
+    // Anda pra frente (-delta) ou pra trás (+delta) na direção que o jogador está olhando!
+    const forwardX = -Math.sin(this.desiredYaw);
+    const forwardZ = -Math.cos(this.desiredYaw);
+    this.desiredPos.x -= forwardX * delta;
+    this.desiredPos.z -= forwardZ * delta;
+    this.clampCameraPosition(this.desiredPos);
+  }
+
+  public moveHeightStep(deltaY: number) {
+    this.desiredPos.y += deltaY;
+    this.clampCameraPosition(this.desiredPos);
+  }
+
+  public setInspection(uid: string | null) {
+    this.inspectingUid = uid;
+    this.handOpen = false;
+    this.handMediaPulled = false;
+    this.handRotX = 0.08;
+    this.handRotY = 0.34;
+    if (uid) {
+      const obj = this.cases.get(uid);
+      if (obj) {
+        obj.mediaRotX = 0.14;
+        obj.mediaRotY = -0.35;
+      }
+    } else {
+      this.refreshShelfTargets();
+    }
+  }
+
+  public setHandCaseOpen(open: boolean) {
+    this.handOpen = open;
+    if (!open) {
+      this.handMediaPulled = false;
+      this.callbacks.onMediaPulledChange?.(false, this.handPulledDiscIndex);
+    } else {
+      this.handRotX = 0.05;
+      this.handRotY = 0.08;
+    }
+  }
+
+  public setHandMediaPulled(pulled: boolean, discIndex?: number) {
+    if (pulled && !this.handOpen) this.handOpen = true;
+    const nextIdx = discIndex ?? this.handPulledDiscIndex;
+    this.handPulledDiscIndex = nextIdx;
+    this.handMediaPulled = pulled;
+    if (this.inspectingUid) {
+      const obj = this.cases.get(this.inspectingUid);
+      if (obj) {
+        obj.pulledDiscIndex = nextIdx;
+        // Se puxou Disco 3 ou 4 (jogos PS1 3-4 CDs), aplica a textura do disco escolhido na bandeja direita!
+        if (nextIdx >= 2) {
+          const extraTex = obj.extraDiscTextures.get(nextIdx);
+          const rightSlot = obj.discSlots.find((s) => s.side === "right") ?? obj.discSlots[0];
+          if (extraTex && rightSlot) {
+            const firstMesh = rightSlot.group.children[0] as THREE.Mesh | undefined;
+            if (firstMesh && firstMesh.material instanceof THREE.MeshStandardMaterial) {
+              firstMesh.material.map = extraTex;
+              firstMesh.material.needsUpdate = true;
+            }
+          }
+        } else {
+          // Restaura texturas originais dos Discos 1 e 2!
+          for (const s of obj.discSlots) {
+            const firstMesh = s.group.children[0] as THREE.Mesh | undefined;
+            if (firstMesh && firstMesh.material instanceof THREE.MeshStandardMaterial) {
+              firstMesh.material.map = s.tex;
+              firstMesh.material.needsUpdate = true;
+            }
+          }
+        }
+      }
+    }
+    this.callbacks.onMediaPulledChange?.(pulled, nextIdx);
+  }
+
+  public resetHandRotation() {
+    this.handRotX = 0.08;
+    this.handRotY = 0.34;
+  }
+
+  /* ---------------- Raycast e colisão real na prateleira ---------------- */
+
+  private updatePointerNdc(clientX: number, clientY: number) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  private raycastCase(): { uid: string; isMedia: boolean; discIndex: number } | null {
+    const targets: THREE.Object3D[] = [];
+    for (const obj of this.cases.values()) targets.push(obj.root);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hits = this.raycaster.intersectObjects(targets, true);
+    for (const h of hits) {
+      const uid = h.object.userData.uid as string | undefined;
+      if (uid) {
+        return {
+          uid,
+          isMedia: Boolean(h.object.userData.isMedia),
+          discIndex: Number(h.object.userData.discIndex ?? 0),
+        };
+      }
+    }
+    return null;
+  }
+
+  public resolveNonOverlappingPlacement(
+    bookcase: number,
+    shelf: number,
+    desiredX: number,
+    desiredZ: number,
+    rotY: number,
+    flat: boolean,
+    dims: { w: number; h: number; d: number },
+    ignoreUid?: string,
+  ): { x: number; z: number; stackLevel: number } {
+    const halfX = footprintHalfX(dims, rotY, flat);
+    const halfZ = footprintHalfZ(dims, rotY, flat);
+    const minX = -SHELF_INNER_HALF_W + halfX;
+    const maxX = SHELF_INNER_HALF_W - halfX;
+    let x = Math.max(minX, Math.min(maxX, desiredX));
+    const z = Math.max(
+      -SHELF_INNER_HALF_D + Math.min(0.06, halfZ * 0.4),
+      Math.min(SHELF_INNER_HALF_D - Math.min(0.04, halfZ * 0.3), desiredZ),
+    );
+
+    const GAP = 0.003;
+
+    if (flat) {
+      let stackLevel = 0;
+      for (const other of this.cases.values()) {
+        if (other.uid === ignoreUid) continue;
+        const p = other.item.placement;
+        if ((p.bookcase ?? 0) !== bookcase || p.shelf !== shelf || !p.flat) continue;
+        const otherHalfX = footprintHalfX(other.dims, p.rotY, true);
+        if (Math.abs(p.x - x) < Math.min(halfX, otherHalfX) * 0.85) {
+          stackLevel = Math.max(stackLevel, p.stackLevel + 1);
+        }
+      }
+      if (stackLevel > 0) {
+        return { x, z, stackLevel: Math.min(stackLevel, 5) };
+      }
+    }
+
+    const blockers: Array<{ cx: number; half: number }> = [];
+    for (const other of this.cases.values()) {
+      if (other.uid === ignoreUid) continue;
+      const p = other.item.placement;
+      if ((p.bookcase ?? 0) !== bookcase || p.shelf !== shelf) continue;
+      const otherHalf = footprintHalfX(other.dims, p.rotY, p.flat);
+      blockers.push({ cx: p.x, half: otherHalf });
+    }
+    // Divisórias verticais da prateleira também funcionam como barreiras físicas reais!
+    for (const div of this.activeDividers) {
+      if (div.bookcase !== bookcase || div.shelf !== shelf) continue;
+      blockers.push({ cx: div.x, half: 0.01 });
+    }
+
+    for (let pass = 0; pass < 6; pass++) {
+      let moved = false;
+      for (const b of blockers) {
+        const minDist = halfX + b.half + GAP;
+        const dx = x - b.cx;
+        if (Math.abs(dx) < minDist) {
+          const leftSpot = b.cx - minDist;
+          const rightSpot = b.cx + minDist;
+          const canLeft = leftSpot >= minX;
+          const canRight = rightSpot <= maxX;
+          if (dx < 0 && canLeft) x = leftSpot;
+          else if (dx >= 0 && canRight) x = rightSpot;
+          else if (canRight) x = rightSpot;
+          else if (canLeft) x = leftSpot;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+
+    x = Math.max(minX, Math.min(maxX, x));
+    return { x, z, stackLevel: 0 };
+  }
+
+  public resolvePoseForUid(
+    uid: string,
+    rotY: number,
+    flat: boolean,
+  ): { x: number; z: number; stackLevel: number } | null {
+    const obj = this.cases.get(uid);
+    if (!obj) return null;
+    const p = obj.item.placement;
+    return this.resolveNonOverlappingPlacement(
+      p.bookcase ?? 0,
+      p.shelf,
+      p.x,
+      p.z,
+      rotY,
+      flat,
+      obj.dims,
+      uid,
+    );
+  }
+
+  private raycastShelfDragPoint(): { bookcase: number; shelf: number; x: number; z: number } | null {
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const frontMeshes = this.dragFrontPlanes.map((p) => p.mesh);
+    const frontHits = this.raycaster.intersectObjects(frontMeshes, false);
+    if (frontHits.length > 0) {
+      const hit = frontHits[0]!;
+      const bookcase = (hit.object.userData.bookcaseIndex as number) ?? 0;
+      const pt = hit.point;
+      let bestShelf = 0;
+      let bestDist = Infinity;
+      for (let s = 0; s < this.shelfCount; s++) {
+        const centerY = (this.shelfTopYs[s] ?? 0) + 0.18;
+        const d = Math.abs(pt.y - centerY);
+        if (d < bestDist) {
+          bestDist = d;
+          bestShelf = s;
+        }
+      }
+      const localX = pt.x - getBookcaseCenterX(bookcase);
+      const x = Math.max(-SHELF_INNER_HALF_W, Math.min(SHELF_INNER_HALF_W, localX));
+
+      const plankEntry = this.shelfPlanes.find(
+        (sp) => sp.bookcase === bookcase && sp.shelf === bestShelf,
+      );
+      let z = 0.01;
+      if (plankEntry) {
+        const plankHits = this.raycaster.intersectObject(plankEntry.mesh, false);
+        if (plankHits.length > 0) {
+          z = Math.max(
+            -SHELF_INNER_HALF_D,
+            Math.min(SHELF_INNER_HALF_D, plankHits[0]!.point.z),
+          );
+        }
+      }
+      return { bookcase, shelf: bestShelf, x, z };
+    }
+    return this.raycastShelfPlane();
+  }
+
+  private raycastShelfPlane(): { bookcase: number; shelf: number; x: number; z: number } | null {
+    const meshes = this.shelfPlanes.map((p) => p.mesh);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hits = this.raycaster.intersectObjects(meshes, false);
+    if (hits.length === 0) return null;
+    const hit = hits[0]!;
+    const bookcase = (hit.object.userData.bookcaseIndex as number) ?? 0;
+    const shelf = (hit.object.userData.shelfIndex as number) ?? 0;
+    const localX = hit.point.x - getBookcaseCenterX(bookcase);
+    const x = Math.max(-SHELF_INNER_HALF_W, Math.min(SHELF_INNER_HALF_W, localX));
+    const z = Math.max(-SHELF_INNER_HALF_D, Math.min(SHELF_INNER_HALF_D, hit.point.z));
+    return { bookcase, shelf, x, z };
+  }
+
+  private raycastDivider(): string | null {
+    if (this.dividersGroup.children.length === 0) return null;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hits = this.raycaster.intersectObjects(this.dividersGroup.children, false);
+    const id = hits[0]?.object.userData.shelfDividerId as string | undefined;
+    return id ?? null;
+  }
+
+  private raycastPoster(): string | null {
+    if (this.postersGroup.children.length === 0) return null;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hits = this.raycaster.intersectObjects(this.postersGroup.children, true);
+    const id = hits[0]?.object.userData.wallPosterId as string | undefined;
+    return id ?? null;
+  }
+
+  private raycastWallPoint(): { wall: RoomWallId; u: number; y: number } | null {
+    const wallTargets = this.wallMeshes.map((w) => w.mesh);
+    if (wallTargets.length === 0) return null;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hits = this.raycaster.intersectObjects(wallTargets, false);
+    if (hits.length === 0) return null;
+    const hit = hits[0]!;
+    const wall = hit.object.userData.roomWall as RoomWallId | undefined;
+    if (!wall) return null;
+    if (wall === "back") {
+      const bookcaseH = getBookcaseHeight(this.shelfCount);
+      for (let bc = 0; bc < this.bookcaseCount; bc++) {
+        const cx = getBookcaseCenterX(bc);
+        if (Math.abs(hit.point.x - cx) < BOOKCASE_W / 2 + 0.05 && hit.point.y < bookcaseH + 0.05) {
+          return null;
+        }
+      }
+    }
+    const coords = worldPointToWallCoords(wall, hit.point);
+    return { wall, u: coords.u, y: coords.y };
+  }
+
+  private handleShortSceneClick() {
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+
+    // 1. Plaquinha de texto na prateleira
+    if (this.labelsGroup.children.length > 0) {
+      const lHits = this.raycaster.intersectObjects(this.labelsGroup.children, false);
+      const labelId = lHits[0]?.object.userData.shelfLabelId as string | undefined;
+      if (labelId) {
+        this.callbacks.onLabelClick?.(labelId);
+        return;
+      }
+    }
+
+    // 2. Tela do PC gamer -> personalizar papel de parede!
+    if (this.pcScreenMesh) {
+      const pcHits = this.raycaster.intersectObject(this.pcScreenMesh, false);
+      if (pcHits.length > 0) {
+        this.callbacks.onPcScreenClick?.();
+        return;
+      }
+    }
+
+    // 3. Pôster / quadro já pendurado na parede
+    if (this.postersGroup.children.length > 0) {
+      const pHits = this.raycaster.intersectObjects(this.postersGroup.children, true);
+      const posterId = pHits[0]?.object.userData.wallPosterId as string | undefined;
+      if (posterId) {
+        this.callbacks.onPosterClick?.(posterId);
+        return;
+      }
+    }
+
+    // 4. Tábua da prateleira (borda frontal = escrever texto · parte de cima = colocar divisória!)
+    if (this.plankMeshes.length > 0) {
+      const plankHits = this.raycaster.intersectObjects(this.plankMeshes, false);
+      if (plankHits.length > 0) {
+        const hit = plankHits[0]!;
+        const bookcase = Number(hit.object.userData.bookcaseIndex ?? 0);
+        const shelf = Number(hit.object.userData.shelfIndex ?? 0);
+        const localX = Math.max(
+          -SHELF_INNER_HALF_W + 0.08,
+          Math.min(SHELF_INNER_HALF_W - 0.08, hit.point.x - getBookcaseCenterX(bookcase)),
+        );
+        const isTop = (hit.face?.normal.y ?? 0) > 0.6;
+        this.callbacks.onShelfClick?.({
+          bookcase,
+          shelf,
+          x: localX,
+          surface: isTop ? "top" : "front",
+        });
+        return;
+      }
+    }
+
+    // 5. Qualquer uma das 4 paredes do quarto (colocar pôster / quadro iluminado!)
+    const wallHit = this.raycastWallPoint();
+    if (wallHit) {
+      this.callbacks.onWallClick?.(wallHit);
+    }
+  }
+
+  /* ---------------- Eventos de mouse, toque e teclado ---------------- */
+
+  private bindEvents() {
+    const el = this.renderer.domElement;
+
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+
+    const onDown = (e: PointerEvent) => {
+      this.updatePointerNdc(e.clientX, e.clientY);
+      el.setPointerCapture(e.pointerId);
+
+      if (this.inspectingUid) {
+        const hit = this.raycastCase();
+        if (
+          hit &&
+          hit.uid === this.inspectingUid &&
+          hit.isMedia &&
+          this.handOpen &&
+          !this.handMediaPulled
+        ) {
+          this.setHandMediaPulled(true, hit.discIndex);
+          return;
+        }
+        this.camDrag = {
+          pointerId: e.pointerId,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          moved: 0,
+          button: e.button,
+          mode: this.handMediaPulled ? "hand-media" : "hand-box",
+        };
+        return;
+      }
+
+      // Botão direito sempre olha livremente 360° e pra cima/baixo!
+      if (e.button === 2) {
+        this.camDrag = {
+          pointerId: e.pointerId,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          moved: 0,
+          button: e.button,
+          mode: "camera",
+        };
+        return;
+      }
+
+      if (this.placingNewMode && e.button === 0) {
+        const shelfHit = this.raycastShelfDragPoint();
+        if (shelfHit) {
+          const resolved = this.resolveNonOverlappingPlacement(
+            shelfHit.bookcase,
+            shelfHit.shelf,
+            shelfHit.x,
+            shelfHit.z,
+            Math.PI / 2,
+            false,
+            { w: 0.25, h: 0.31, d: 0.036 },
+          );
+          this.callbacks.onPlaceNewAt?.({
+            bookcase: shelfHit.bookcase,
+            shelf: shelfHit.shelf,
+            x: resolved.x,
+            z: resolved.z,
+            stackLevel: resolved.stackLevel,
+          });
+          return;
+        }
+      }
+
+      // Clique em caixinha -> arrasta pra mover/encostar ou clique curto pra pegar na mão
+      const hit = this.raycastCase();
+      if (hit && e.button === 0) {
+        const obj = this.cases.get(hit.uid);
+        if (obj) {
+          this.draggingUid = hit.uid;
+          this.dragPlacement = {
+            bookcase: obj.item.placement.bookcase ?? 0,
+            shelf: obj.item.placement.shelf,
+            x: obj.item.placement.x,
+            z: obj.item.placement.z,
+            rotY: obj.item.placement.rotY,
+            flat: obj.item.placement.flat,
+            stackLevel: obj.item.placement.stackLevel,
+          };
+          this.camDrag = {
+            pointerId: e.pointerId,
+            lastX: e.clientX,
+            lastY: e.clientY,
+            moved: 0,
+            button: e.button,
+            mode: "drag-shelf",
+          };
+          return;
+        }
+      }
+
+      // Clique em divisória -> arrasta pra deslizar ou clique curto pra editar/remover!
+      if (e.button === 0) {
+        const divId = this.raycastDivider();
+        if (divId) {
+          const div = this.activeDividers.find((d) => d.id === divId);
+          if (div) {
+            this.draggingDividerId = divId;
+            this.draggingDividerX = div.x;
+            this.camDrag = {
+              pointerId: e.pointerId,
+              lastX: e.clientX,
+              lastY: e.clientY,
+              moved: 0,
+              button: e.button,
+              mode: "drag-divider",
+            };
+            return;
+          }
+        }
+
+        // Clique em pôster/quadro -> arrasta livremente pela parede ou clique curto pra editar!
+        const posterId = this.raycastPoster();
+        if (posterId) {
+          const poster = this.activePosters.find((p) => p.id === posterId);
+          if (poster) {
+            this.draggingPosterId = posterId;
+            this.draggingPosterPos = { wall: poster.wall, u: poster.u, y: poster.y };
+            this.camDrag = {
+              pointerId: e.pointerId,
+              lastX: e.clientX,
+              lastY: e.clientY,
+              moved: 0,
+              button: e.button,
+              mode: "drag-poster",
+            };
+            return;
+          }
+        }
+      }
+
+      // Arrastar no fundo vazio do quarto olha livremente 360° e pra cima/baixo!
+      this.camDrag = {
+        pointerId: e.pointerId,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        moved: 0,
+        button: e.button,
+        mode: "camera",
+      };
+    };
+
+    const onMove = (e: PointerEvent) => {
+      this.updatePointerNdc(e.clientX, e.clientY);
+
+      if (this.camDrag && this.camDrag.pointerId === e.pointerId) {
+        const dx = e.clientX - this.camDrag.lastX;
+        const dy = e.clientY - this.camDrag.lastY;
+        this.camDrag.lastX = e.clientX;
+        this.camDrag.lastY = e.clientY;
+        this.camDrag.moved += Math.abs(dx) + Math.abs(dy);
+
+        if (this.camDrag.mode === "camera") {
+          // Liberdade total: 360° horizontal (sem trava) + olhar bem pra cima e pra baixo!
+          this.desiredYaw -= dx * 0.0046;
+          this.desiredPitch = Math.max(-1.22, Math.min(1.22, this.desiredPitch - dy * 0.004));
+        } else if (this.camDrag.mode === "hand-box") {
+          this.handRotY += dx * 0.011;
+          this.handRotX = Math.max(-1.05, Math.min(1.05, this.handRotX + dy * 0.009));
+        } else if (this.camDrag.mode === "hand-media" && this.inspectingUid) {
+          const obj = this.cases.get(this.inspectingUid);
+          if (obj) {
+            obj.mediaRotY += dx * 0.013;
+            obj.mediaRotX = Math.max(-1.3, Math.min(1.3, obj.mediaRotX + dy * 0.011));
+          }
+        } else if (
+          this.camDrag.mode === "drag-poster" &&
+          this.draggingPosterId &&
+          this.camDrag.moved >= 6
+        ) {
+          const wallHit = this.raycastWallPoint();
+          if (wallHit) {
+            this.draggingPosterPos = wallHit;
+            const grp = this.posterGroups.get(this.draggingPosterId);
+            if (grp) {
+              const { pos, rotY } = wallCoordsToWorld(wallHit.wall, wallHit.u, wallHit.y, 0.014);
+              grp.position.copy(pos);
+              grp.rotation.y = rotY;
+            }
+            el.style.cursor = "grabbing";
+          }
+        } else if (
+          this.camDrag.mode === "drag-divider" &&
+          this.draggingDividerId &&
+          this.camDrag.moved >= 6
+        ) {
+          const div = this.activeDividers.find((d) => d.id === this.draggingDividerId);
+          const shelfHit = this.raycastShelfDragPoint();
+          if (div && shelfHit && shelfHit.bookcase === div.bookcase) {
+            const clampedX = Math.max(-SHELF_INNER_HALF_W + 0.05, Math.min(SHELF_INNER_HALF_W - 0.05, shelfHit.x));
+            this.draggingDividerX = clampedX;
+            const mesh = this.dividerMeshes.get(div.id);
+            if (mesh) mesh.position.x = getBookcaseCenterX(div.bookcase) + clampedX;
+            el.style.cursor = "ew-resize";
+          }
+        } else if (
+          this.camDrag.mode === "drag-shelf" &&
+          this.draggingUid &&
+          this.dragPlacement &&
+          this.camDrag.moved >= 6
+        ) {
+          const obj = this.cases.get(this.draggingUid);
+          const shelfHit = this.raycastShelfDragPoint();
+          if (shelfHit && obj) {
+            const resolved = this.resolveNonOverlappingPlacement(
+              shelfHit.bookcase,
+              shelfHit.shelf,
+              shelfHit.x,
+              shelfHit.z,
+              this.dragPlacement.rotY,
+              this.dragPlacement.flat,
+              obj.dims,
+              this.draggingUid,
+            );
+            this.dragPlacement.bookcase = shelfHit.bookcase;
+            this.dragPlacement.shelf = shelfHit.shelf;
+            this.dragPlacement.x = resolved.x;
+            this.dragPlacement.z = resolved.z;
+            this.dragPlacement.stackLevel = resolved.stackLevel;
+            this.placementCursor.position.set(
+              getBookcaseCenterX(shelfHit.bookcase) + resolved.x,
+              (this.shelfTopYs[shelfHit.shelf] ?? 0) + 0.004,
+              resolved.z,
+            );
+            this.placementCursor.visible = true;
+            el.style.cursor = "grabbing";
+          }
+        }
+        return;
+      }
+
+      if (this.inspectingUid) {
+        this.hoveredUid = null;
+        this.callbacks.onHover?.(null);
+        return;
+      }
+
+      if (this.placingNewMode) {
+        const shelfHit = this.raycastShelfDragPoint();
+        if (shelfHit) {
+          this.placementCursor.position.set(
+            getBookcaseCenterX(shelfHit.bookcase) + shelfHit.x,
+            (this.shelfTopYs[shelfHit.shelf] ?? 0) + 0.004,
+            shelfHit.z,
+          );
+          this.placementCursor.visible = true;
+        } else {
+          this.placementCursor.visible = false;
+        }
+        return;
+      }
+
+      const hit = this.raycastCase();
+      if (hit) {
+        this.hoveredUid = hit.uid;
+        el.style.cursor = "grab";
+        const obj = this.cases.get(hit.uid);
+        if (obj) {
+          const rect = el.getBoundingClientRect();
+          this.callbacks.onHover?.({
+            uid: obj.uid,
+            title: obj.item.title,
+            platform: obj.item.platform,
+            badge: obj.item.badge,
+            badgeColor: obj.item.badgeColor,
+            bookcase: obj.item.placement.bookcase ?? 0,
+            shelf: obj.item.placement.shelf,
+            screenX: e.clientX - rect.left,
+            screenY: e.clientY - rect.top,
+          });
+        }
+      } else {
+        this.hoveredUid = null;
+        el.style.cursor = "move";
+        this.callbacks.onHover?.(null);
+      }
+    };
+
+    const onUp = (e: PointerEvent) => {
+      if (!this.camDrag || this.camDrag.pointerId !== e.pointerId) return;
+      const drag = this.camDrag;
+      this.camDrag = null;
+
+      if (drag.mode === "drag-poster" && this.draggingPosterId && this.draggingPosterPos) {
+        const pid = this.draggingPosterId;
+        const nextPos = { ...this.draggingPosterPos };
+        this.draggingPosterId = null;
+        this.draggingPosterPos = null;
+        el.style.cursor = "move";
+        if (drag.moved < 7) {
+          this.callbacks.onPosterClick?.(pid);
+        } else {
+          this.callbacks.onPosterMove?.(pid, nextPos);
+        }
+        return;
+      }
+
+      if (drag.mode === "drag-divider" && this.draggingDividerId) {
+        const divId = this.draggingDividerId;
+        const nextX = this.draggingDividerX;
+        this.draggingDividerId = null;
+        el.style.cursor = "move";
+        if (drag.moved < 7) {
+          this.callbacks.onDividerClick?.(divId);
+        } else {
+          this.callbacks.onDividerMove?.(divId, nextX);
+        }
+        return;
+      }
+
+      if (drag.mode === "drag-shelf" && this.draggingUid && this.dragPlacement) {
+        const uid = this.draggingUid;
+        const committed = { ...this.dragPlacement };
+        this.draggingUid = null;
+        this.dragPlacement = null;
+        this.placementCursor.visible = false;
+        el.style.cursor = "grab";
+        if (drag.moved < 7) {
+          this.callbacks.onInspectStart?.(uid);
+        } else {
+          this.callbacks.onPlacementCommit?.(uid, committed);
+        }
+        return;
+      }
+
+      // Clique curto no fundo (sem arrastar a câmera) -> interage com prateleira, plaquinha, pôster ou parede!
+      if (
+        drag.mode === "camera" &&
+        drag.button === 0 &&
+        drag.moved < 6 &&
+        !this.inspectingUid &&
+        !this.placingNewMode
+      ) {
+        this.handleShortSceneClick();
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (this.inspectingUid) return;
+      e.preventDefault();
+      // Scroll caminha suavemente na direção que o jogador está olhando!
+      const step = e.deltaY * 0.0024;
+      const forward = new THREE.Vector3(0, 0, -1).applyEuler(
+        new THREE.Euler(this.desiredPitch, this.desiredYaw, 0, "YXZ"),
+      );
+      this.desiredPos.addScaledVector(forward, -step);
+      this.clampCameraPosition(this.desiredPos);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const k = e.key.toLowerCase();
+      if (k === " " && !this.inspectingUid) {
+        // Evita rolar a página quando o usuário sobe a câmera com Espaço (se o canvas foi interagido)
+        if (document.activeElement === el || this.container.contains(document.activeElement)) {
+          e.preventDefault();
+        }
+      }
+      this.keysPressed.add(k);
+
+      if (this.draggingUid && this.dragPlacement) {
+        const obj = this.cases.get(this.draggingUid);
+        if (k === "q") this.dragPlacement.rotY -= Math.PI / 12;
+        if (k === "e") this.dragPlacement.rotY += Math.PI / 12;
+        if (k === "r") {
+          this.dragPlacement.flat = !this.dragPlacement.flat;
+          if (!this.dragPlacement.flat) {
+            this.dragPlacement.rotY = Math.PI / 2;
+            this.dragPlacement.stackLevel = 0;
+          }
+        }
+        if (obj && (k === "q" || k === "e" || k === "r")) {
+          const resolved = this.resolveNonOverlappingPlacement(
+            this.dragPlacement.bookcase,
+            this.dragPlacement.shelf,
+            this.dragPlacement.x,
+            this.dragPlacement.z,
+            this.dragPlacement.rotY,
+            this.dragPlacement.flat,
+            obj.dims,
+            this.draggingUid,
+          );
+          this.dragPlacement.x = resolved.x;
+          this.dragPlacement.z = resolved.z;
+          this.dragPlacement.stackLevel = resolved.stackLevel;
+        }
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      this.keysPressed.delete(e.key.toLowerCase());
+    };
+
+    el.tabIndex = 0;
+    el.addEventListener("contextmenu", onContextMenu);
+    el.addEventListener("pointerdown", onDown);
+    el.addEventListener("pointermove", onMove);
+    el.addEventListener("pointerup", onUp);
+    el.addEventListener("pointercancel", onUp);
+    el.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+
+    this.resizeObserver = new ResizeObserver(() => {
+      if (this.disposed) return;
+      const w = Math.max(300, this.container.clientWidth);
+      const h = Math.max(380, this.container.clientHeight);
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(w, h);
+    });
+    this.resizeObserver.observe(this.container);
+
+    this.unbindEvents = () => {
+      el.removeEventListener("contextmenu", onContextMenu);
+      el.removeEventListener("pointerdown", onDown);
+      el.removeEventListener("pointermove", onMove);
+      el.removeEventListener("pointerup", onUp);
+      el.removeEventListener("pointercancel", onUp);
+      el.removeEventListener("wheel", onWheel);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      this.resizeObserver?.disconnect();
+    };
+  }
+
+  private unbindEvents = () => {};
+
+  /* ---------------- Loop de animação 60fps ---------------- */
+
+  private loop = (now: number) => {
+    if (this.disposed) return;
+    this.raf = requestAnimationFrame(this.loop);
+    const dt = Math.min((now - this.lastTime) / 1000, 0.06);
+    this.lastTime = now;
+    const damp = 1 - Math.exp(-dt * 10);
+
+    // Caminhada livre em primeira pessoa pelo quarto todo (WASD / Setas + Subir/Descer altura!)
+    if (!this.inspectingUid) {
+      const walkSpeed = 2.35 * dt;
+      const verticalSpeed = 1.45 * dt;
+      const fwdX = -Math.sin(this.desiredYaw);
+      const fwdZ = -Math.cos(this.desiredYaw);
+      const rightX = Math.cos(this.desiredYaw);
+      const rightZ = -Math.sin(this.desiredYaw);
+
+      let moved = false;
+      if (this.keysPressed.has("w") || this.keysPressed.has("arrowup")) {
+        this.desiredPos.x += fwdX * walkSpeed;
+        this.desiredPos.z += fwdZ * walkSpeed;
+        moved = true;
+      }
+      if (this.keysPressed.has("s") || this.keysPressed.has("arrowdown")) {
+        this.desiredPos.x -= fwdX * walkSpeed;
+        this.desiredPos.z -= fwdZ * walkSpeed;
+        moved = true;
+      }
+      if (this.keysPressed.has("a") || this.keysPressed.has("arrowleft")) {
+        this.desiredPos.x -= rightX * walkSpeed;
+        this.desiredPos.z -= rightZ * walkSpeed;
+        moved = true;
+      }
+      if (this.keysPressed.has("d") || this.keysPressed.has("arrowright")) {
+        this.desiredPos.x += rightX * walkSpeed;
+        this.desiredPos.z += rightZ * walkSpeed;
+        moved = true;
+      }
+
+      // Subir e descer a altura dos olhos ao longo da estante (sem conflitar ao girar caixa!)
+      const canVertKeys = !this.draggingUid;
+      if (
+        this.keysPressed.has("pageup") ||
+        (canVertKeys && (this.keysPressed.has("e") || this.keysPressed.has(" ")))
+      ) {
+        this.desiredPos.y += verticalSpeed;
+        moved = true;
+      }
+      if (
+        this.keysPressed.has("pagedown") ||
+        this.keysPressed.has("c") ||
+        this.keysPressed.has("shift") ||
+        (canVertKeys && this.keysPressed.has("q"))
+      ) {
+        this.desiredPos.y -= verticalSpeed;
+        moved = true;
+      }
+
+      if (moved) {
+        this.clampCameraPosition(this.desiredPos);
+      }
+    }
+
+    // Amortecimento suave da câmera em primeira pessoa
+    this.camPos.lerp(this.desiredPos, damp);
+    this.camYaw += (this.desiredYaw - this.camYaw) * damp;
+    this.camPitch += (this.desiredPitch - this.camPitch) * damp;
+
+    this.camera.position.copy(this.camPos);
+    this.camera.rotation.set(this.camPitch, this.camYaw, 0, "YXZ");
+
+    const camForward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
+
+    for (const obj of this.cases.values()) {
+      if (this.inspectingUid === obj.uid) {
+        const isMultiTray = obj.discSlots.length >= 2;
+        const handDist = this.handMediaPulled ? 0.92 : this.handOpen && isMultiTray ? 0.86 : 0.72;
+        const sideShift = this.handMediaPulled
+          ? -0.14
+          : this.handOpen
+            ? isMultiTray
+              ? 0.13
+              : 0.09
+            : 0;
+        obj.targetPos
+          .copy(this.camera.position)
+          .addScaledVector(camForward, handDist)
+          .addScaledVector(camRight, sideShift)
+          .addScaledVector(camUp, -0.02);
+
+        const handEuler = new THREE.Euler(this.handRotX, this.handRotY, 0, "YXZ");
+        obj.targetQuat
+          .copy(this.camera.quaternion)
+          .multiply(new THREE.Quaternion().setFromEuler(handEuler));
+
+        obj.root.position.lerp(obj.targetPos, damp);
+        obj.root.quaternion.slerp(obj.targetQuat, damp);
+
+        // Abre amplamente (~168°) pra exibir os dois lados internos (Memory Card / 2 discos!)
+        const desiredLid = this.handOpen ? (isMultiTray ? -2.95 : -2.82) : 0;
+        obj.lidAngle += (desiredLid - obj.lidAngle) * damp;
+        obj.lidPivot.rotation.y = obj.lidAngle;
+
+        // Só exibe interior (berços, Memory Card, presilhas, manual e discos) quando a tampa abre!
+        const interiorVisible = this.handOpen || obj.lidAngle < -0.14;
+        obj.rightInteriorGroup.visible = interiorVisible;
+        obj.leftInteriorGroup.visible = this.handOpen || obj.lidAngle < -0.1;
+
+        const desiredPull = this.handMediaPulled ? 1 : 0;
+        obj.mediaPull += (desiredPull - obj.mediaPull) * damp;
+
+        // Identifica qual slot físico de disco está sendo puxado pra frente!
+        const activeSlot =
+          obj.discSlots.find((s) => s.discIndex === obj.pulledDiscIndex) ??
+          obj.discSlots.find((s) => s.side === "right") ??
+          obj.discSlots[0];
+
+        for (const slot of obj.discSlots) {
+          const isPulledSlot = activeSlot === slot && obj.mediaPull > 0.02;
+          if (isPulledSlot) {
+            if (slot.side === "right") {
+              slot.group.position.set(
+                slot.restPos.x + obj.mediaPull * 0.22,
+                slot.restPos.y * (1 - obj.mediaPull) + Math.sin(now * 0.0025) * 0.007 * obj.mediaPull,
+                slot.restPos.z + obj.mediaPull * 0.28,
+              );
+              slot.group.rotation.set(
+                obj.mediaRotX * obj.mediaPull,
+                slot.restRotY + obj.mediaRotY * obj.mediaPull,
+                0,
+              );
+            } else {
+              // Disco da bandeja esquerda sai para frente (-Z no espaço local da tampa aberta!)
+              slot.group.position.set(
+                slot.restPos.x - obj.mediaPull * 0.06,
+                slot.restPos.y * (1 - obj.mediaPull) + Math.sin(now * 0.0025) * 0.007 * obj.mediaPull,
+                slot.restPos.z - obj.mediaPull * 0.3,
+              );
+              slot.group.rotation.set(
+                obj.mediaRotX * obj.mediaPull,
+                slot.restRotY + obj.mediaRotY * obj.mediaPull,
+                0,
+              );
+            }
+            slot.group.scale.setScalar(1 + obj.mediaPull * 0.22);
+          } else {
+            slot.group.position.copy(slot.restPos);
+            slot.group.rotation.set(0, slot.restRotY, 0);
+            slot.group.scale.setScalar(1);
+          }
+        }
+        continue;
+      }
+
+      // Fecha tampa e oculta TODO o interior quando na estante!
+      if (Math.abs(obj.lidAngle) > 0.005) {
+        obj.lidAngle += (0 - obj.lidAngle) * damp;
+        obj.lidPivot.rotation.y = obj.lidAngle;
+      }
+      if (obj.mediaPull > 0.01) {
+        obj.mediaPull += (0 - obj.mediaPull) * damp;
+      }
+      for (const slot of obj.discSlots) {
+        slot.group.position.copy(slot.restPos);
+        slot.group.rotation.set(0, slot.restRotY, 0);
+        slot.group.scale.setScalar(1);
+      }
+      const interiorOpen = obj.lidAngle < -0.14;
+      obj.rightInteriorGroup.visible = interiorOpen;
+      obj.leftInteriorGroup.visible = obj.lidAngle < -0.1;
+
+      if (this.draggingUid === obj.uid && this.dragPlacement) {
+        const nextPlacement: RoomPlacement = {
+          ...obj.item.placement,
+          ...this.dragPlacement,
+        };
+        const under = this.getStackUnderHeight(nextPlacement, obj.dims, obj.uid);
+        const tf = computeShelfTransform(nextPlacement, obj.dims, this.shelfTopYs, under);
+        tf.pos.y += 0.045;
+        obj.root.position.lerp(tf.pos, 1 - Math.exp(-dt * 18));
+        obj.root.quaternion.slerp(tf.quat, 1 - Math.exp(-dt * 16));
+      } else {
+        const hoverOffset = this.hoveredUid === obj.uid ? 0.045 : 0;
+        const pos = obj.targetPos.clone();
+        pos.z += hoverOffset;
+        obj.root.position.lerp(pos, damp);
+        obj.root.quaternion.slerp(obj.targetQuat, damp);
+      }
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  public dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    this.unbindEvents();
+    for (const d of this.bookcasesDisposables) d.dispose();
+    for (const d of this.labelsDisposables) d.dispose();
+    for (const d of this.dividersDisposables) d.dispose();
+    for (const d of this.postersDisposables) d.dispose();
+    for (const obj of this.cases.values()) {
+      obj.disposables.forEach((d) => d.dispose());
+    }
+    this.cases.clear();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}

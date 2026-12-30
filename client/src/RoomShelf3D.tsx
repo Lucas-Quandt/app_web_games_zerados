@@ -1,0 +1,3025 @@
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  BookOpen,
+  Columns2,
+  Compass,
+  Disc3,
+  Eye,
+  Frame,
+  Gamepad2,
+  Hand,
+  ImagePlus,
+  Layers,
+  Lightbulb,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Monitor,
+  PackageOpen,
+  Plus,
+  RotateCcw,
+  RotateCw,
+  Search,
+  Sparkles,
+  Sun,
+  Trash2,
+  Type,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { api } from "./api";
+import {
+  downloadArtImage,
+  fileToArtJpeg,
+  isPublicHttpUrl,
+  searchArtClient,
+} from "./artClient";
+import { BOX_FORMATS, boxFormatSpec, detectBoxFormat } from "./boxFormats";
+import {
+  discCacheKey,
+  enhanceImageToHD,
+  generateRetailBackCoverDataUrl,
+  loadDiscIntelCache,
+  matchKnownDiscCount,
+  researchGameDiscIntel,
+  saveDiscIntelEntry,
+  searchBackCoverImages,
+  searchPosterImagesMany,
+  type DiscIntel,
+} from "./discIntel";
+import { physicalMediaInfo } from "./media3d";
+import { importLabelFromUrl } from "./mediaConfig";
+import {
+  createUid,
+  detectPosePreset,
+  getBookcaseLabel,
+  loadRoomState,
+  MAX_BOOKCASE_COUNT,
+  MAX_SHELF_COUNT,
+  MIN_BOOKCASE_COUNT,
+  MIN_SHELF_COUNT,
+  nextPosePreset,
+  POSE_LABELS,
+  POSTER_SIZES,
+  presetToTransform,
+  ROOM_LEDS,
+  saveRoomState,
+  type DividerStyle,
+  type PosterSizeKey,
+  type RoomLedKey,
+  type RoomPlacement,
+  type RoomState,
+  type RoomWallId,
+  type ShelfDivider,
+  type ShelfLabel,
+  type ShelfLabelStyle,
+  type ShelfPosePreset,
+  type WallPoster,
+  type WishlistGame,
+} from "./roomShelfStore";
+import {
+  RoomThreeController,
+  type RoomHoverInfo,
+  type SceneItemData,
+} from "./RoomThreeScene";
+import type { BoxFormatKey, Game } from "./supabaseApi";
+
+interface PendingNewItem {
+  source: "collection" | "wishlist";
+  gameId?: number;
+  wishlistId?: string;
+  title: string;
+  preset: ShelfPosePreset;
+}
+
+interface ShelfDialogState {
+  tab: "label" | "divider";
+  bookcase: number;
+  shelf: number;
+  x: number;
+  editingLabelId?: string;
+  editingDividerId?: string;
+}
+
+interface PosterDialogState {
+  wall: RoomWallId;
+  u: number;
+  y: number;
+  editingPosterId?: string;
+}
+
+const WALL_NAMES: Record<RoomWallId, string> = {
+  back: "Parede das estantes",
+  front: "Parede oposta",
+  left: "Parede esquerda",
+  right: "Parede direita",
+};
+
+const LABEL_STYLES: Array<{ key: ShelfLabelStyle; label: string; swatch: string }> = [
+  { key: "gold", label: "Dourado", swatch: "#f5b83b" },
+  { key: "white", label: "Branco", swatch: "#f4f6fb" },
+  { key: "neon-cyan", label: "Neon Ciano", swatch: "#22d3ee" },
+  { key: "neon-blue", label: "Neon Azul", swatch: "#3b82f6" },
+  { key: "neon-rose", label: "Neon Rubi", swatch: "#fb7185" },
+  { key: "wood", label: "Madeira", swatch: "#8b5a2b" },
+];
+
+const DIVIDER_STYLES: Array<{ key: DividerStyle; label: string }> = [
+  { key: "wood", label: "Madeira escura" },
+  { key: "acrylic", label: "Acrílico fumê" },
+  { key: "metal", label: "Metal preto" },
+];
+
+function sectionBadge(section: Game["section"]): { label: string; color: string } {
+  switch (section) {
+    case "zerados":
+      return { label: "Zerado", color: "#ffb627" };
+    case "rezerados":
+      return { label: "Rezerado", color: "#22d3ee" };
+    case "platinados":
+      return { label: "Platinado", color: "#a78bfa" };
+    case "infinitos":
+      return { label: "Infinito", color: "#34d399" };
+  }
+}
+
+/**
+ * Meu Quarto 3D (Three.js estilo BOXROOM) — estante de madeira escura com LED
+ * real, posicionamento livre nas tábuas, empilhamento, abertura da caixinha e
+ * retirada do cartucho/CD direto na mão em primeira pessoa!
+ */
+export function RoomShelf3D({
+  games,
+  coverOf,
+  backCoverOf,
+}: {
+  games: Game[];
+  coverOf: (game: Game) => string | undefined;
+  backCoverOf: (game: Game) => string | undefined;
+}) {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const controllerRef = useRef<RoomThreeController | null>(null);
+
+  const [room, setRoom] = useState<RoomState>(() => loadRoomState(games));
+  const roomRef = useRef(room);
+  roomRef.current = room;
+
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fsLightingOpen, setFsLightingOpen] = useState(false);
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [activeBookcase, setActiveBookcase] = useState<number>(0);
+  const [activeFocus, setActiveFocus] = useState<"all" | number>("all");
+  const [hoverInfo, setHoverInfo] = useState<RoomHoverInfo | null>(null);
+
+  // Diálogo interativo ao clicar na prateleira (escrever texto / colocar divisória)
+  const [shelfDialog, setShelfDialog] = useState<ShelfDialogState | null>(null);
+  const [labelTextInput, setLabelTextInput] = useState("");
+  const [labelStyleInput, setLabelStyleInput] = useState<ShelfLabelStyle>("gold");
+  const [labelAlign, setLabelAlign] = useState<"click" | "left" | "center" | "right">("click");
+  const [dividerStyleInput, setDividerStyleInput] = useState<DividerStyle>("wood");
+
+  // Diálogo interativo ao clicar em qualquer parede do quarto (pôster / quadro iluminado!)
+  const [posterDialog, setPosterDialog] = useState<PosterDialogState | null>(null);
+  const [posterQuery, setPosterQuery] = useState("");
+  const [posterImageUrl, setPosterImageUrl] = useState("");
+  const [posterSize, setPosterSize] = useState<PosterSizeKey>("medium");
+  const [posterFramed, setPosterFramed] = useState(true);
+  const [posterLit, setPosterLit] = useState(true);
+  const [posterLightColor, setPosterLightColor] = useState("#ffb627");
+  const [posterSearching, setPosterSearching] = useState(false);
+  const [posterSavingHd, setPosterSavingHd] = useState(false);
+  const [posterResults, setPosterResults] = useState<Array<{ label: string; url: string }>>([]);
+  const [posterError, setPosterError] = useState<string | null>(null);
+  const posterFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Diálogo interativo ao clicar na tela do PC gamer (papel de parede + brilho de tela!)
+  const [pcDialogOpen, setPcDialogOpen] = useState(false);
+  const [pcQuery, setPcQuery] = useState("");
+  const [pcDraftUrl, setPcDraftUrl] = useState("");
+  const [pcDraftGlow, setPcDraftGlow] = useState("#38bdf8");
+  const [pcDraftTaskbar, setPcDraftTaskbar] = useState(true);
+  const [pcSearching, setPcSearching] = useState(false);
+  const [pcSavingHd, setPcSavingHd] = useState(false);
+  const [pcResults, setPcResults] = useState<Array<{ label: string; url: string }>>([]);
+  const [pcError, setPcError] = useState<string | null>(null);
+  const pcFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Estado do modo "Na mão em primeira pessoa" (direto dentro da cena Three.js!)
+  const [inspectingUid, setInspectingUid] = useState<string | null>(null);
+  const [handCaseOpen, setHandCaseOpen] = useState(false);
+  const [handMediaPulled, setHandMediaPulled] = useState(false);
+  const [handPulledDiscIndex, setHandPulledDiscIndex] = useState(0);
+
+  // Cache de inteligência de múltiplos discos e arte real de CD/DVD por jogo
+  const [discIntelMap, setDiscIntelMap] = useState<Record<string, DiscIntel>>(() =>
+    loadDiscIntelCache(),
+  );
+  const researchedKeysRef = useRef<Set<string>>(new Set());
+
+  // Item novo aguardando clique na tábua de madeira pra ser solto
+  const [pendingNew, setPendingNew] = useState<PendingNewItem | null>(null);
+  const pendingNewRef = useRef<PendingNewItem | null>(null);
+  pendingNewRef.current = pendingNew;
+
+  // Gaveta (Minha coleção + Quero zerar)
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<"collection" | "wishlist">("collection");
+  const [drawerQuery, setDrawerQuery] = useState("");
+  const [roomToast, setRoomToast] = useState<string | null>(null);
+
+  // Form "Quero zerar" (capa + contracapa + arte do disco + nº de discos via IA!)
+  const [wishTitle, setWishTitle] = useState("");
+  const [wishPlatform, setWishPlatform] = useState("");
+  const [wishFormat, setWishFormat] = useState<BoxFormatKey | "auto">("auto");
+  const [wishCoverUrl, setWishCoverUrl] = useState("");
+  const [wishBackCoverUrl, setWishBackCoverUrl] = useState("");
+  const [wishBackIsAi, setWishBackIsAi] = useState(false);
+  const [wishDiscCount, setWishDiscCount] = useState<"auto" | 1 | 2 | 3 | 4>("auto");
+  const [wishDetectedDiscCount, setWishDetectedDiscCount] = useState<number>(1);
+  const [wishDiscLabels, setWishDiscLabels] = useState<string[]>([]);
+  const [wishDiscArtUrl, setWishDiscArtUrl] = useState("");
+  const [wishDiscNote, setWishDiscNote] = useState<string | null>(null);
+  const [wishSummary, setWishSummary] = useState<string | null>(null);
+  const [wishSearching, setWishSearching] = useState(false);
+  const [wishGeneratingBack, setWishGeneratingBack] = useState(false);
+  const [wishResults, setWishResults] = useState<Array<{ label: string; url: string }>>([]);
+  const [wishBackResults, setWishBackResults] = useState<Array<{ label: string; url: string }>>([]);
+  const [wishDiscResults, setWishDiscResults] = useState<Array<{ label: string; url: string }>>([]);
+  const [wishError, setWishError] = useState<string | null>(null);
+  const wishFileRef = useRef<HTMLInputElement | null>(null);
+  const wishBackFileRef = useRef<HTMLInputElement | null>(null);
+  const wishDiscFileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    saveRoomState(room);
+  }, [room]);
+
+  useEffect(() => {
+    if (games.length === 0) return;
+    if (room.placements.length > 0 || room.wishlist.length > 0) return;
+    const raw = window.localStorage.getItem("mjz.room3d.boxroom.v3");
+    if (raw) return;
+    setRoom(loadRoomState(games));
+  }, [games, room.placements.length, room.wishlist.length]);
+
+  useEffect(() => {
+    if (!roomToast) return;
+    const t = window.setTimeout(() => setRoomToast(null), 2800);
+    return () => window.clearTimeout(t);
+  }, [roomToast]);
+
+  const ledSpec = useMemo(
+    () => ROOM_LEDS.find((l) => l.key === room.led) ?? ROOM_LEDS[0]!,
+    [room.led],
+  );
+
+  const gameMap = useMemo(() => new Map(games.map((g) => [g.id, g])), [games]);
+  const wishMap = useMemo(
+    () => new Map(room.wishlist.map((w) => [w.id, w])),
+    [room.wishlist],
+  );
+
+  const sceneItems: SceneItemData[] = useMemo(() => {
+    const out: SceneItemData[] = [];
+    for (const placement of room.placements) {
+      if (placement.source === "collection" && placement.gameId != null) {
+        const g = gameMap.get(placement.gameId);
+        if (!g) continue;
+        const spec = g.boxFormat ? boxFormatSpec(g.boxFormat) : detectBoxFormat(g.platform);
+        const sb = sectionBadge(g.section);
+        const key = discCacheKey(g.title, spec.key);
+        const intel = discIntelMap[key] ?? matchKnownDiscCount(g.title, spec.key);
+        out.push({
+          uid: placement.uid,
+          title: g.title,
+          platform: g.platform,
+          spec,
+          coverUrl: coverOf(g) ?? null,
+          backCoverUrl: backCoverOf(g) ?? null,
+          badge: sb.label,
+          badgeColor: sb.color,
+          collectionGameId: g.id,
+          discCount: intel?.discCount ?? 1,
+          discLabels: intel?.discLabels,
+          discArtUrls: intel?.discArtUrls,
+          placement,
+        });
+      } else if (placement.source === "wishlist" && placement.wishlistId) {
+        const w = wishMap.get(placement.wishlistId);
+        if (!w) continue;
+        const spec = boxFormatSpec(w.boxFormat);
+        const key = discCacheKey(w.title, spec.key);
+        const intel = discIntelMap[key] ?? matchKnownDiscCount(w.title, spec.key);
+        out.push({
+          uid: placement.uid,
+          title: w.title,
+          platform: w.platform || null,
+          spec,
+          coverUrl: w.coverUrl,
+          backCoverUrl: w.backCoverUrl,
+          badge: "Quero zerar",
+          badgeColor: "#fb7185",
+          discCount: w.discCount ?? intel?.discCount ?? 1,
+          discLabels: w.discLabels ?? intel?.discLabels,
+          discArtUrls: w.discArtUrls?.length ? w.discArtUrls : intel?.discArtUrls,
+          placement,
+        });
+      }
+    }
+    return out;
+  }, [room.placements, gameMap, wishMap, coverOf, backCoverOf, discIntelMap]);
+
+  // Pesquisa automática em segundo plano pra jogos PS1/PS2 na estante (nº de discos + arte do disco!)
+  useEffect(() => {
+    const candidates = sceneItems.filter(
+      (i) => i.spec.key === "ps1" || i.spec.key === "ps2",
+    );
+    for (const item of candidates) {
+      const key = discCacheKey(item.title, item.spec.key);
+      if (discIntelMap[key] || researchedKeysRef.current.has(key)) continue;
+      researchedKeysRef.current.add(key);
+      void researchGameDiscIntel({
+        title: item.title,
+        platform: item.platform,
+        format: item.spec.key,
+        searchDiscArt: true,
+      }).then((intel) => {
+        saveDiscIntelEntry(key, intel);
+        setDiscIntelMap((prev) => ({ ...prev, [key]: intel }));
+      });
+    }
+  }, [sceneItems, discIntelMap]);
+
+  const inspectingItem = useMemo(
+    () => sceneItems.find((i) => i.uid === inspectingUid) ?? null,
+    [sceneItems, inspectingUid],
+  );
+
+  // Monta e mantém o motor Three.js
+  useEffect(() => {
+    const mount = mountRef.current;
+    if (!mount) return;
+    let ctrl: RoomThreeController | null = null;
+    try {
+      ctrl = new RoomThreeController(mount, {
+        onHover: (info) => setHoverInfo(info),
+        onInspectStart: (uid) => {
+          setInspectingUid(uid);
+          setHandCaseOpen(false);
+          setHandMediaPulled(false);
+          setHoverInfo(null);
+        },
+        onPlacementCommit: (uid, next) => {
+          setRoom((prev) => ({
+            ...prev,
+            placements: prev.placements.map((p) =>
+              p.uid === uid ? { ...p, ...next } : p,
+            ),
+          }));
+          setRoomToast(
+            `Posição salva (${getBookcaseLabel(next.bookcase)} · P${next.shelf + 1})!`,
+          );
+        },
+        onPlaceNewAt: ({ bookcase, shelf, x, z, stackLevel }) => {
+          const item = pendingNewRef.current;
+          if (!item) return;
+          const tf = presetToTransform(item.preset);
+          const created: RoomPlacement = {
+            uid: createUid("box"),
+            bookcase,
+            shelf,
+            x,
+            z,
+            rotY: tf.rotY,
+            flat: tf.flat,
+            stackLevel: tf.flat ? stackLevel : 0,
+            source: item.source,
+            gameId: item.gameId,
+            wishlistId: item.wishlistId,
+          };
+          setRoom((prev) => ({ ...prev, placements: [...prev.placements, created] }));
+          setPendingNew(null);
+          setRoomToast(
+            `“${item.title}” guardado (${getBookcaseLabel(bookcase)} · P${shelf + 1})!`,
+          );
+        },
+        onMediaPulledChange: (pulled, discIdx) => {
+          setHandMediaPulled(pulled);
+          setHandPulledDiscIndex(discIdx);
+        },
+        onShelfClick: ({ bookcase, shelf, x, surface }) => {
+          setHoverInfo(null);
+          setPosterDialog(null);
+          setLabelTextInput("");
+          setLabelStyleInput("gold");
+          setLabelAlign("click");
+          setDividerStyleInput("wood");
+          setShelfDialog({
+            tab: surface === "top" ? "divider" : "label",
+            bookcase,
+            shelf,
+            x,
+          });
+        },
+        onLabelClick: (labelId) => {
+          const found = roomRef.current.shelfLabels.find((l) => l.id === labelId);
+          if (!found) return;
+          setHoverInfo(null);
+          setPosterDialog(null);
+          setLabelTextInput(found.text);
+          setLabelStyleInput(found.style);
+          setLabelAlign("click");
+          setShelfDialog({
+            tab: "label",
+            bookcase: found.bookcase,
+            shelf: found.shelf,
+            x: found.x,
+            editingLabelId: found.id,
+          });
+        },
+        onDividerClick: (dividerId) => {
+          const found = roomRef.current.shelfDividers.find((d) => d.id === dividerId);
+          if (!found) return;
+          setHoverInfo(null);
+          setPosterDialog(null);
+          setDividerStyleInput(found.style);
+          setShelfDialog({
+            tab: "divider",
+            bookcase: found.bookcase,
+            shelf: found.shelf,
+            x: found.x,
+            editingDividerId: found.id,
+          });
+        },
+        onDividerMove: (dividerId, nextX) => {
+          setRoom((prev) => ({
+            ...prev,
+            shelfDividers: prev.shelfDividers.map((d) =>
+              d.id === dividerId ? { ...d, x: nextX } : d,
+            ),
+          }));
+          setRoomToast("Divisória reposicionada na prateleira!");
+        },
+        onWallClick: ({ wall, u, y }) => {
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setPosterQuery("");
+          setPosterImageUrl("");
+          setPosterSize("medium");
+          setPosterFramed(true);
+          setPosterLit(true);
+          setPosterLightColor(
+            ROOM_LEDS.find((l) => l.key === roomRef.current.led)?.color ?? "#ffb627",
+          );
+          setPosterResults([]);
+          setPosterError(null);
+          setPosterDialog({ wall, u, y });
+        },
+        onPosterClick: (posterId) => {
+          const found = roomRef.current.wallPosters.find((p) => p.id === posterId);
+          if (!found) return;
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setPosterQuery(found.title);
+          setPosterImageUrl(found.imageUrl ?? "");
+          setPosterSize(found.size);
+          setPosterFramed(found.framed);
+          setPosterLit(found.lit);
+          setPosterLightColor(found.lightColor);
+          setPosterResults([]);
+          setPosterError(null);
+          setPosterDialog({
+            wall: found.wall,
+            u: found.u,
+            y: found.y,
+            editingPosterId: found.id,
+          });
+        },
+        onPosterMove: (posterId, nextPos) => {
+          setRoom((prev) => ({
+            ...prev,
+            wallPosters: prev.wallPosters.map((p) =>
+              p.id === posterId ? { ...p, ...nextPos } : p,
+            ),
+          }));
+          setRoomToast("Pôster movido na parede!");
+        },
+        onPcScreenClick: () => {
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setPosterDialog(null);
+          setPcDraftUrl(roomRef.current.pcWallpaperUrl ?? "");
+          setPcDraftGlow(roomRef.current.pcGlowColor ?? "#38bdf8");
+          setPcDraftTaskbar(roomRef.current.pcShowTaskbar ?? true);
+          setPcQuery("");
+          setPcResults([]);
+          setPcError(null);
+          setPcDialogOpen(true);
+        },
+      });
+      controllerRef.current = ctrl;
+      setWebglError(null);
+    } catch (err) {
+      setWebglError(
+        err instanceof Error ? err.message : "Não consegui iniciar o motor 3D WebGL.",
+      );
+    }
+    return () => {
+      controllerRef.current = null;
+      ctrl?.dispose();
+    };
+  }, []);
+
+  // Sincroniza layout de estantes e prateleiras
+  useEffect(() => {
+    controllerRef.current?.setLayout(room.bookcaseCount, room.shelfCount);
+  }, [room.bookcaseCount, room.shelfCount]);
+
+  // Sincroniza itens 3D na cena Three.js
+  useEffect(() => {
+    controllerRef.current?.syncItems(sceneItems);
+  }, [sceneItems]);
+
+  // Sincroniza LED e níveis de iluminação do quarto
+  useEffect(() => {
+    controllerRef.current?.setLed(room.led, room.ledOn);
+  }, [room.led, room.ledOn]);
+
+  useEffect(() => {
+    controllerRef.current?.setRoomLighting(room.roomBrightness, room.ledBrightness);
+  }, [room.roomBrightness, room.ledBrightness]);
+
+  // Sincroniza plaquinhas, divisórias e pôsteres 3D
+  useEffect(() => {
+    controllerRef.current?.syncShelfLabels(room.shelfLabels);
+  }, [room.shelfLabels]);
+
+  useEffect(() => {
+    controllerRef.current?.syncShelfDividers(room.shelfDividers);
+  }, [room.shelfDividers]);
+
+  useEffect(() => {
+    controllerRef.current?.syncWallPosters(room.wallPosters);
+  }, [room.wallPosters]);
+
+  useEffect(() => {
+    controllerRef.current?.setPcScreen(
+      room.pcWallpaperUrl,
+      room.pcGlowColor,
+      room.pcShowTaskbar,
+    );
+  }, [room.pcWallpaperUrl, room.pcGlowColor, room.pcShowTaskbar]);
+
+  // Acompanha entrada/saída de Tela Cheia nativa do navegador
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  async function handleToggleFullscreen() {
+    const el = viewportRef.current;
+    if (!el) return;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (el.requestFullscreen) {
+        await el.requestFullscreen();
+      } else {
+        setIsFullscreen((v) => !v);
+      }
+    } catch {
+      setIsFullscreen((v) => !v);
+    }
+  }
+
+  function handleSaveShelfLabel() {
+    if (!shelfDialog) return;
+    const text = labelTextInput.trim();
+    if (!text) return;
+    const resolvedX =
+      labelAlign === "left"
+        ? -1.02
+        : labelAlign === "center"
+          ? 0
+          : labelAlign === "right"
+            ? 1.02
+            : shelfDialog.x;
+
+    if (shelfDialog.editingLabelId) {
+      const id = shelfDialog.editingLabelId;
+      setRoom((prev) => ({
+        ...prev,
+        shelfLabels: prev.shelfLabels.map((l) =>
+          l.id === id ? { ...l, text, style: labelStyleInput, x: resolvedX } : l,
+        ),
+      }));
+      setRoomToast(`Texto da prateleira atualizado: “${text}”`);
+    } else {
+      const created: ShelfLabel = {
+        id: createUid("lbl"),
+        bookcase: shelfDialog.bookcase,
+        shelf: shelfDialog.shelf,
+        x: resolvedX,
+        text,
+        style: labelStyleInput,
+      };
+      setRoom((prev) => ({ ...prev, shelfLabels: [...prev.shelfLabels, created] }));
+      setRoomToast(`Plaquinha “${text}” colocada na P${shelfDialog.shelf + 1}!`);
+    }
+    setShelfDialog(null);
+  }
+
+  function handleDeleteShelfLabel() {
+    if (!shelfDialog?.editingLabelId) return;
+    const id = shelfDialog.editingLabelId;
+    setRoom((prev) => ({
+      ...prev,
+      shelfLabels: prev.shelfLabels.filter((l) => l.id !== id),
+    }));
+    setShelfDialog(null);
+    setRoomToast("Plaquinha removida da prateleira.");
+  }
+
+  function handleSaveShelfDivider() {
+    if (!shelfDialog) return;
+    if (shelfDialog.editingDividerId) {
+      const id = shelfDialog.editingDividerId;
+      setRoom((prev) => ({
+        ...prev,
+        shelfDividers: prev.shelfDividers.map((d) =>
+          d.id === id ? { ...d, style: dividerStyleInput } : d,
+        ),
+      }));
+      setRoomToast("Estilo da divisória atualizado!");
+    } else {
+      const created: ShelfDivider = {
+        id: createUid("div"),
+        bookcase: shelfDialog.bookcase,
+        shelf: shelfDialog.shelf,
+        x: shelfDialog.x,
+        style: dividerStyleInput,
+      };
+      setRoom((prev) => ({ ...prev, shelfDividers: [...prev.shelfDividers, created] }));
+      setRoomToast("Divisória colocada! Arraste ela pra ajustar a largura.");
+    }
+    setShelfDialog(null);
+  }
+
+  function handleDeleteShelfDivider() {
+    if (!shelfDialog?.editingDividerId) return;
+    const id = shelfDialog.editingDividerId;
+    setRoom((prev) => ({
+      ...prev,
+      shelfDividers: prev.shelfDividers.filter((d) => d.id !== id),
+    }));
+    setShelfDialog(null);
+    setRoomToast("Divisória removida da prateleira.");
+  }
+
+  async function handleSearchPosterArt() {
+    const q = posterQuery.trim();
+    if (!q) {
+      setPosterError("Digita o que você quer no pôster primeiro (ex.: Shadow of the Colossus, Tales of Symphonia…).");
+      return;
+    }
+    setPosterSearching(true);
+    setPosterError(null);
+    setPosterResults([]);
+    try {
+      const out = await searchPosterImagesMany(q, "poster");
+      setPosterResults(out.map((r) => ({ label: r.label, url: r.url })));
+      if (out[0]?.url && !posterImageUrl.trim()) {
+        setPosterImageUrl(out[0].url);
+      }
+      if (out.length === 0) {
+        setPosterError("Não achei foto exata — você pode salvar assim mesmo pra IA gerar a arte estilizada, ou subir uma foto!");
+      }
+    } catch {
+      setPosterError("Não consegui buscar agora. Você pode subir uma foto, colar link ou gerar com o título!");
+    } finally {
+      setPosterSearching(false);
+    }
+  }
+
+  async function handlePosterFileUpload(file: File | null) {
+    if (!file) return;
+    try {
+      const res = await fileToArtJpeg(file, 1440);
+      setPosterImageUrl(res.previewUrl);
+      setPosterError(null);
+    } catch {
+      setPosterError("Não consegui ler essa imagem.");
+    }
+  }
+
+  async function handleSaveWallPoster() {
+    if (!posterDialog) return;
+    const title = posterQuery.trim() || "Pôster Gamer";
+    let finalImg: string | null = posterImageUrl.trim() || null;
+    setPosterSavingHd(true);
+    try {
+      if (finalImg) {
+        // Trata e melhora a imagem selecionada em HD (upscale suave + filtro de nitidez!)
+        finalImg = await enhanceImageToHD(finalImg, { targetMaxDim: 1440, sharpen: 0.52 });
+      }
+    } finally {
+      setPosterSavingHd(false);
+    }
+
+    if (posterDialog.editingPosterId) {
+      const id = posterDialog.editingPosterId;
+      setRoom((prev) => ({
+        ...prev,
+        wallPosters: prev.wallPosters.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                title,
+                imageUrl: finalImg,
+                size: posterSize,
+                framed: posterFramed,
+                lit: posterLit,
+                lightColor: posterLightColor,
+              }
+            : p,
+        ),
+      }));
+      setRoomToast(`Pôster “${title}” tratado em HD e atualizado!`);
+    } else {
+      const created: WallPoster = {
+        id: createUid("pst"),
+        wall: posterDialog.wall,
+        u: posterDialog.u,
+        y: posterDialog.y,
+        title,
+        imageUrl: finalImg,
+        size: posterSize,
+        framed: posterFramed,
+        lit: posterLit,
+        lightColor: posterLightColor,
+      };
+      setRoom((prev) => ({ ...prev, wallPosters: [...prev.wallPosters, created] }));
+      setRoomToast(`Pôster “${title}” tratado em HD e pendurado! Arraste ele na parede se quiser mover.`);
+    }
+    setPosterDialog(null);
+  }
+
+  async function handleSearchPcWallpaper() {
+    const q = pcQuery.trim();
+    if (!q) {
+      setPcError("Digita o tema do papel de parede (ex.: Cyberpunk, Final Fantasy, Zelda…).");
+      return;
+    }
+    setPcSearching(true);
+    setPcError(null);
+    setPcResults([]);
+    try {
+      const out = await searchPosterImagesMany(q, "wallpaper");
+      setPcResults(out.map((r) => ({ label: r.label, url: r.url })));
+      if (out[0]?.url && !pcDraftUrl.trim()) setPcDraftUrl(out[0].url);
+      if (out.length === 0) {
+        setPcError("Não achei wallpapers com esse termo. Cola um link ou sobe uma imagem do PC!");
+      }
+    } catch {
+      setPcError("Não consegui buscar agora. Sobe uma foto ou cola um link direto.");
+    } finally {
+      setPcSearching(false);
+    }
+  }
+
+  async function handlePcFileUpload(file: File | null) {
+    if (!file) return;
+    try {
+      const res = await fileToArtJpeg(file, 1440);
+      setPcDraftUrl(res.previewUrl);
+      setPcError(null);
+    } catch {
+      setPcError("Não consegui ler essa imagem.");
+    }
+  }
+
+  async function handleSavePcWallpaper() {
+    let finalImg: string | null = pcDraftUrl.trim() || null;
+    setPcSavingHd(true);
+    try {
+      if (finalImg) {
+        finalImg = await enhanceImageToHD(finalImg, { targetMaxDim: 1440, sharpen: 0.45 });
+      }
+    } finally {
+      setPcSavingHd(false);
+    }
+    setRoom((prev) => ({
+      ...prev,
+      pcWallpaperUrl: finalImg,
+      pcGlowColor: pcDraftGlow,
+      pcShowTaskbar: pcDraftTaskbar,
+    }));
+    setPcDialogOpen(false);
+    setRoomToast("Papel de parede HD aplicado na tela do PC!");
+  }
+
+  function handleDeleteWallPoster() {
+    if (!posterDialog?.editingPosterId) return;
+    const id = posterDialog.editingPosterId;
+    setRoom((prev) => ({
+      ...prev,
+      wallPosters: prev.wallPosters.filter((p) => p.id !== id),
+    }));
+    setPosterDialog(null);
+    setRoomToast("Pôster removido da parede.");
+  }
+
+  // Sincroniza modo posicionando novo jogo
+  useEffect(() => {
+    controllerRef.current?.setModes({
+      placingNew: Boolean(pendingNew),
+    });
+  }, [pendingNew]);
+
+  // Sincroniza modo "Na mão em primeira pessoa"
+  useEffect(() => {
+    controllerRef.current?.setInspection(inspectingUid);
+  }, [inspectingUid]);
+
+  function handleFocusShelf(target: "all" | number, bcOverride?: number) {
+    const bc = bcOverride ?? activeBookcase;
+    setActiveBookcase(bc);
+    setActiveFocus(target);
+    controllerRef.current?.focusShelf(target, bc);
+  }
+
+  function handleChangeShelfCount(delta: number) {
+    const next = Math.max(MIN_SHELF_COUNT, Math.min(MAX_SHELF_COUNT, room.shelfCount + delta));
+    if (next === room.shelfCount) return;
+    setRoom((prev) => ({
+      ...prev,
+      shelfCount: next,
+      placements: prev.placements.map((p) =>
+        p.shelf >= next ? { ...p, shelf: next - 1 } : p,
+      ),
+    }));
+    if (typeof activeFocus === "number" && activeFocus >= next) {
+      setActiveFocus("all");
+    }
+    setRoomToast(
+      delta > 0
+        ? `Prateleira P${next} adicionada às estantes!`
+        : `Estantes ajustadas para ${next} prateleiras.`,
+    );
+  }
+
+  function handleChangeBookcaseCount(delta: number) {
+    const next = Math.max(
+      MIN_BOOKCASE_COUNT,
+      Math.min(MAX_BOOKCASE_COUNT, room.bookcaseCount + delta),
+    );
+    if (next === room.bookcaseCount) return;
+    if (delta < 0) {
+      const removedIndex = next;
+      const hasGamesThere = room.placements.some((p) => (p.bookcase ?? 0) === removedIndex);
+      if (hasGamesThere) {
+        setRoomToast(
+          `Move os jogos da ${getBookcaseLabel(removedIndex)} antes de removê-la!`,
+        );
+        return;
+      }
+    }
+    setRoom((prev) => ({ ...prev, bookcaseCount: next }));
+    if (delta > 0) {
+      const newBc = next - 1;
+      setActiveBookcase(newBc);
+      setActiveFocus("all");
+      window.setTimeout(() => {
+        controllerRef.current?.focusShelf("all", newBc);
+      }, 60);
+      setRoomToast(`${getBookcaseLabel(newBc)} adicionada ao quarto! Anda até ela com WASD.`);
+    } else {
+      setActiveBookcase(0);
+      setActiveFocus("all");
+      controllerRef.current?.focusShelf("all", 0);
+      setRoomToast(`Quarto ajustado para ${next} ${next === 1 ? "estante" : "estantes"}.`);
+    }
+  }
+
+  function handleToggleHandCase() {
+    const next = !handCaseOpen;
+    setHandCaseOpen(next);
+    if (!next) setHandMediaPulled(false);
+    controllerRef.current?.setHandCaseOpen(next);
+  }
+
+  function handleToggleHandMedia(discIndex = 0) {
+    const alreadySame = handMediaPulled && handPulledDiscIndex === discIndex;
+    const next = !alreadySame;
+    if (next && !handCaseOpen) setHandCaseOpen(true);
+    setHandMediaPulled(next);
+    setHandPulledDiscIndex(discIndex);
+    controllerRef.current?.setHandMediaPulled(next, discIndex);
+  }
+
+  function handleSetInspectedDiscCount(nextCount: number) {
+    if (!inspectingItem) return;
+    const key = discCacheKey(inspectingItem.title, inspectingItem.spec.key);
+    const curr = discIntelMap[key];
+    const updated: DiscIntel = {
+      discCount: nextCount,
+      discLabels: Array.from({ length: nextCount }, (_, i) =>
+        nextCount > 1 ? `Disc ${i + 1} of ${nextCount}` : inspectingItem.spec.key === "ps1" ? "COMPACT DISC" : "DVD-ROM",
+      ),
+      discArtUrls: curr?.discArtUrls ?? inspectingItem.discArtUrls,
+      summary: curr?.summary ?? null,
+      source: "manual",
+      note: `Definido manualmente como ${nextCount} ${nextCount === 1 ? "disco" : "discos"}.`,
+    };
+    saveDiscIntelEntry(key, updated);
+    setDiscIntelMap((prev) => ({ ...prev, [key]: updated }));
+    if (inspectingItem.placement.source === "wishlist" && inspectingItem.placement.wishlistId) {
+      const wid = inspectingItem.placement.wishlistId;
+      setRoom((prev) => ({
+        ...prev,
+        wishlist: prev.wishlist.map((w) =>
+          w.id === wid ? { ...w, discCount: nextCount, discLabels: updated.discLabels } : w,
+        ),
+      }));
+    }
+    setRoomToast(
+      `Caixinha atualizada para ${nextCount} ${nextCount === 1 ? "disco" : "discos"}!`,
+    );
+  }
+
+  function handleCloseInspection() {
+    setHandCaseOpen(false);
+    setHandMediaPulled(false);
+    setInspectingUid(null);
+  }
+
+  function applyPosePresetToInspected(preset: ShelfPosePreset) {
+    if (!inspectingUid) return;
+    const tf = presetToTransform(preset);
+    const safe = controllerRef.current?.resolvePoseForUid(
+      inspectingUid,
+      tf.rotY,
+      tf.flat,
+    );
+    setRoom((prev) => ({
+      ...prev,
+      placements: prev.placements.map((p) =>
+        p.uid === inspectingUid
+          ? {
+              ...p,
+              rotY: tf.rotY,
+              flat: tf.flat,
+              x: safe ? safe.x : p.x,
+              z: safe ? safe.z : p.z,
+              stackLevel: safe ? safe.stackLevel : tf.flat ? p.stackLevel : 0,
+            }
+          : p,
+      ),
+    }));
+    setRoomToast(`Pose na estante definida: ${POSE_LABELS[preset]}`);
+  }
+
+  function nudgeInspectedAngle(deltaRad: number) {
+    if (!inspectingUid) return;
+    const curr = room.placements.find((p) => p.uid === inspectingUid);
+    if (!curr) return;
+    const nextRot = curr.rotY + deltaRad;
+    const safe = controllerRef.current?.resolvePoseForUid(
+      inspectingUid,
+      nextRot,
+      curr.flat,
+    );
+    setRoom((prev) => ({
+      ...prev,
+      placements: prev.placements.map((p) =>
+        p.uid === inspectingUid
+          ? {
+              ...p,
+              rotY: nextRot,
+              x: safe ? safe.x : p.x,
+              z: safe ? safe.z : p.z,
+            }
+          : p,
+      ),
+    }));
+  }
+
+  function removeInspectedFromShelf() {
+    if (!inspectingUid) return;
+    const uid = inspectingUid;
+    handleCloseInspection();
+    setRoom((prev) => ({
+      ...prev,
+      placements: prev.placements.filter((p) => p.uid !== uid),
+    }));
+    setRoomToast("Caixinha retirada da estante (continua salva na coleção).");
+  }
+
+  async function handleSearchWishCover() {
+    const title = wishTitle.trim();
+    if (!title) {
+      setWishError("Digita o nome do jogo primeiro.");
+      return;
+    }
+    const platform = wishPlatform.trim() || null;
+    const detected = detectBoxFormat(platform);
+    const boxFormat: BoxFormatKey = wishFormat === "auto" ? detected.key : wishFormat;
+
+    setWishSearching(true);
+    setWishError(null);
+    setWishResults([]);
+    setWishBackResults([]);
+    setWishDiscResults([]);
+    setWishDiscNote(null);
+
+    try {
+      const [clientArt, serverArt, webBacks, discIntel] = await Promise.all([
+        searchArtClient({ title, platform, releaseYear: null }),
+        api
+          .buscarArteJogo({
+            title,
+            platform,
+            releaseYear: null,
+            genre: null,
+            developer: null,
+          })
+          .catch(() => null),
+        searchBackCoverImages({ title, platform }),
+        researchGameDiscIntel({
+          title,
+          platform,
+          format: boxFormat,
+          searchDiscArt: true,
+        }),
+      ]);
+
+      // 1. Capas frontais (junta servidor + cliente sem duplicatas)
+      const seenFront = new Set<string>();
+      const frontList: Array<{ label: string; url: string }> = [];
+      for (const r of [...(serverArt?.results ?? []), ...clientArt.results]) {
+        if (!r.frontUrl || seenFront.has(r.frontUrl)) continue;
+        seenFront.add(r.frontUrl);
+        frontList.push({ label: r.label, url: r.frontUrl });
+      }
+      setWishResults(frontList.slice(0, 6));
+      const pickedFront = wishCoverUrl.trim() || frontList[0]?.url || "";
+      if (!wishCoverUrl.trim() && frontList[0]?.url) {
+        setWishCoverUrl(frontList[0].url);
+      }
+
+      // 2. Contracapas reais (servidor + catálogo + busca web)
+      const seenBack = new Set<string>();
+      const backList: Array<{ label: string; url: string }> = [];
+      for (const b of [
+        ...(serverArt?.backCovers ?? []),
+        ...clientArt.backCovers,
+        ...webBacks,
+      ]) {
+        if (!b.url || seenBack.has(b.url)) continue;
+        seenBack.add(b.url);
+        backList.push({ label: b.label, url: b.url });
+      }
+      setWishBackResults(backList.slice(0, 6));
+
+      // 3. Inteligência de discos (1 CD fino vs 2-4 CDs caixa dupla no PS1; 1 vs 2 DVDs no PS2!)
+      setWishDetectedDiscCount(discIntel.discCount);
+      setWishDiscLabels(discIntel.discLabels ?? []);
+      setWishDiscNote(discIntel.note);
+      setWishSummary(discIntel.summary ?? null);
+      const discList = (discIntel.discArtUrls ?? []).map((url, idx) => ({
+        label: `Arte do disco ${idx + 1}`,
+        url,
+      }));
+      setWishDiscResults(discList);
+      if (!wishDiscArtUrl.trim() && discList[0]?.url) {
+        setWishDiscArtUrl(discList[0].url);
+      }
+
+      // 4. Se achou contracapa real, seleciona; senão a IA gera uma contracapa oficial automaticamente!
+      if (!wishBackCoverUrl.trim()) {
+        if (backList[0]?.url) {
+          setWishBackCoverUrl(backList[0].url);
+          setWishBackIsAi(false);
+        } else {
+          const generatedBack = await generateRetailBackCoverDataUrl({
+            title,
+            platform,
+            format: boxFormat,
+            frontCoverUrl: pickedFront || null,
+            summary: discIntel.summary,
+            discCount: wishDiscCount === "auto" ? discIntel.discCount : wishDiscCount,
+          });
+          setWishBackCoverUrl(generatedBack);
+          setWishBackIsAi(true);
+        }
+      }
+
+      if (frontList.length === 0) {
+        setWishError("Não achei capa automática. Cola um link ou sobe uma foto do PC!");
+      }
+    } catch {
+      setWishError("Não consegui buscar tudo agora. Cola um link ou envia fotos do dispositivo.");
+    } finally {
+      setWishSearching(false);
+    }
+  }
+
+  async function handleGenerateAiBackCover() {
+    const title = wishTitle.trim();
+    if (!title) {
+      setWishError("Digita o nome do jogo antes de gerar a contracapa.");
+      return;
+    }
+    setWishGeneratingBack(true);
+    try {
+      const platform = wishPlatform.trim() || null;
+      const detected = detectBoxFormat(platform);
+      const boxFormat: BoxFormatKey = wishFormat === "auto" ? detected.key : wishFormat;
+      const finalDiscs = wishDiscCount === "auto" ? wishDetectedDiscCount : wishDiscCount;
+      const dataUrl = await generateRetailBackCoverDataUrl({
+        title,
+        platform,
+        format: boxFormat,
+        frontCoverUrl: wishCoverUrl.trim() || null,
+        summary: wishSummary,
+        discCount: finalDiscs,
+      });
+      setWishBackCoverUrl(dataUrl);
+      setWishBackIsAi(true);
+      setWishError(null);
+    } finally {
+      setWishGeneratingBack(false);
+    }
+  }
+
+  async function handleCreateWishlistGame() {
+    const title = wishTitle.trim();
+    if (!title) {
+      setWishError("Coloca o nome do jogo que você quer zerar.");
+      return;
+    }
+    setWishError(null);
+    const platform = wishPlatform.trim();
+    const detected = detectBoxFormat(platform || null);
+    const boxFormat: BoxFormatKey = wishFormat === "auto" ? detected.key : wishFormat;
+
+    // Resolve quantidade de discos (manual ou pesquisada pela IA / catálogo)
+    let resolvedDiscCount =
+      wishDiscCount === "auto"
+        ? matchKnownDiscCount(title, boxFormat)?.discCount ?? wishDetectedDiscCount
+        : wishDiscCount;
+    let resolvedDiscLabels = wishDiscLabels;
+    if (wishDiscCount === "auto" && !wishDiscNote && (boxFormat === "ps1" || boxFormat === "ps2")) {
+      const intel = await researchGameDiscIntel({
+        title,
+        platform: platform || null,
+        format: boxFormat,
+        searchDiscArt: false,
+      });
+      resolvedDiscCount = intel.discCount;
+      if (intel.discLabels?.length) resolvedDiscLabels = intel.discLabels;
+    }
+
+    const toLocalDataUrl = async (url: string | null, maxDim = 640): Promise<string | null> => {
+      if (!url) return null;
+      const clean = url.trim();
+      if (!clean) return null;
+      if (clean.startsWith("data:")) return clean;
+      if (!isPublicHttpUrl(clean)) return clean;
+      try {
+        const b64 = await downloadArtImage(clean, maxDim);
+        return `data:image/jpeg;base64,${b64}`;
+      } catch {
+        const viaProxy = await importLabelFromUrl(clean);
+        return viaProxy ?? clean;
+      }
+    };
+
+    const finalCover = await toLocalDataUrl(wishCoverUrl, 680);
+    let finalBack = await toLocalDataUrl(wishBackCoverUrl, 680);
+    if (!finalBack) {
+      // Nunca deixa a contracapa vazia: cria uma contracapa realista pela IA!
+      finalBack = await generateRetailBackCoverDataUrl({
+        title,
+        platform: platform || null,
+        format: boxFormat,
+        frontCoverUrl: finalCover,
+        summary: wishSummary,
+        discCount: resolvedDiscCount,
+      });
+    }
+
+    const finalDiscArt = await toLocalDataUrl(wishDiscArtUrl, 512);
+    const discArtUrls = finalDiscArt ? [finalDiscArt] : undefined;
+
+    const created: WishlistGame = {
+      id: createUid("wish"),
+      title,
+      platform,
+      boxFormat,
+      coverUrl: finalCover,
+      backCoverUrl: finalBack,
+      discCount: resolvedDiscCount,
+      discLabels: resolvedDiscLabels.length ? resolvedDiscLabels : undefined,
+      discArtUrls,
+      notes: "",
+      createdAt: new Date().toISOString(),
+    };
+    setRoom((prev) => ({ ...prev, wishlist: [created, ...prev.wishlist] }));
+    setWishTitle("");
+    setWishPlatform("");
+    setWishFormat("auto");
+    setWishCoverUrl("");
+    setWishBackCoverUrl("");
+    setWishBackIsAi(false);
+    setWishDiscCount("auto");
+    setWishDetectedDiscCount(1);
+    setWishDiscLabels([]);
+    setWishDiscArtUrl("");
+    setWishDiscNote(null);
+    setWishSummary(null);
+    setWishResults([]);
+    setWishBackResults([]);
+    setWishDiscResults([]);
+    setDrawerOpen(false);
+    setPendingNew({
+      source: "wishlist",
+      wishlistId: created.id,
+      title: created.title,
+      preset: "angled",
+    });
+    setRoomToast(
+      `Clica em qualquer ponto da madeira pra colocar “${created.title}”${resolvedDiscCount > 1 ? ` (${resolvedDiscCount} discos)` : ""}!`,
+    );
+  }
+
+  async function handleWishFileUpload(file: File | null, target: "front" | "back" | "disc" = "front") {
+    if (!file) return;
+    try {
+      const res = await fileToArtJpeg(file, target === "disc" ? 512 : 680);
+      if (target === "back") {
+        setWishBackCoverUrl(res.previewUrl);
+        setWishBackIsAi(false);
+      } else if (target === "disc") {
+        setWishDiscArtUrl(res.previewUrl);
+      } else {
+        setWishCoverUrl(res.previewUrl);
+      }
+      setWishError(null);
+    } catch {
+      setWishError("Não consegui ler essa imagem.");
+    }
+  }
+
+  function deleteWishlistGame(id: string) {
+    setRoom((prev) => ({
+      ...prev,
+      wishlist: prev.wishlist.filter((w) => w.id !== id),
+      placements: prev.placements.filter((p) => p.wishlistId !== id),
+    }));
+  }
+
+  const placedCollectionMap = useMemo(() => {
+    const m = new Map<number, number>();
+    for (const p of room.placements) {
+      if (p.source === "collection" && p.gameId != null) m.set(p.gameId, p.shelf);
+    }
+    return m;
+  }, [room.placements]);
+
+  const placedWishlistMap = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const p of room.placements) {
+      if (p.source === "wishlist" && p.wishlistId) m.set(p.wishlistId, p.shelf);
+    }
+    return m;
+  }, [room.placements]);
+
+  const filteredCollection = useMemo(() => {
+    const q = drawerQuery.trim().toLowerCase();
+    return games.filter(
+      (g) => !q || `${g.title} ${g.platform ?? ""} ${g.genre ?? ""}`.toLowerCase().includes(q),
+    );
+  }, [games, drawerQuery]);
+
+  const filteredWishlist = useMemo(() => {
+    const q = drawerQuery.trim().toLowerCase();
+    return room.wishlist.filter(
+      (w) => !q || `${w.title} ${w.platform}`.toLowerCase().includes(q),
+    );
+  }, [room.wishlist, drawerQuery]);
+
+  const inspectingMediaInfo = inspectingItem
+    ? physicalMediaInfo(inspectingItem.spec.key)
+    : null;
+  const inspectingMediaVerb =
+    inspectingMediaInfo?.kind === "disc" || inspectingMediaInfo?.kind === "umd"
+      ? "disco"
+      : inspectingMediaInfo?.kind === "card"
+        ? "cartão"
+        : "cartucho";
+
+  return (
+    <div className="pt-3">
+      {/* Cabeçalho */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-[family-name:var(--font-display)] flex items-center gap-2 text-2xl font-extrabold">
+            <BookOpen size={24} style={{ color: ledSpec.color }} /> Meu Quarto 3D
+          </h2>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">
+            Estante 3D em madeira escura com LED · organize livremente nas tábuas, pegue na mão, abra e tire o disco/cartucho.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              handleCloseInspection();
+              setPendingNew(null);
+              window.localStorage.removeItem("mjz.room3d.boxroom.v3");
+              setRoom((prev) => {
+                const fresh = loadRoomState(games);
+                return {
+                  ...fresh,
+                  wishlist: prev.wishlist,
+                  led: prev.led,
+                  ledOn: prev.ledOn,
+                  bookcaseCount: prev.bookcaseCount,
+                  shelfCount: prev.shelfCount,
+                  shelfLabels: prev.shelfLabels,
+                  shelfDividers: prev.shelfDividers,
+                  wallPosters: prev.wallPosters,
+                  roomBrightness: prev.roomBrightness,
+                  ledBrightness: prev.ledBrightness,
+                  pcWallpaperUrl: prev.pcWallpaperUrl,
+                  pcGlowColor: prev.pcGlowColor,
+                  pcShowTaskbar: prev.pcShowTaskbar,
+                };
+              });
+              setRoomToast("Estante reorganizada sem sobreposições!");
+            }}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3.5 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)] sm:text-sm"
+          >
+            <Layers size={15} /> Reorganizar estante
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleToggleFullscreen()}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3.5 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)] sm:text-sm"
+          >
+            {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            {isFullscreen ? "Sair da tela cheia" : "Tela cheia"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              handleCloseInspection();
+              setDrawerTab("collection");
+              setDrawerOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-2 text-xs font-extrabold text-[var(--on-accent)] shadow-md sm:text-sm"
+          >
+            <Plus size={15} /> Guardar jogo / Quero zerar
+          </button>
+        </div>
+      </div>
+
+      {/* Barra de iluminação LED + expansão de estantes/prateleiras + câmera livre */}
+      <div className="mt-3 space-y-2 rounded-2xl bg-[var(--surface)] px-3.5 py-2.5 ring-1 ring-[var(--border)]/50">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRoom((r) => ({ ...r, ledOn: !r.ledOn }))}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold transition ${
+                room.ledOn
+                  ? "bg-white/12 text-[var(--text)] ring-1 ring-white/25"
+                  : "bg-[var(--surface-2)] text-[var(--dim)]"
+              }`}
+            >
+              <Lightbulb size={14} style={{ color: room.ledOn ? ledSpec.color : undefined }} />
+              LED {room.ledOn ? "ligado" : "desligado"}
+            </button>
+            <div className="flex items-center gap-1.5">
+              {ROOM_LEDS.map((led) => (
+                <button
+                  key={led.key}
+                  type="button"
+                  title={`LED: ${led.label}`}
+                  aria-label={`LED ${led.label}`}
+                  onClick={() =>
+                    setRoom((r) => ({ ...r, led: led.key as RoomLedKey, ledOn: true }))
+                  }
+                  className={`h-5 w-5 rounded-full transition ${
+                    room.led === led.key && room.ledOn
+                      ? "scale-115 ring-2 ring-white ring-offset-2 ring-offset-[var(--surface)]"
+                      : "opacity-70 hover:opacity-100"
+                  }`}
+                  style={{
+                    backgroundColor: led.color,
+                    boxShadow:
+                      room.led === led.key && room.ledOn ? `0 0 10px ${led.color}` : undefined,
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+
+          {/* Regulagem de iluminação do quarto + intensidade do LED */}
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-bold text-[var(--text)]">
+              <Sun size={13} className="text-[#ffd166]" />
+              <span className="text-[var(--dim)]">Luz quarto:</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={room.roomBrightness}
+                onChange={(e) =>
+                  setRoom((r) => ({ ...r, roomBrightness: Number(e.target.value) }))
+                }
+                className="h-1.5 w-20 cursor-pointer accent-[#ffb627]"
+              />
+              <span className="min-w-[2.1rem] text-right font-extrabold">
+                {room.roomBrightness}%
+              </span>
+            </label>
+
+            <label className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-bold text-[var(--text)]">
+              <Lightbulb size={13} style={{ color: ledSpec.color }} />
+              <span className="text-[var(--dim)]">Brilho LED:</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={room.ledBrightness}
+                onChange={(e) =>
+                  setRoom((r) => ({ ...r, ledBrightness: Number(e.target.value), ledOn: true }))
+                }
+                className="h-1.5 w-16 cursor-pointer accent-[#ffb627]"
+              />
+              <span className="min-w-[2.1rem] text-right font-extrabold">
+                {room.ledBrightness}%
+              </span>
+            </label>
+          </div>
+
+          {/* Expansão futura: adicionar/remover prateleiras e estantes no quarto! */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] px-2 py-1 text-xs font-bold text-[var(--text)]">
+              <span className="px-1 text-[11px] text-[var(--dim)]">Prateleiras:</span>
+              <button
+                type="button"
+                title="Remover prateleira"
+                disabled={room.shelfCount <= MIN_SHELF_COUNT}
+                onClick={() => handleChangeShelfCount(-1)}
+                className="rounded-full bg-[var(--surface)] p-1 hover:text-[var(--accent)] disabled:opacity-35"
+              >
+                <Minus size={12} />
+              </button>
+              <span className="min-w-[1.2rem] text-center font-extrabold">{room.shelfCount}</span>
+              <button
+                type="button"
+                title="Adicionar mais uma prateleira"
+                disabled={room.shelfCount >= MAX_SHELF_COUNT}
+                onClick={() => handleChangeShelfCount(1)}
+                className="rounded-full bg-[var(--accent)] p-1 text-[var(--on-accent)] disabled:opacity-35"
+              >
+                <Plus size={12} />
+              </button>
+            </div>
+
+            <div className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] px-2 py-1 text-xs font-bold text-[var(--text)]">
+              <span className="px-1 text-[11px] text-[var(--dim)]">Estantes:</span>
+              <button
+                type="button"
+                title="Remover estante extra"
+                disabled={room.bookcaseCount <= MIN_BOOKCASE_COUNT}
+                onClick={() => handleChangeBookcaseCount(-1)}
+                className="rounded-full bg-[var(--surface)] p-1 hover:text-[var(--accent)] disabled:opacity-35"
+              >
+                <Minus size={12} />
+              </button>
+              <span className="min-w-[1.2rem] text-center font-extrabold">
+                {room.bookcaseCount}
+              </span>
+              <button
+                type="button"
+                title="Adicionar nova estante no quarto"
+                disabled={room.bookcaseCount >= MAX_BOOKCASE_COUNT}
+                onClick={() => handleChangeBookcaseCount(1)}
+                className="rounded-full bg-[var(--accent)] p-1 text-[var(--on-accent)] disabled:opacity-35"
+              >
+                <Plus size={12} />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)]/40 pt-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {room.bookcaseCount > 1 &&
+              Array.from({ length: room.bookcaseCount }, (_, bc) => (
+                <button
+                  key={`bc-${bc}`}
+                  type="button"
+                  onClick={() => handleFocusShelf("all", bc)}
+                  className={`rounded-full px-2.5 py-1 text-xs font-extrabold transition ${
+                    activeBookcase === bc
+                      ? "bg-white/18 text-[var(--text)] ring-1 ring-[var(--accent)]"
+                      : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  {getBookcaseLabel(bc)}
+                </button>
+              ))}
+
+            <button
+              type="button"
+              onClick={() => handleFocusShelf("all")}
+              className={`rounded-full px-2.5 py-1 text-xs font-bold transition ${
+                activeFocus === "all"
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                  : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+              }`}
+            >
+              Estante toda
+            </button>
+            {Array.from({ length: room.shelfCount }, (_, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => handleFocusShelf(idx)}
+                className={`rounded-full px-2.5 py-1 text-xs font-bold transition ${
+                  activeFocus === idx
+                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                    : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+                }`}
+              >
+                P{idx + 1}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              title="Subir altura da câmera (tecla E ou Espaço)"
+              aria-label="Subir câmera"
+              onClick={() => controllerRef.current?.moveHeightStep(0.32)}
+              className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-bold text-[var(--text)] hover:ring-1 hover:ring-[var(--accent)]"
+            >
+              <ArrowUp size={13} /> Subir
+            </button>
+            <button
+              type="button"
+              title="Descer altura da câmera (tecla Q ou Shift)"
+              aria-label="Descer câmera"
+              onClick={() => controllerRef.current?.moveHeightStep(-0.32)}
+              className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-bold text-[var(--text)] hover:ring-1 hover:ring-[var(--accent)]"
+            >
+              <ArrowDown size={13} /> Descer
+            </button>
+            <button
+              type="button"
+              title="Andar pra frente"
+              aria-label="Aproximar câmera"
+              onClick={() => controllerRef.current?.zoomStep(-0.45)}
+              className="ml-1 rounded-full bg-[var(--surface-2)] p-1.5 text-[var(--text)] hover:ring-1 hover:ring-[var(--accent)]"
+            >
+              <ZoomIn size={14} />
+            </button>
+            <button
+              type="button"
+              title="Andar pra trás"
+              aria-label="Afastar câmera"
+              onClick={() => controllerRef.current?.zoomStep(0.45)}
+              className="rounded-full bg-[var(--surface-2)] p-1.5 text-[var(--text)] hover:ring-1 hover:ring-[var(--accent)]"
+            >
+              <ZoomOut size={14} />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Aviso quando o usuário está posicionando um jogo novo na estante */}
+      {pendingNew && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#ffb627]/15 px-4 py-2.5 text-sm font-bold text-[#ffd166] ring-1 ring-[#ffb627]/50">
+          <span className="flex items-center gap-2">
+            <Hand size={16} />
+            Clica em qualquer ponto de qualquer prateleira pra colocar “{pendingNew.title}” ({POSE_LABELS[pendingNew.preset]})!
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setPendingNew((p) =>
+                  p ? { ...p, preset: nextPosePreset(p.preset) } : null,
+                )
+              }
+              className="rounded-full bg-[#ffb627] px-3 py-1 text-xs font-extrabold text-[#141a38]"
+            >
+              Pose: {POSE_LABELS[pendingNew.preset]}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingNew(null)}
+              className="rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* VIEWPORT 3D THREE.JS (BOXROOM) — suporta Fullscreen completo com todos os menus dentro! */}
+      <div
+        ref={viewportRef}
+        className={`relative overflow-hidden bg-[#0c090a] shadow-2xl ${
+          isFullscreen
+            ? "fixed inset-0 z-50 h-screen w-screen rounded-none border-0"
+            : "mt-3 h-[580px] rounded-3xl border border-white/12 sm:h-[650px]"
+        }`}
+      >
+        {webglError ? (
+          <div className="flex h-full items-center justify-center p-6 text-center text-sm font-semibold text-white/80">
+            {webglError}
+          </div>
+        ) : (
+          <div ref={mountRef} className="h-full w-full" />
+        )}
+
+        {/* HUD topo esquerdo */}
+        {!inspectingItem && (
+          <div className="pointer-events-none absolute top-3 left-3 z-20 flex max-w-[68%] items-center gap-1.5 rounded-full bg-black/65 px-3 py-1.5 text-[11px] font-bold text-white/90 ring-1 ring-white/15 backdrop-blur-sm">
+            <Compass size={13} className="shrink-0" style={{ color: ledSpec.color }} />
+            <span className="truncate">
+              WASD anda · Arraste fundo olha 360° · Clique prateleira (texto/divisória), parede (pôster arrastável) ou tela do PC
+            </span>
+          </div>
+        )}
+
+        {/* Controles rápidos topo direito (sempre acessíveis, inclusive em Tela Cheia!) */}
+        {!inspectingItem && (
+          <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
+            <span className="pointer-events-none hidden rounded-full bg-black/60 px-3 py-1.5 text-[11px] font-bold text-white/85 ring-1 ring-white/15 backdrop-blur-sm sm:inline-block">
+              {sceneItems.length} {sceneItems.length === 1 ? "jogo" : "jogos"}
+            </span>
+            {isFullscreen && (
+              <>
+                <button
+                  type="button"
+                  title="Ajustar iluminação do quarto"
+                  onClick={() => setFsLightingOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1.5 text-[11px] font-bold text-[#ffd166] ring-1 ring-white/20 backdrop-blur-sm hover:bg-black/85"
+                >
+                  <Sun size={13} /> Luz
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerTab("collection");
+                    setDrawerOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-2.5 py-1.5 text-[11px] font-extrabold text-[#141a38] shadow"
+                >
+                  <Plus size={13} /> Guardar jogo
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              title={isFullscreen ? "Sair da tela cheia (Esc)" : "Expandir Quarto 3D em tela cheia"}
+              onClick={() => void handleToggleFullscreen()}
+              className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1.5 text-[11px] font-bold text-white ring-1 ring-white/20 backdrop-blur-sm hover:bg-black/90"
+            >
+              {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              <span className="hidden sm:inline">{isFullscreen ? "Sair" : "Tela cheia"}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Painel rápido de iluminação dentro do modo Tela Cheia */}
+        {isFullscreen && fsLightingOpen && !inspectingItem && (
+          <div className="absolute top-13 right-3 z-30 w-64 space-y-2.5 rounded-2xl bg-[#120c09]/92 p-3.5 text-xs text-white shadow-2xl ring-1 ring-white/20 backdrop-blur-md">
+            <div className="flex items-center justify-between">
+              <span className="font-extrabold">Iluminação do quarto</span>
+              <button
+                type="button"
+                onClick={() => setFsLightingOpen(false)}
+                className="rounded-full p-1 text-white/60 hover:text-white"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <label className="block space-y-1">
+              <div className="flex justify-between text-[11px] text-white/75">
+                <span>Luz ambiente do quarto</span>
+                <span className="font-extrabold text-[#ffd166]">{room.roomBrightness}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={room.roomBrightness}
+                onChange={(e) =>
+                  setRoom((r) => ({ ...r, roomBrightness: Number(e.target.value) }))
+                }
+                className="w-full cursor-pointer accent-[#ffb627]"
+              />
+            </label>
+            <label className="block space-y-1">
+              <div className="flex justify-between text-[11px] text-white/75">
+                <span>Brilho do LED da estante</span>
+                <span className="font-extrabold text-[#ffd166]">{room.ledBrightness}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={room.ledBrightness}
+                onChange={(e) =>
+                  setRoom((r) => ({ ...r, ledBrightness: Number(e.target.value), ledOn: true }))
+                }
+                className="w-full cursor-pointer accent-[#ffb627]"
+              />
+            </label>
+            <div className="flex items-center justify-between pt-1">
+              <button
+                type="button"
+                onClick={() => setRoom((r) => ({ ...r, ledOn: !r.ledOn }))}
+                className="rounded-full bg-white/12 px-2.5 py-1 text-[11px] font-bold"
+              >
+                LED {room.ledOn ? "ligado" : "desligado"}
+              </button>
+              <div className="flex items-center gap-1">
+                {ROOM_LEDS.map((led) => (
+                  <button
+                    key={led.key}
+                    type="button"
+                    onClick={() =>
+                      setRoom((r) => ({ ...r, led: led.key as RoomLedKey, ledOn: true }))
+                    }
+                    className={`h-4 w-4 rounded-full ${
+                      room.led === led.key && room.ledOn ? "ring-2 ring-white" : "opacity-70"
+                    }`}
+                    style={{ backgroundColor: led.color }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Tooltip flutuante seguindo o mouse ao mirar numa caixinha */}
+        {hoverInfo && !inspectingItem && !pendingNew && (
+          <div
+            className="pointer-events-none absolute z-30 flex items-center gap-1.5 rounded-full bg-[#120c09]/95 px-3 py-1 text-xs font-bold whitespace-nowrap text-white shadow-xl ring-1 ring-white/20"
+            style={{
+              left: Math.min(Math.max(12, hoverInfo.screenX + 14), 680),
+              top: Math.max(44, hoverInfo.screenY - 34),
+            }}
+          >
+            <span
+              className="h-2 w-2 rounded-full"
+              style={{ backgroundColor: hoverInfo.badgeColor }}
+            />
+            <span>{hoverInfo.title}</span>
+            {hoverInfo.platform && (
+              <span className="text-white/60">· {hoverInfo.platform}</span>
+            )}
+            <span className="text-[#ffb627]">
+              · arraste pra mover · clique pra pegar
+            </span>
+          </div>
+        )}
+
+        {/* HUD FLUTUANTE DO MODO "NA MÃO EM PRIMEIRA PESSOA" (sobre a própria cena Three.js!) */}
+        {inspectingItem && (
+          <>
+            <div className="absolute top-3 left-3 right-3 z-30 flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2 rounded-2xl bg-[#120c09]/85 px-3.5 py-2 text-white ring-1 ring-white/15 backdrop-blur-md">
+                <span
+                  className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold text-[#141a38] uppercase"
+                  style={{ backgroundColor: inspectingItem.badgeColor }}
+                >
+                  {inspectingItem.badge}
+                </span>
+                <div className="min-w-0">
+                  <p className="font-[family-name:var(--font-display)] truncate text-sm font-extrabold">
+                    {inspectingItem.title}
+                  </p>
+                  <p className="truncate text-[11px] text-white/65">
+                    {inspectingItem.platform ? `${inspectingItem.platform} · ` : ""}
+                    {handMediaPulled
+                      ? `Arrasta pra girar o ${inspectingMediaVerb} 3D (frente e verso)`
+                      : handCaseOpen
+                        ? `Caixinha aberta · clica no ${inspectingMediaVerb} ou no botão abaixo pra tirar`
+                        : "Arrasta a caixinha pra girar 360° na mão"}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseInspection}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-extrabold text-[#141a38] shadow-lg"
+              >
+                <X size={14} /> Devolver pra estante
+              </button>
+            </div>
+
+            <div className="absolute inset-x-3 bottom-3 z-30 mx-auto max-w-2xl space-y-2 rounded-2xl bg-[#120c09]/88 p-3 text-white shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleToggleHandCase}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-extrabold transition sm:text-sm ${
+                    handCaseOpen
+                      ? "bg-white text-[#141a38]"
+                      : "bg-[#ffb627] text-[#141a38] shadow"
+                  }`}
+                >
+                  <PackageOpen size={15} />
+                  {handCaseOpen ? "Fechar caixinha" : "Abrir caixinha"}
+                </button>
+
+                {handCaseOpen &&
+                  ((inspectingItem.discCount ?? 1) >= 2 ? (
+                    Array.from({ length: inspectingItem.discCount ?? 1 }, (_, dIdx) => {
+                      const active = handMediaPulled && handPulledDiscIndex === dIdx;
+                      return (
+                        <button
+                          key={`disc-${dIdx}`}
+                          type="button"
+                          onClick={() => handleToggleHandMedia(dIdx)}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-extrabold transition sm:text-sm ${
+                            active
+                              ? "bg-emerald-400 text-[#0c1a12]"
+                              : "bg-white/15 text-white ring-1 ring-white/30 hover:bg-white/25"
+                          }`}
+                        >
+                          <Disc3 size={14} />
+                          {active ? `Guardar Disco ${dIdx + 1}` : `Tirar Disco ${dIdx + 1}`}
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleHandMedia(0)}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-extrabold transition sm:text-sm ${
+                        handMediaPulled
+                          ? "bg-emerald-400 text-[#0c1a12]"
+                          : "bg-white/15 text-white ring-1 ring-white/30 hover:bg-white/25"
+                      }`}
+                    >
+                      <Disc3 size={15} />
+                      {handMediaPulled
+                        ? `Colocar ${inspectingMediaVerb} de volta`
+                        : `Tirar ${inspectingMediaVerb} da caixinha`}
+                    </button>
+                  ))}
+
+                {!handCaseOpen && (
+                  <button
+                    type="button"
+                    onClick={() => controllerRef.current?.resetHandRotation()}
+                    className="inline-flex items-center gap-1 rounded-full bg-white/12 px-3 py-2 text-xs font-bold text-white/90 ring-1 ring-white/20 hover:bg-white/20"
+                  >
+                    <RotateCcw size={13} /> Centralizar
+                  </button>
+                )}
+
+                {(inspectingItem.spec.key === "ps1" || inspectingItem.spec.key === "ps2") && (
+                  <div className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-1 text-[11px] font-bold text-white/85 ring-1 ring-white/15">
+                    <span className="px-1 text-white/60">
+                      {inspectingItem.spec.key === "ps1" ? "CDs:" : "DVDs:"}
+                    </span>
+                    {(inspectingItem.spec.key === "ps1" ? [1, 2, 3, 4] : [1, 2]).map((n) => (
+                      <button
+                        key={`cnt-${n}`}
+                        type="button"
+                        onClick={() => handleSetInspectedDiscCount(n)}
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold transition ${
+                          (inspectingItem.discCount ?? 1) === n
+                            ? "bg-[#ffb627] text-[#141a38]"
+                            : "text-white/75 hover:bg-white/15"
+                        }`}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Ajuste de posição / ângulo na prateleira + remover da estante */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="mr-1 text-[11px] font-bold text-white/60">Na prateleira:</span>
+                  {(["spine", "angled", "front", "flat"] as ShelfPosePreset[]).map((preset) => {
+                    const active = detectPosePreset(inspectingItem.placement) === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => applyPosePresetToInspected(preset)}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                          active
+                            ? "bg-[#ffb627] text-[#141a38]"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {POSE_LABELS[preset]}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    title="Girar -15° na prateleira"
+                    onClick={() => nudgeInspectedAngle(-Math.PI / 12)}
+                    className="rounded-full bg-white/10 p-1 text-white/80 hover:bg-white/20"
+                  >
+                    <RotateCcw size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Girar +15° na prateleira"
+                    onClick={() => nudgeInspectedAngle(Math.PI / 12)}
+                    className="rounded-full bg-white/10 p-1 text-white/80 hover:bg-white/20"
+                  >
+                    <RotateCw size={12} />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={removeInspectedFromShelf}
+                  className="inline-flex items-center gap-1 rounded-full bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-200 ring-1 ring-rose-400/30 hover:bg-rose-500/35"
+                >
+                  <Trash2 size={12} /> Tirar da estante
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* Toast discreto */}
+        {roomToast && !inspectingItem && (
+          <div className="pointer-events-none absolute bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-full bg-[#120c09]/95 px-4 py-2 text-xs font-bold text-[#ffd166] shadow-xl ring-1 ring-[#ffb627]/50">
+            {roomToast}
+          </div>
+        )}
+
+        {/* MODAL INTERATIVO DA PRATELEIRA: Escrever texto / Colocar divisória */}
+        {shelfDialog && (
+          <div
+            className="absolute inset-0 z-40 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+            onClick={() => setShelfDialog(null)}
+          >
+            <div
+              className="w-full max-w-md space-y-3 rounded-3xl bg-[#15131f] p-4 text-white shadow-2xl ring-1 ring-white/15"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-[family-name:var(--font-display)] text-base font-extrabold">
+                    {getBookcaseLabel(shelfDialog.bookcase)} · Prateleira P{shelfDialog.shelf + 1}
+                  </h3>
+                  <p className="text-[11px] text-white/60">
+                    Escreva uma plaquinha na frente da tábua ou adicione uma divisória 3D.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShelfDialog(null)}
+                  className="rounded-full bg-white/10 p-1.5 text-white/70 hover:text-white"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {!shelfDialog.editingLabelId && !shelfDialog.editingDividerId && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "label" } : null))}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                      shelfDialog.tab === "label"
+                        ? "bg-[#ffb627] text-[#141a38]"
+                        : "bg-white/10 text-white/75 hover:bg-white/15"
+                    }`}
+                  >
+                    <Type size={14} /> Escrever na prateleira
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "divider" } : null))}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                      shelfDialog.tab === "divider"
+                        ? "bg-[#ffb627] text-[#141a38]"
+                        : "bg-white/10 text-white/75 hover:bg-white/15"
+                    }`}
+                  >
+                    <Columns2 size={14} /> Colocar divisória
+                  </button>
+                </div>
+              )}
+
+              {shelfDialog.tab === "label" ? (
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-white/70">
+                      Texto da plaquinha
+                    </label>
+                    <input
+                      type="text"
+                      autoFocus
+                      maxLength={36}
+                      value={labelTextInput}
+                      onChange={(e) => setLabelTextInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleSaveShelfLabel();
+                      }}
+                      placeholder="Ex.: Jogos de PS2, Clássicos PS1, Favoritos..."
+                      className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-2 text-sm text-white outline-none focus:border-[#ffb627]"
+                    />
+                  </div>
+
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-bold text-white/70">Estilo da plaquinha:</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {LABEL_STYLES.map((st) => (
+                        <button
+                          key={st.key}
+                          type="button"
+                          onClick={() => setLabelStyleInput(st.key)}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                            labelStyleInput === st.key
+                              ? "bg-white text-[#141a38]"
+                              : "bg-white/10 text-white/80 hover:bg-white/15"
+                          }`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: st.swatch }}
+                          />
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-bold text-white/70">Posição na tábua:</p>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(
+                        [
+                          ["click", "Onde cliquei"],
+                          ["left", "Esquerda"],
+                          ["center", "Centro"],
+                          ["right", "Direita"],
+                        ] as const
+                      ).map(([k, lbl]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setLabelAlign(k)}
+                          className={`rounded-lg py-1.5 text-[11px] font-bold ${
+                            labelAlign === k
+                              ? "bg-[#ffb627] text-[#141a38]"
+                              : "bg-white/10 text-white/75"
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    {shelfDialog.editingLabelId ? (
+                      <button
+                        type="button"
+                        onClick={handleDeleteShelfLabel}
+                        className="inline-flex items-center gap-1 rounded-xl bg-rose-500/20 px-3 py-2 text-xs font-bold text-rose-200 ring-1 ring-rose-400/30 hover:bg-rose-500/35"
+                      >
+                        <Trash2 size={13} /> Remover
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      disabled={!labelTextInput.trim()}
+                      onClick={handleSaveShelfLabel}
+                      className="rounded-xl bg-[#ffb627] px-4 py-2 text-xs font-extrabold text-[#141a38] disabled:opacity-40"
+                    >
+                      {shelfDialog.editingLabelId ? "Salvar plaquinha" : "Colocar plaquinha"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-bold text-white/70">
+                      Material da divisória 3D:
+                    </p>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {DIVIDER_STYLES.map((st) => (
+                        <button
+                          key={st.key}
+                          type="button"
+                          onClick={() => setDividerStyleInput(st.key)}
+                          className={`rounded-xl py-2 text-xs font-bold transition ${
+                            dividerStyleInput === st.key
+                              ? "bg-[#ffb627] text-[#141a38]"
+                              : "bg-white/10 text-white/80 hover:bg-white/15"
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <p className="rounded-xl bg-white/6 px-3 py-2 text-[11px] text-white/70">
+                    As caixinhas de jogos encostam na divisória sem atravessar. Depois de colocar, você pode arrastar a divisória pro lado ou clicar nela pra remover.
+                  </p>
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    {shelfDialog.editingDividerId ? (
+                      <button
+                        type="button"
+                        onClick={handleDeleteShelfDivider}
+                        className="inline-flex items-center gap-1 rounded-xl bg-rose-500/20 px-3 py-2 text-xs font-bold text-rose-200 ring-1 ring-rose-400/30 hover:bg-rose-500/35"
+                      >
+                        <Trash2 size={13} /> Remover divisória
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleSaveShelfDivider}
+                      className="rounded-xl bg-[#ffb627] px-4 py-2 text-xs font-extrabold text-[#141a38]"
+                    >
+                      {shelfDialog.editingDividerId ? "Salvar divisória" : "Colocar divisória aqui"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* MODAL INTERATIVO DA PAREDE: Colocar / Editar pôster ou quadro iluminado */}
+        {posterDialog && (
+          <div
+            className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+            onClick={() => setPosterDialog(null)}
+          >
+            <div
+              className="max-h-[90%] w-full max-w-md space-y-3 overflow-y-auto rounded-3xl bg-[#15131f] p-4 text-white shadow-2xl ring-1 ring-white/15"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-base font-extrabold">
+                    <Frame size={16} className="text-[#ffb627]" />
+                    {posterDialog.editingPosterId ? "Editar pôster / quadro" : "Colocar pôster na parede"}
+                  </h3>
+                  <p className="text-[11px] text-white/60">
+                    {WALL_NAMES[posterDialog.wall]} · digite o tema pra IA buscar ou gerar a arte!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPosterDialog(null)}
+                  className="rounded-full bg-white/10 p-1.5 text-white/70 hover:text-white"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <input
+                  type="text"
+                  autoFocus
+                  value={posterQuery}
+                  onChange={(e) => setPosterQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleSearchPosterArt();
+                  }}
+                  placeholder="O que quer no pôster? (ex.: Resident Evil 2, God of War, Zelda…)"
+                  className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-2 text-sm text-white outline-none focus:border-[#ffb627]"
+                />
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={posterSearching}
+                    onClick={() => void handleSearchPosterArt()}
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#ffb627] px-3 py-1.5 text-xs font-extrabold text-[#141a38] disabled:opacity-55"
+                  >
+                    <Sparkles size={13} />
+                    {posterSearching ? "Buscando IA..." : "Buscar arte com IA"}
+                  </button>
+                  <input
+                    ref={posterFileRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => void handlePosterFileUpload(e.target.files?.[0] ?? null)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => posterFileRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white/90 hover:bg-white/15"
+                  >
+                    <ImagePlus size={13} /> Subir foto
+                  </button>
+                </div>
+
+                {posterResults.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-bold text-white/65">
+                      {posterResults.length} opções encontradas (tratamento HD automático ao salvar):
+                    </p>
+                    <div className="grid max-h-56 grid-cols-3 gap-1.5 overflow-y-auto pr-1">
+                      {posterResults.map((r) => (
+                        <button
+                          key={r.url}
+                          type="button"
+                          onClick={() => setPosterImageUrl(r.url)}
+                          className={`aspect-[3/4] overflow-hidden rounded-lg bg-black/40 ring-2 transition ${
+                            posterImageUrl === r.url
+                              ? "ring-[#ffb627]"
+                              : "ring-transparent hover:ring-white/40"
+                          }`}
+                        >
+                          <img
+                            src={r.url}
+                            alt={r.label}
+                            className="h-full w-full object-cover"
+                            referrerPolicy="no-referrer"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <input
+                  type="url"
+                  value={posterImageUrl.startsWith("data:") ? "" : posterImageUrl}
+                  onChange={(e) => setPosterImageUrl(e.target.value)}
+                  placeholder="Ou cola link da imagem (deixe vazio pra gerar arte com o texto)"
+                  className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-1.5 text-xs text-white outline-none focus:border-[#ffb627]"
+                />
+                {posterError && <p className="text-[11px] font-semibold text-amber-300">{posterError}</p>}
+              </div>
+
+              {/* Tamanho do pôster / quadro */}
+              <div>
+                <p className="mb-1.5 text-[11px] font-bold text-white/70">Tamanho:</p>
+                <div className="grid grid-cols-4 gap-1">
+                  {(["small", "medium", "large", "wide"] as PosterSizeKey[]).map((sk) => (
+                    <button
+                      key={sk}
+                      type="button"
+                      onClick={() => setPosterSize(sk)}
+                      className={`rounded-lg py-1.5 text-[11px] font-bold ${
+                        posterSize === sk
+                          ? "bg-[#ffb627] text-[#141a38]"
+                          : "bg-white/10 text-white/75"
+                      }`}
+                    >
+                      {POSTER_SIZES[sk].label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Moldura + Iluminação dedicada do pôster */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/6 p-2.5">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPosterFramed((v) => !v)}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                      posterFramed
+                        ? "bg-white text-[#141a38]"
+                        : "bg-white/10 text-white/75"
+                    }`}
+                  >
+                    {posterFramed ? "Quadro c/ moldura" : "Pôster sem moldura"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPosterLit((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                      posterLit
+                        ? "bg-[#ffb627]/25 text-[#ffd166] ring-1 ring-[#ffb627]/50"
+                        : "bg-white/10 text-white/65"
+                    }`}
+                  >
+                    <Lightbulb size={12} /> {posterLit ? "Iluminado" : "Sem luz"}
+                  </button>
+                </div>
+
+                {posterLit && (
+                  <div className="flex items-center gap-1">
+                    {ROOM_LEDS.map((led) => (
+                      <button
+                        key={led.key}
+                        type="button"
+                        title={`Cor da luz: ${led.label}`}
+                        onClick={() => setPosterLightColor(led.color)}
+                        className={`h-4 w-4 rounded-full ${
+                          posterLightColor === led.color ? "scale-115 ring-2 ring-white" : "opacity-70"
+                        }`}
+                        style={{ backgroundColor: led.color }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                {posterDialog.editingPosterId ? (
+                  <button
+                    type="button"
+                    onClick={handleDeleteWallPoster}
+                    className="inline-flex items-center gap-1 rounded-xl bg-rose-500/20 px-3 py-2 text-xs font-bold text-rose-200 ring-1 ring-rose-400/30 hover:bg-rose-500/35"
+                  >
+                    <Trash2 size={13} /> Remover pôster
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <button
+                  type="button"
+                  disabled={posterSavingHd}
+                  onClick={() => void handleSaveWallPoster()}
+                  className="rounded-xl bg-[#ffb627] px-4 py-2 text-xs font-extrabold text-[#141a38] disabled:opacity-60"
+                >
+                  {posterSavingHd
+                    ? "Tratando em HD..."
+                    : posterDialog.editingPosterId
+                      ? "Salvar pôster HD"
+                      : "Pendurar na parede (HD)"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* MODAL INTERATIVO DA TELA DO PC GAMER: Papel de parede + brilho de tela ligada */}
+        {pcDialogOpen && (
+          <div
+            className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+            onClick={() => setPcDialogOpen(false)}
+          >
+            <div
+              className="max-h-[90%] w-full max-w-md space-y-3 overflow-y-auto rounded-3xl bg-[#15131f] p-4 text-white shadow-2xl ring-1 ring-white/15"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-base font-extrabold">
+                    <Monitor size={16} className="text-[#38bdf8]" />
+                    Tela do PC Gamer
+                  </h3>
+                  <p className="text-[11px] text-white/60">
+                    Escolha o papel de parede e a cor do brilho emitido pelo monitor!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPcDialogOpen(false)}
+                  className="rounded-full bg-white/10 p-1.5 text-white/70 hover:text-white"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <input
+                  type="text"
+                  autoFocus
+                  value={pcQuery}
+                  onChange={(e) => setPcQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleSearchPcWallpaper();
+                  }}
+                  placeholder="Buscar papel de parede (ex.: Cyberpunk, Zelda, Elden Ring…)"
+                  className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-2 text-sm text-white outline-none focus:border-[#38bdf8]"
+                />
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={pcSearching}
+                    onClick={() => void handleSearchPcWallpaper()}
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#38bdf8] px-3 py-1.5 text-xs font-extrabold text-[#0b1326] disabled:opacity-55"
+                  >
+                    <Sparkles size={13} />
+                    {pcSearching ? "Buscando..." : "Buscar wallpapers (IA)"}
+                  </button>
+                  <input
+                    ref={pcFileRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => void handlePcFileUpload(e.target.files?.[0] ?? null)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => pcFileRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white/90 hover:bg-white/15"
+                  >
+                    <ImagePlus size={13} /> Subir do PC/celular
+                  </button>
+                </div>
+
+                {pcResults.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-bold text-white/65">
+                      {pcResults.length} opções encontradas:
+                    </p>
+                    <div className="grid max-h-52 grid-cols-2 gap-1.5 overflow-y-auto pr-1">
+                      {pcResults.map((r) => (
+                        <button
+                          key={r.url}
+                          type="button"
+                          onClick={() => setPcDraftUrl(r.url)}
+                          className={`aspect-video overflow-hidden rounded-lg bg-black/40 ring-2 transition ${
+                            pcDraftUrl === r.url
+                              ? "ring-[#38bdf8]"
+                              : "ring-transparent hover:ring-white/40"
+                          }`}
+                        >
+                          <img
+                            src={r.url}
+                            alt={r.label}
+                            className="h-full w-full object-cover"
+                            referrerPolicy="no-referrer"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <input
+                  type="url"
+                  value={pcDraftUrl.startsWith("data:") ? "" : pcDraftUrl}
+                  onChange={(e) => setPcDraftUrl(e.target.value)}
+                  placeholder="Ou cola link direto da imagem (deixe vazio pro padrão)"
+                  className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-1.5 text-xs text-white outline-none focus:border-[#38bdf8]"
+                />
+                {pcError && <p className="text-[11px] font-semibold text-amber-300">{pcError}</p>}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/6 p-2.5">
+                <button
+                  type="button"
+                  onClick={() => setPcDraftTaskbar((v) => !v)}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                    pcDraftTaskbar
+                      ? "bg-white text-[#141a38]"
+                      : "bg-white/10 text-white/75"
+                  }`}
+                >
+                  {pcDraftTaskbar ? "Barra de tarefas ligada" : "Só papel de parede"}
+                </button>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-white/65">Brilho da tela:</span>
+                  {ROOM_LEDS.map((led) => (
+                    <button
+                      key={led.key}
+                      type="button"
+                      title={`Cor do brilho: ${led.label}`}
+                      onClick={() => setPcDraftGlow(led.color)}
+                      className={`h-4 w-4 rounded-full ${
+                        pcDraftGlow === led.color ? "scale-115 ring-2 ring-white" : "opacity-70"
+                      }`}
+                      style={{ backgroundColor: led.color }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPcDraftUrl("")}
+                  className="rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white/75 hover:bg-white/15"
+                >
+                  Papel padrão
+                </button>
+                <button
+                  type="button"
+                  disabled={pcSavingHd}
+                  onClick={() => void handleSavePcWallpaper()}
+                  className="rounded-xl bg-[#38bdf8] px-4 py-2 text-xs font-extrabold text-[#0b1326] disabled:opacity-60"
+                >
+                  {pcSavingHd ? "Tratando em HD..." : "Aplicar na tela (HD)"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Gaveta lateral: Minha coleção + Quero zerar (dentro do viewport pra funcionar em Fullscreen!) */}
+        {drawerOpen && (
+          <div
+            className={`${isFullscreen ? "absolute" : "fixed"} inset-0 z-50 flex justify-end bg-black/65 backdrop-blur-sm`}
+            onClick={() => setDrawerOpen(false)}
+          >
+          <div
+            className="flex h-full w-full max-w-md flex-col overflow-hidden bg-[var(--surface)] text-[var(--text)] shadow-2xl ring-1 ring-[var(--border)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border)]/60 px-5 py-4">
+              <div>
+                <h3 className="font-[family-name:var(--font-display)] text-lg font-extrabold">
+                  Guardar na estante 3D
+                </h3>
+                <p className="text-xs text-[var(--dim)]">
+                  Escolhe um jogo e clica em qualquer ponto da madeira pra posicionar livremente!
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                className="rounded-full bg-[var(--surface-2)] p-2 text-[var(--dim)] hover:text-[var(--text)]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 px-5 pt-3">
+              <button
+                type="button"
+                onClick={() => setDrawerTab("collection")}
+                className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                  drawerTab === "collection"
+                    ? "bg-[#ffb627] text-[#141a38]"
+                    : "bg-[var(--surface-2)] text-[var(--dim)]"
+                }`}
+              >
+                Minha coleção ({games.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerTab("wishlist")}
+                className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                  drawerTab === "wishlist"
+                    ? "bg-[#fb7185] text-[#141a38]"
+                    : "bg-[var(--surface-2)] text-[var(--dim)]"
+                }`}
+              >
+                Quero zerar ({room.wishlist.length})
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              <label className="relative block">
+                <Search
+                  size={16}
+                  className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-[var(--dim)]"
+                />
+                <input
+                  type="search"
+                  value={drawerQuery}
+                  onChange={(e) => setDrawerQuery(e.target.value)}
+                  placeholder="Filtrar jogos…"
+                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] py-2 pr-3 pl-9 text-sm outline-none focus:border-[var(--accent)]"
+                />
+              </label>
+
+              {drawerTab === "collection" ? (
+                <ul className="space-y-2">
+                  {filteredCollection.map((g) => {
+                    const placedShelf = placedCollectionMap.get(g.id);
+                    const cover = coverOf(g);
+                    const sb = sectionBadge(g.section);
+                    return (
+                      <li
+                        key={g.id}
+                        className="flex items-center gap-3 rounded-2xl bg-[var(--surface-2)]/70 p-2.5 ring-1 ring-[var(--border)]/40"
+                      >
+                        <div className="h-14 w-11 shrink-0 overflow-hidden rounded-lg bg-[#141a38]">
+                          {cover ? (
+                            <img src={cover} alt="" className="h-full w-full object-cover" />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center text-white/50">
+                              <Gamepad2 size={16} />
+                            </div>
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-bold">{g.title}</p>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--dim)]">
+                            <span
+                              className="rounded-full px-1.5 py-0.2 font-extrabold text-[#141a38]"
+                              style={{ backgroundColor: sb.color }}
+                            >
+                              {sb.label}
+                            </span>
+                            {g.platform && <span>{g.platform}</span>}
+                            {placedShelf != null && (
+                              <span className="text-emerald-400">· Já na P{placedShelf + 1}</span>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDrawerOpen(false);
+                            setPendingNew({
+                              source: "collection",
+                              gameId: g.id,
+                              title: g.title,
+                              preset: "spine",
+                            });
+                            setRoomToast(`Clica em qualquer ponto da madeira pra colocar “${g.title}”!`);
+                          }}
+                          className="shrink-0 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-extrabold text-[var(--on-accent)]"
+                        >
+                          Colocar
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <div className="space-y-4">
+                  <div className="space-y-2.5 rounded-2xl bg-[var(--surface-2)]/80 p-3.5 ring-1 ring-[var(--border)]/50">
+                    <p className="flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-[#fb7185] uppercase">
+                      <Sparkles size={14} /> Novo jogo que quero zerar
+                    </p>
+                    <input
+                      type="text"
+                      value={wishTitle}
+                      onChange={(e) => setWishTitle(e.target.value)}
+                      placeholder="Nome do jogo (ex.: Chrono Trigger, Silent Hill 2…)"
+                      className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm outline-none focus:border-[#fb7185]"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={wishPlatform}
+                        onChange={(e) => setWishPlatform(e.target.value)}
+                        placeholder="Console (ex.: SNES, PS2, Switch 2)"
+                        className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs outline-none focus:border-[#fb7185]"
+                      />
+                      <select
+                        value={wishFormat}
+                        onChange={(e) => setWishFormat(e.target.value as BoxFormatKey | "auto")}
+                        className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-xs outline-none focus:border-[#fb7185]"
+                      >
+                        <option value="auto">Caixinha automática</option>
+                        {BOX_FORMATS.map((f) => (
+                          <option key={f.key} value={f.key}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={wishSearching}
+                        onClick={() => void handleSearchWishCover()}
+                        className="inline-flex items-center gap-1 rounded-xl bg-[#ffb627] px-3 py-1.5 text-xs font-extrabold text-[#141a38] disabled:opacity-60"
+                      >
+                        <Search size={13} />
+                        {wishSearching ? "Pesquisando IA..." : "Buscar capa, contracapa e disco (IA)"}
+                      </button>
+                      <input
+                        ref={wishFileRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => void handleWishFileUpload(e.target.files?.[0] ?? null, "front")}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => wishFileRef.current?.click()}
+                        className="inline-flex items-center gap-1 rounded-xl bg-[var(--surface)] px-2.5 py-1.5 text-xs font-bold ring-1 ring-[var(--border)]"
+                      >
+                        <ImagePlus size={13} /> Subir capa
+                      </button>
+                    </div>
+
+                    {wishDiscNote && (
+                      <p className="rounded-xl bg-[#ffb627]/12 px-2.5 py-1.5 text-[11px] font-bold text-[#ffd166] ring-1 ring-[#ffb627]/35">
+                        {wishDiscNote}
+                      </p>
+                    )}
+
+                    {wishResults.length > 0 && (
+                      <div>
+                        <p className="mb-1 text-[11px] font-bold text-[var(--dim)]">Capa frontal:</p>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {wishResults.map((r) => (
+                            <button
+                              key={r.url}
+                              type="button"
+                              onClick={() => setWishCoverUrl(r.url)}
+                              className={`aspect-[3/4] overflow-hidden rounded-lg bg-black/40 ring-2 transition ${
+                                wishCoverUrl === r.url
+                                  ? "ring-[#ffb627]"
+                                  : "ring-transparent hover:ring-white/40"
+                              }`}
+                            >
+                              <img
+                                src={r.url}
+                                alt={r.label}
+                                className="h-full w-full object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <input
+                      type="url"
+                      value={wishCoverUrl}
+                      onChange={(e) => setWishCoverUrl(e.target.value)}
+                      placeholder="Link da capa frontal (ou use os botões acima)"
+                      className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs outline-none focus:border-[#fb7185]"
+                    />
+
+                    {/* Seção Contracapa: busca real + gerar com IA + upload do dispositivo + link */}
+                    <div className="space-y-2 rounded-xl bg-[var(--surface)]/70 p-2.5 ring-1 ring-[var(--border)]/50">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <p className="text-[11px] font-extrabold text-[var(--text)]">
+                          Contracapa {wishBackIsAi ? "(criada pela IA)" : ""}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={wishGeneratingBack}
+                            onClick={() => void handleGenerateAiBackCover()}
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/25 px-2 py-1 text-[11px] font-bold text-indigo-200 ring-1 ring-indigo-400/40 hover:bg-indigo-500/35 disabled:opacity-50"
+                          >
+                            <Sparkles size={11} />
+                            {wishGeneratingBack ? "Criando..." : "Criar com IA"}
+                          </button>
+                          <input
+                            ref={wishBackFileRef}
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) =>
+                              void handleWishFileUpload(e.target.files?.[0] ?? null, "back")
+                            }
+                          />
+                          <button
+                            type="button"
+                            onClick={() => wishBackFileRef.current?.click()}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2 py-1 text-[11px] font-bold ring-1 ring-[var(--border)]"
+                          >
+                            <ImagePlus size={11} /> Subir foto
+                          </button>
+                        </div>
+                      </div>
+
+                      {wishBackResults.length > 0 && (
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {wishBackResults.map((b) => (
+                            <button
+                              key={b.url}
+                              type="button"
+                              onClick={() => {
+                                setWishBackCoverUrl(b.url);
+                                setWishBackIsAi(false);
+                              }}
+                              className={`aspect-[3/4] overflow-hidden rounded-lg bg-black/40 ring-2 transition ${
+                                wishBackCoverUrl === b.url
+                                  ? "ring-[#fb7185]"
+                                  : "ring-transparent hover:ring-white/40"
+                              }`}
+                            >
+                              <img
+                                src={b.url}
+                                alt={b.label}
+                                className="h-full w-full object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {wishBackCoverUrl && (
+                        <div className="flex items-center gap-2">
+                          <img
+                            src={wishBackCoverUrl}
+                            alt="Prévia da contracapa"
+                            className="h-14 w-11 rounded-md object-cover ring-1 ring-white/20"
+                            referrerPolicy="no-referrer"
+                          />
+                          <span className="text-[11px] text-[var(--dim)]">
+                            {wishBackIsAi
+                              ? "Contracapa gerada pela IA pronta!"
+                              : "Contracapa selecionada."}
+                          </span>
+                        </div>
+                      )}
+
+                      <input
+                        type="url"
+                        value={wishBackCoverUrl.startsWith("data:") ? "" : wishBackCoverUrl}
+                        onChange={(e) => {
+                          setWishBackCoverUrl(e.target.value);
+                          setWishBackIsAi(false);
+                        }}
+                        placeholder="Ou cola link da contracapa (opcional)"
+                        className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs outline-none focus:border-[#fb7185]"
+                      />
+                    </div>
+
+                    {/* Seção Mídia / Discos (PS1 1 CD vs multi-CD · PS2 1 DVD vs 2 DVDs · imagem do disco) */}
+                    <div className="space-y-2 rounded-xl bg-[var(--surface)]/70 p-2.5 ring-1 ring-[var(--border)]/50">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <p className="flex items-center gap-1 text-[11px] font-extrabold text-[var(--text)]">
+                          <Disc3 size={12} /> Discos & Arte do CD/DVD
+                        </p>
+                        <select
+                          value={String(wishDiscCount)}
+                          onChange={(e) =>
+                            setWishDiscCount(
+                              e.target.value === "auto"
+                                ? "auto"
+                                : (Number(e.target.value) as 1 | 2 | 3 | 4),
+                            )
+                          }
+                          className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1 text-[11px] font-bold outline-none"
+                        >
+                          <option value="auto">
+                            Automático IA ({wishDetectedDiscCount}{" "}
+                            {wishDetectedDiscCount === 1 ? "disco" : "discos"})
+                          </option>
+                          <option value="1">1 disco (caixa fina/padrão)</option>
+                          <option value="2">2 discos (caixa dupla)</option>
+                          <option value="3">3 discos (PS1 dupla)</option>
+                          <option value="4">4 discos (PS1 dupla)</option>
+                        </select>
+                      </div>
+
+                      {wishDiscResults.length > 0 && (
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {wishDiscResults.map((d) => (
+                            <button
+                              key={d.url}
+                              type="button"
+                              onClick={() => setWishDiscArtUrl(d.url)}
+                              className={`aspect-square overflow-hidden rounded-full bg-black/40 ring-2 transition ${
+                                wishDiscArtUrl === d.url
+                                  ? "ring-[#ffb627]"
+                                  : "ring-transparent hover:ring-white/40"
+                              }`}
+                            >
+                              <img
+                                src={d.url}
+                                alt={d.label}
+                                className="h-full w-full object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="url"
+                          value={wishDiscArtUrl.startsWith("data:") ? "" : wishDiscArtUrl}
+                          onChange={(e) => setWishDiscArtUrl(e.target.value)}
+                          placeholder="Link da arte do CD/DVD (opcional)"
+                          className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs outline-none focus:border-[#fb7185]"
+                        />
+                        <input
+                          ref={wishDiscFileRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) =>
+                            void handleWishFileUpload(e.target.files?.[0] ?? null, "disc")
+                          }
+                        />
+                        <button
+                          type="button"
+                          onClick={() => wishDiscFileRef.current?.click()}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2 py-1.5 text-[11px] font-bold ring-1 ring-[var(--border)]"
+                        >
+                          <ImagePlus size={11} /> Foto disco
+                        </button>
+                      </div>
+                    </div>
+
+                    {wishError && (
+                      <p className="text-xs font-semibold text-rose-400">{wishError}</p>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCreateWishlistGame()}
+                      className="w-full rounded-xl bg-[#fb7185] py-2 text-xs font-extrabold text-[#141a38] shadow"
+                    >
+                      Salvar em “Quero zerar” e colocar na estante
+                    </button>
+                  </div>
+
+                  {filteredWishlist.length > 0 ? (
+                    <ul className="space-y-2">
+                      {filteredWishlist.map((w) => {
+                        const placedShelf = placedWishlistMap.get(w.id);
+                        return (
+                          <li
+                            key={w.id}
+                            className="flex items-center gap-3 rounded-2xl bg-[var(--surface-2)]/70 p-2.5 ring-1 ring-[var(--border)]/40"
+                          >
+                            <div className="h-14 w-11 shrink-0 overflow-hidden rounded-lg bg-[#141a38]">
+                              {w.coverUrl ? (
+                                <img src={w.coverUrl} alt="" className="h-full w-full object-cover" />
+                              ) : (
+                                <div className="flex h-full w-full items-center justify-center text-white/50">
+                                  <Eye size={16} />
+                                </div>
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-sm font-bold">{w.title}</p>
+                              <p className="text-[11px] text-[var(--dim)]">
+                                {w.platform || boxFormatSpec(w.boxFormat).label}
+                                {placedShelf != null ? ` · Na P${placedShelf + 1}` : ""}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDrawerOpen(false);
+                                setPendingNew({
+                                  source: "wishlist",
+                                  wishlistId: w.id,
+                                  title: w.title,
+                                  preset: "angled",
+                                });
+                                setRoomToast(`Clica em qualquer ponto da madeira pra colocar “${w.title}”!`);
+                              }}
+                              className="rounded-xl bg-[#fb7185] px-2.5 py-1.5 text-xs font-extrabold text-[#141a38]"
+                            >
+                              Colocar
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Excluir ${w.title}`}
+                              onClick={() => deleteWishlistGame(w.id)}
+                              className="rounded-xl bg-rose-500/15 p-1.5 text-rose-300 hover:bg-rose-500/30"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="text-center text-xs text-[var(--dim)]">
+                      Nenhum jogo em “Quero zerar” ainda. Adiciona acima pra guardar a caixinha 3D na estante!
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      </div>
+    </div>
+  );
+}
