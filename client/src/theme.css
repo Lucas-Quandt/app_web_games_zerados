@@ -153,6 +153,34 @@
   border-radius: 8px 14px 14px 8px;
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16);
 }
+.box3d-lid {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+  transform-origin: left center;
+  transition: transform 0.68s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes media-pop-out {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.72);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.media-pop-out {
+  animation: media-pop-out 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .box3d-lid {
+    transition: none;
+  }
+  .media-pop-out {
+    animation: none;
+  }
+}
 .box3d-front::after {
   content: "";
   position: absolute;

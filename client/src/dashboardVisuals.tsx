@@ -283,9 +283,11 @@ type ConsoleKey =
   | "ps4"
   | "ps5"
   | "psp"
+  | "ps-vita"
   | "xbox-classico"
   | "xbox-360"
   | "xbox-one"
+  | "xbox-series"
   | "nes"
   | "snes"
   | "n64"
@@ -293,7 +295,9 @@ type ConsoleKey =
   | "wii"
   | "wii-u"
   | "switch"
+  | "switch-2"
   | "game-boy"
+  | "gbc"
   | "gba"
   | "ds"
   | "3ds"
@@ -313,12 +317,15 @@ function detectConsoleKey(platform: string): ConsoleKey {
     [/ ps ?4 | playstation ?4 /, "ps4"],
     [/ ps ?3 | playstation ?3 /, "ps3"],
     [/ ps ?2 | playstation ?2 /, "ps2"],
-    [/ psp | ps ?vita | vita /, "psp"],
+    [/ ps ?vita | vita /, "ps-vita"],
+    [/ psp | playstation portable /, "psp"],
     [/ ps ?1 | psx | playstation ?1 | playstation /, "ps1"],
-    [/ xbox series | xbox one /, "xbox-one"],
+    [/ xbox series /, "xbox-series"],
+    [/ xbox one /, "xbox-one"],
     [/ xbox ?360 /, "xbox-360"],
     [/ xbox classico | xbox original /, "xbox-classico"],
     [/ xbox /, "xbox-one"],
+    [/ switch ?2 | nintendo switch ?2 /, "switch-2"],
     [/ switch /, "switch"],
     [/ wii ?u /, "wii-u"],
     [/ wii /, "wii"],
@@ -326,7 +333,8 @@ function detectConsoleKey(platform: string): ConsoleKey {
     [/ nintendo ?64 | n64 /, "n64"],
     [/ super nintendo | snes /, "snes"],
     [/ game boy advance | gba /, "gba"],
-    [/ game boy | gb | gbc /, "game-boy"],
+    [/ game boy color | gbc /, "gbc"],
+    [/ game boy | gb /, "game-boy"],
     [/ 3ds /, "3ds"],
     [/ nintendo ds | ds | nds /, "ds"],
     [/ nes | nintendinho | famicom /, "nes"],
@@ -440,12 +448,13 @@ export function PlatformConsoleArt({
         };
 
       case "psp":
+      case "ps-vita":
         return {
-          bg: "rgb(99 102 241 / 0.16)",
-          border: "rgb(129 140 248 / 0.4)",
+          bg: key === "ps-vita" ? "rgb(37 99 235 / 0.18)" : "rgb(99 102 241 / 0.16)",
+          border: key === "ps-vita" ? "rgb(59 130 246 / 0.45)" : "rgb(129 140 248 / 0.4)",
           svg: (
             <>
-              <rect x="3" y="10" width="30" height="16" rx="7.5" fill="#1e293b" stroke="#64748b" strokeWidth="1.5" />
+              <rect x="3" y="10" width="30" height="16" rx="7.5" fill={key === "ps-vita" ? "#0f172a" : "#1e293b"} stroke={key === "ps-vita" ? "#3b82f6" : "#64748b"} strokeWidth="1.5" />
               <rect x="10" y="12.5" width="16" height="11" rx="1.5" fill="#38bdf8" />
               <path d="M6.2 18h2.6M7.5 16.7v2.6" stroke="#cbd5e1" strokeWidth="1.3" />
               <circle cx="28.5" cy="17" r="1" fill="#f472b6" />
@@ -482,6 +491,7 @@ export function PlatformConsoleArt({
         };
 
       case "xbox-one":
+      case "xbox-series":
         return {
           bg: "rgb(34 197 94 / 0.16)",
           border: "rgb(34 197 94 / 0.42)",
@@ -529,17 +539,18 @@ export function PlatformConsoleArt({
         };
 
       case "switch":
+      case "switch-2":
         return {
-          bg: "rgb(239 68 68 / 0.16)",
-          border: "rgb(248 113 113 / 0.42)",
+          bg: "rgb(239 68 68 / 0.18)",
+          border: key === "switch-2" ? "rgb(239 68 68 / 0.55)" : "rgb(248 113 113 / 0.42)",
           svg: (
             <>
-              <path d="M4 13a4 4 0 0 1 4-4h2v18H8a4 4 0 0 1-4-4V13Z" fill="#0ea5e9" stroke="#0369a1" strokeWidth="1.3" />
-              <path d="M32 13a4 4 0 0 0-4-4h-2v18h2a4 4 0 0 0 4-4V13Z" fill="#ef4444" stroke="#b91c1c" strokeWidth="1.3" />
+              <path d="M4 13a4 4 0 0 1 4-4h2v18H8a4 4 0 0 1-4-4V13Z" fill={key === "switch-2" ? "#1e293b" : "#0ea5e9"} stroke={key === "switch-2" ? "#38bdf8" : "#0369a1"} strokeWidth="1.3" />
+              <path d="M32 13a4 4 0 0 0-4-4h-2v18h2a4 4 0 0 0 4-4V13Z" fill={key === "switch-2" ? "#1e293b" : "#ef4444"} stroke={key === "switch-2" ? "#ef4444" : "#b91c1c"} strokeWidth="1.3" />
               <rect x="10" y="9" width="16" height="18" fill="#0f172a" stroke="#334155" strokeWidth="1.3" />
               <rect x="12" y="11" width="12" height="14" rx="1" fill="#1e293b" />
-              <circle cx="7" cy="14" r="1.4" fill="#0f172a" />
-              <circle cx="29" cy="19" r="1.4" fill="#0f172a" />
+              <circle cx="7" cy="14" r="1.4" fill={key === "switch-2" ? "#38bdf8" : "#0f172a"} />
+              <circle cx="29" cy="19" r="1.4" fill={key === "switch-2" ? "#ef4444" : "#0f172a"} />
             </>
           ),
         };
@@ -560,13 +571,14 @@ export function PlatformConsoleArt({
         };
 
       case "game-boy":
+      case "gbc":
         return {
-          bg: "rgb(163 230 53 / 0.16)",
-          border: "rgb(148 163 184 / 0.42)",
+          bg: key === "gbc" ? "rgb(139 92 246 / 0.18)" : "rgb(163 230 53 / 0.16)",
+          border: key === "gbc" ? "rgb(167 139 250 / 0.45)" : "rgb(148 163 184 / 0.42)",
           svg: (
             <>
-              <rect x="9" y="4" width="18" height="28" rx="2.5" fill="#cbd5e1" stroke="#64748b" strokeWidth="1.5" />
-              <rect x="11.5" y="6.8" width="13" height="10" rx="1.2" fill="#84cc16" stroke="#475569" strokeWidth="1.3" />
+              <rect x="9" y="4" width="18" height="28" rx="2.5" fill={key === "gbc" ? "#7c3aed" : "#cbd5e1"} stroke={key === "gbc" ? "#4c1d95" : "#64748b"} strokeWidth="1.5" />
+              <rect x="11.5" y="6.8" width="13" height="10" rx="1.2" fill={key === "gbc" ? "#38bdf8" : "#84cc16"} stroke="#475569" strokeWidth="1.3" />
               <path d="M12 22.5h4M14 20.5v4" stroke="#1e293b" strokeWidth="1.7" />
               <circle cx="21.5" cy="23.5" r="1.4" fill="#be185d" />
               <circle cx="24" cy="21.5" r="1.4" fill="#be185d" />

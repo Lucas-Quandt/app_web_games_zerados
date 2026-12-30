@@ -17,6 +17,7 @@ import {
   Clock3,
   Crosshair,
   Crown,
+  Disc3,
   FlipHorizontal2,
   Gamepad2,
   Gem,
@@ -29,6 +30,7 @@ import {
   Link2,
   LogOut,
   Music,
+  Palette,
   Pause,
   PawPrint,
   Pencil,
@@ -62,6 +64,18 @@ import {
   type ClientArtSearch,
 } from "./artClient";
 import { startMascot3D, startMascotSpec3D } from "./mascot3d";
+import { physicalMediaInfo, startPhysicalMedia3D } from "./media3d";
+import {
+  detectDefaultShellAppearance,
+  importLabelFromFile,
+  importLabelFromUrl,
+  loadMediaOverride,
+  saveMediaOverride,
+  searchPhysicalLabelImages,
+  SHELL_COLOR_PRESETS,
+  type MediaLabelCandidate,
+  type MediaOverride,
+} from "./mediaConfig";
 import { GenreBadgeIcon, PlatformConsoleArt } from "./dashboardVisuals";
 import { GameRoomBackdrop } from "./GameRoomBackdrop";
 
@@ -416,18 +430,23 @@ const BOX_FORMATS: BoxFormatSpec[] = [
   { key: "ps3", label: "PlayStation 3", aspect: 0.79, depth: 24, radius: 10, spineBg: "#151515", spineText: "#ffffff", edge: "#222222", band: { bg: "#151515", text: "PS3", color: "#ffffff", height: "10%" } },
   { key: "ps4", label: "PlayStation 4", aspect: 0.79, depth: 24, radius: 10, spineBg: "#0a2a6b", spineText: "#ffffff", edge: "#0a2a6b", band: { bg: "#0652c5", text: "PS4", color: "#ffffff", height: "11%" } },
   { key: "ps5", label: "PlayStation 5", aspect: 0.79, depth: 24, radius: 10, spineBg: "#f4f4f6", spineText: "#111111", edge: "#e8e8ec", frame: "#f4f4f6", framePad: 2, band: { bg: "#ffffff", text: "PS5", color: "#111111", height: "11%" } },
+  { key: "psp", label: "PSP (PlayStation Portable)", aspect: 0.59, depth: 18, radius: 7, spineBg: "#15171e", spineText: "#ffffff", edge: "#1b1f29", band: { bg: "#15171e", text: "PSP", color: "#ffffff", height: "10%" } },
+  { key: "ps-vita", label: "PlayStation Vita", aspect: 0.78, depth: 16, radius: 8, spineBg: "#0652c5", spineText: "#ffffff", edge: "#0a2a6b", band: { bg: "#0652c5", text: "PS VITA", color: "#ffffff", height: "11%" } },
   { key: "xbox-classico", label: "Xbox clássico", aspect: 0.71, depth: 26, radius: 8, spineBg: "#0e5a12", spineText: "#ffffff", edge: "#0e5a12", band: { bg: "#107c10", text: "XBOX", color: "#ffffff", height: "11%" } },
   { key: "xbox-360", label: "Xbox 360", aspect: 0.71, depth: 26, radius: 8, spineBg: "#eef6ee", spineText: "#107c10", edge: "#d8e8d8", band: { bg: "#58a618", text: "XBOX 360", color: "#ffffff", height: "11%" } },
-  { key: "xbox-one", label: "Xbox One / Series", aspect: 0.79, depth: 24, radius: 10, spineBg: "#107c10", spineText: "#ffffff", edge: "#0e5a12", band: { bg: "#107c10", text: "XBOX", color: "#ffffff", height: "11%" } },
+  { key: "xbox-one", label: "Xbox One", aspect: 0.79, depth: 24, radius: 10, spineBg: "#107c10", spineText: "#ffffff", edge: "#0e5a12", band: { bg: "#107c10", text: "XBOX ONE", color: "#ffffff", height: "11%" } },
+  { key: "xbox-series", label: "Xbox Series X|S", aspect: 0.79, depth: 24, radius: 10, spineBg: "#0c4f10", spineText: "#ffffff", edge: "#0c4f10", band: { bg: "#0e5a12", text: "XBOX SERIES X|S", color: "#ffffff", height: "11%" } },
   { key: "nes", label: "NES / Nintendinho (papelão)", aspect: 0.74, depth: 34, radius: 5, spineBg: "#111111", spineText: "#ffffff", edge: "#1a1a1a", faceClass: "box-cardboard", band: { bg: "#111111", text: "Nintendo", color: "#ffffff", height: "10%", italic: true } },
-  { key: "snes", label: "Super Nintendo (papelão)", aspect: 0.72, depth: 34, radius: 5, spineBg: "#5b4fa6", spineText: "#ffffff", edge: "#3b3470", faceClass: "box-cardboard", band: { bg: "#2e2e3a", text: "SUPER NINTENDO", color: "#ffffff", height: "10%" } },
+  { key: "snes", label: "Super Nintendo (papelão horizontal)", aspect: 1.41, depth: 38, radius: 4, spineBg: "#15161b", spineText: "#ffffff", edge: "#111217", frame: "#15161b", framePad: 1.6, faceClass: "box-cardboard", band: { bg: "#15161b", text: "SUPER NINTENDO", color: "#ef4444", height: "11%" } },
   { key: "n64", label: "Nintendo 64 (papelão)", aspect: 0.74, depth: 34, radius: 5, spineBg: "#c8102e", spineText: "#ffffff", edge: "#8f0b21", faceClass: "box-cardboard", band: { bg: "#111111", text: "NINTENDO 64", color: "#ffffff", height: "10%" } },
   { key: "gamecube", label: "GameCube", aspect: 0.71, depth: 26, radius: 8, spineBg: "#23233d", spineText: "#ffffff", edge: "#23233d", band: { bg: "#23233d", text: "NINTENDO GAMECUBE", color: "#ffffff", height: "9%" } },
   { key: "wii", label: "Wii", aspect: 0.71, depth: 26, radius: 8, spineBg: "#f5f5f7", spineText: "#555b66", edge: "#e8e8ec", frame: "#f7f7f9", framePad: 2.6, band: { bg: "#f7f7f9", text: "Wii", color: "#8a8f98", height: "10%", align: "left" } },
   { key: "wii-u", label: "Wii U", aspect: 0.79, depth: 24, radius: 10, spineBg: "#009ac7", spineText: "#ffffff", edge: "#00779c", band: { bg: "#009ac7", text: "Wii U", color: "#ffffff", height: "11%" } },
   { key: "switch", label: "Nintendo Switch", aspect: 0.61, depth: 16, radius: 7, spineBg: "#e60012", spineText: "#ffffff", edge: "#b3000e", band: { bg: "#e60012", text: "NINTENDO SWITCH", color: "#ffffff", height: "9%" } },
+  { key: "switch-2", label: "Nintendo Switch 2", aspect: 0.61, depth: 16, radius: 7, spineBg: "#e60012", spineText: "#ffffff", edge: "#b3000e", frame: "#e60012", framePad: 1.8, band: { bg: "#e60012", text: "NINTENDO SWITCH 2", color: "#ffffff", height: "11%" } },
   { key: "game-boy", label: "Game Boy (papelão)", aspect: 0.98, depth: 22, radius: 5, spineBg: "#9aa0a6", spineText: "#22242a", edge: "#8b9096", frame: "#c9ccd1", framePad: 2, faceClass: "box-cardboard", band: { bg: "#c9ccd1", text: "GAME BOY", color: "#2b2f6e", height: "12%" } },
-  { key: "gba", label: "Game Boy Advance (papelão)", aspect: 0.98, depth: 22, radius: 5, spineBg: "#4b3a8f", spineText: "#ffffff", edge: "#372a6b", faceClass: "box-cardboard", band: { bg: "#4b3a8f", text: "GAME BOY ADVANCE", color: "#ffffff", height: "12%" } },
+  { key: "gbc", label: "Game Boy Color (papelão)", aspect: 0.98, depth: 22, radius: 5, spineBg: "#6d28d9", spineText: "#ffffff", edge: "#4c1d95", faceClass: "box-cardboard", band: { bg: "#5b21b6", text: "GAME BOY COLOR", color: "#fde047", height: "12%" } },
+  { key: "gba", label: "Game Boy Advance (papelão quadrado)", aspect: 1.0, depth: 32, radius: 3, spineBg: "linear-gradient(180deg, #34394b 0%, #1d202b 100%)", spineText: "#ffffff", edge: "#202430", faceClass: "box-cardboard" },
   { key: "ds", label: "Nintendo DS", aspect: 0.9, depth: 20, radius: 7, spineBg: "#1c1c22", spineText: "#ffffff", edge: "#1c1c22", band: { bg: "#1c1c22", text: "NINTENDO DS", color: "#ffffff", height: "10%" } },
   { key: "3ds", label: "Nintendo 3DS", aspect: 0.9, depth: 20, radius: 7, spineBg: "#f2f2f4", spineText: "#c8102e", edge: "#e6e6ea", frame: "#f7f7f9", framePad: 2, band: { bg: "#f7f7f9", text: "NINTENDO 3DS", color: "#d40000", height: "10%" } },
   { key: "master-system", label: "Master System (quadriculada)", aspect: 0.74, depth: 28, radius: 6, spineClass: "box-grid-master", spineText: "#d5001c", edge: "#eeeeee", frame: "#f8f8f8", framePad: 1.5, band: { className: "box-grid-master", text: "MASTER SYSTEM", color: "#d5001c", height: "13%" } },
@@ -456,11 +475,15 @@ function detectBoxFormat(platform: string | null): BoxFormatSpec {
     [/ ps ?4 | playstation ?4 /, "ps4"],
     [/ ps ?3 | playstation ?3 /, "ps3"],
     [/ ps ?2 | playstation ?2 /, "ps2"],
+    [/ ps ?vita | vita /, "ps-vita"],
+    [/ psp | playstation portable /, "psp"],
     [/ ps ?1 | psx | playstation ?1 | playstation /, "ps1"],
-    [/ xbox series | xbox one /, "xbox-one"],
+    [/ xbox series /, "xbox-series"],
+    [/ xbox one /, "xbox-one"],
     [/ xbox ?360 /, "xbox-360"],
     [/ xbox classico | xbox original /, "xbox-classico"],
     [/ xbox /, "xbox-one"],
+    [/ switch ?2 | nintendo switch ?2 /, "switch-2"],
     [/ switch /, "switch"],
     [/ wii ?u /, "wii-u"],
     [/ wii /, "wii"],
@@ -468,7 +491,8 @@ function detectBoxFormat(platform: string | null): BoxFormatSpec {
     [/ nintendo ?64 | n64 /, "n64"],
     [/ super nintendo | snes /, "snes"],
     [/ game boy advance | gba /, "gba"],
-    [/ game boy | gb | gbc /, "game-boy"],
+    [/ game boy color | gbc /, "gbc"],
+    [/ game boy | gb /, "game-boy"],
     [/ 3ds /, "3ds"],
     [/ nintendo ds | ds | nds /, "ds"],
     [/ nes | nintendinho | nintendo /, "nes"],
@@ -796,6 +820,7 @@ function ShelfBox3D({
     ? `linear-gradient(180deg, ${s.color}, #1b2450 130%)`
     : (spec.spineBg ?? spec.edge);
   const backCover = backCoverSrc(game);
+  const isLandscape = spec.aspect >= 1.15;
   const isSquareish = spec.aspect >= 0.9;
 
   function setTransform(x: number, y: number, instant: boolean) {
@@ -902,7 +927,11 @@ function ShelfBox3D({
         ref={boxRef}
         className="shelf-box3d"
         style={{
-          ...(isSquareish ? { width: "78%" } : { height: "86%" }),
+          ...(isLandscape
+            ? { width: "88%" }
+            : isSquareish
+              ? { width: "78%" }
+              : { height: "86%" }),
           aspectRatio: spec.aspect,
           transform: `rotateX(${SHELF_REST_POSE.x}deg) rotateY(${SHELF_REST_POSE.y}deg)`,
         }}
@@ -1211,6 +1240,87 @@ function GeneratedBackCover({
   );
 }
 
+/**
+ * Mídia física 3D interativa (cartucho, CD, DVD, Blu-ray, UMD ou Game Card)
+ * exibida quando o usuário abre a caixinha 3D do jogo.
+ * Usa um container dedicado que cria um canvas WebGL novo a cada montagem
+ * (imune ao StrictMode do React no Edge/Chrome).
+ */
+function PhysicalMedia3D({
+  game,
+  format,
+  override,
+}: {
+  game: Game;
+  format: BoxFormatKey;
+  override: MediaOverride | null;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [failed, setFailed] = useState(false);
+  const cover = coverSrc(game) ?? null;
+  const customLabel = override?.labelDataUrl ?? null;
+  const labelFullBleed = override?.labelFullBleed ?? true;
+  const shellColor = override?.shellColor ?? null;
+  const translucent = override?.translucent ?? null;
+  const metallic = override?.metallic ?? null;
+
+  useEffect(() => {
+    setFailed(false);
+  }, [game.id, format, cover, customLabel, shellColor, translucent, metallic]);
+
+  useEffect(() => {
+    if (failed) return;
+    const container = containerRef.current;
+    if (!container) return;
+    let stop: (() => void) | null = null;
+    try {
+      stop = startPhysicalMedia3D(container, {
+        format,
+        title: game.title,
+        coverUrl: cover,
+        customLabelUrl: customLabel,
+        labelFullBleed,
+        shellColor,
+        translucent,
+        metallic,
+        onFail: () => setFailed(true),
+      });
+    } catch {
+      stop = null;
+    }
+    if (!stop) {
+      setFailed(true);
+      return;
+    }
+    return stop;
+  }, [
+    failed,
+    format,
+    game.title,
+    cover,
+    customLabel,
+    labelFullBleed,
+    shellColor,
+    translucent,
+    metallic,
+  ]);
+
+  if (failed) {
+    return (
+      <div className="flex h-44 w-44 items-center justify-center rounded-2xl bg-black/45 p-3 text-center text-xs font-semibold text-white/85 ring-1 ring-white/25 backdrop-blur">
+        Seu navegador não liberou o WebGL pra exibir a mídia 3D agora.
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      className="h-60 w-60 drop-shadow-[0_18px_28px_rgba(0,0,0,0.65)] sm:h-68 sm:w-68"
+    />
+  );
+}
+
 const FRONT_POSE = { x: 6, y: 22 };
 
 /**
@@ -1228,6 +1338,96 @@ function Cover3D({ game }: { game: Game }) {
   // re-renderizar a caixa 3D 60x por segundo pesava demais no celular
   // do Lucas e a ficha abria em tela preta.
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const [opened, setOpened] = useState(false);
+  const [showMediaTools, setShowMediaTools] = useState(false);
+  const [mediaOverride, setMediaOverride] = useState<MediaOverride | null>(() =>
+    loadMediaOverride(game.id),
+  );
+  const [labelQuery, setLabelQuery] = useState("");
+  const [labelUrlInput, setLabelUrlInput] = useState("");
+  const [labelSearching, setLabelSearching] = useState(false);
+  const [labelImporting, setLabelImporting] = useState(false);
+  const [labelResults, setLabelResults] = useState<MediaLabelCandidate[]>([]);
+  const [labelStatus, setLabelStatus] = useState<string | null>(null);
+  const labelFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setMediaOverride(loadMediaOverride(game.id));
+    setShowMediaTools(false);
+    setLabelResults([]);
+    setLabelStatus(null);
+    setLabelQuery("");
+    setLabelUrlInput("");
+  }, [game.id]);
+
+  function updateMediaOverride(patch: Partial<MediaOverride> | null) {
+    setMediaOverride((prev) => {
+      const next: MediaOverride | null =
+        patch === null ? null : { ...(prev ?? {}), ...patch };
+      saveMediaOverride(game.id, next);
+      return next;
+    });
+  }
+
+  async function handleSearchLabels() {
+    setLabelSearching(true);
+    setLabelStatus(null);
+    try {
+      const releaseYear = game.releaseOn ? Number(game.releaseOn.slice(0, 4)) : null;
+      const found = await searchPhysicalLabelImages({
+        title: game.title,
+        format: spec.key,
+        platform: game.platform,
+        releaseYear: Number.isFinite(releaseYear) ? releaseYear : null,
+        customQuery: labelQuery.trim() || null,
+      });
+      setLabelResults(found);
+      if (found.length === 0) {
+        setLabelStatus(
+          "Não achei nenhuma foto de rótulo com esse termo. Tenta digitar o nome do jogo em inglês ou enviar a foto direto!",
+        );
+      }
+    } catch {
+      setLabelStatus("Não consegui pesquisar agora. Tenta de novo em instantes.");
+    } finally {
+      setLabelSearching(false);
+    }
+  }
+
+  async function handlePickLabelUrl(url: string) {
+    setLabelImporting(true);
+    setLabelStatus(null);
+    try {
+      const dataUrl = await importLabelFromUrl(url);
+      if (!dataUrl) {
+        setLabelStatus("Esse site bloqueou o download da imagem. Tenta outra opção ou envia a foto salva no aparelho.");
+        return;
+      }
+      updateMediaOverride({ labelDataUrl: dataUrl, labelFullBleed: true });
+      setLabelUrlInput("");
+      setLabelStatus("Rótulo aplicado no modelo 3D!");
+    } finally {
+      setLabelImporting(false);
+    }
+  }
+
+  async function handlePickLabelFile(file: File | null) {
+    if (!file) return;
+    setLabelImporting(true);
+    setLabelStatus(null);
+    try {
+      const dataUrl = await importLabelFromFile(file);
+      if (!dataUrl) {
+        setLabelStatus("Não consegui ler essa imagem. Tenta JPG, PNG ou WEBP.");
+        return;
+      }
+      updateMediaOverride({ labelDataUrl: dataUrl, labelFullBleed: true });
+      setLabelStatus("Foto aplicada no rótulo 3D!");
+    } finally {
+      setLabelImporting(false);
+      if (labelFileInputRef.current) labelFileInputRef.current.value = "";
+    }
+  }
   // Já nasce girando sozinha ao selecionar a caixinha (respeita quem
   // pediu menos movimento no aparelho).
   const [spinning, setSpinning] = useState(
@@ -1323,13 +1523,27 @@ function Cover3D({ game }: { game: Game }) {
   }
 
   function goFront() {
+    setOpened(false);
     const turns = Math.round((rotRef.current.y - FRONT_POSE.y) / 360);
     animateTo({ x: FRONT_POSE.x, y: turns * 360 + FRONT_POSE.y });
   }
 
   function goBack() {
+    setOpened(false);
     const turns = Math.round((rotRef.current.y - 180) / 360);
     animateTo({ x: 0, y: turns * 360 + 180 });
+  }
+
+  function toggleOpenCase() {
+    if (opened) {
+      setOpened(false);
+      const turns = Math.round((rotRef.current.y - FRONT_POSE.y) / 360);
+      animateTo({ x: FRONT_POSE.x, y: turns * 360 + FRONT_POSE.y });
+      return;
+    }
+    const turns = Math.round(rotRef.current.y / 360);
+    animateTo({ x: 5, y: turns * 360 + 6 });
+    setOpened(true);
   }
 
   function startInertia() {
@@ -1356,6 +1570,7 @@ function Cover3D({ game }: { game: Game }) {
   }
 
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (opened) return;
     stopMotion();
     // Pausa o giro automático enquanto o dedo manda; lembra de retomar.
     resumeSpinRef.current = spinning || resumeSpinRef.current;
@@ -1445,7 +1660,13 @@ function Cover3D({ game }: { game: Game }) {
     ? `linear-gradient(180deg, ${s.color}, #1b2450 130%)`
     : (spec.spineBg ?? spec.edge);
   const backCover = backCoverSrc(game);
-  const boxWidth = `min(${Math.round(318 * spec.aspect)}px, ${spec.aspect >= 0.95 ? 86 : 68}vw)`;
+  const mediaInfo = physicalMediaInfo(spec.key);
+  const defaultShell = detectDefaultShellAppearance(game.title, spec.key);
+  const isCartOrCard = mediaInfo.kind === "cartridge" || mediaInfo.kind === "card";
+  const boxWidth =
+    spec.aspect > 1.15
+      ? "min(336px, 84vw)"
+      : `min(${Math.round(318 * spec.aspect)}px, ${spec.aspect >= 0.95 ? 86 : 68}vw)`;
   const frontRadius = `${Math.max(2, spec.radius - 4)}px ${spec.radius}px ${spec.radius}px ${Math.max(2, spec.radius - 4)}px`;
   const backRadius = `${spec.radius}px ${Math.max(2, spec.radius - 4)}px ${Math.max(2, spec.radius - 4)}px ${spec.radius}px`;
 
@@ -1454,13 +1675,14 @@ function Cover3D({ game }: { game: Game }) {
       <div
         className="box3d-scene relative mx-auto flex items-center justify-center py-4 outline-none"
         role="img"
-        aria-label={`Caixa 3D de ${game.title} no formato ${spec.label}. Arrasta pra girar e ver a lombada e o verso.`}
+        aria-label={`Caixa 3D de ${game.title} no formato ${spec.label}. ${opened ? "Caixinha aberta mostrando a mídia física em 3D." : "Arrasta pra girar e ver a lombada e o verso."}`}
         tabIndex={0}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         onKeyDown={(event) => {
+          if (opened) return;
           if (event.key === "ArrowLeft") apply({ ...rotRef.current, y: rotRef.current.y - 18 });
           if (event.key === "ArrowRight") apply({ ...rotRef.current, y: rotRef.current.y + 18 });
           if (event.key === "ArrowUp") apply({ ...rotRef.current, x: rotRef.current.x + 8 });
@@ -1480,14 +1702,88 @@ function Cover3D({ game }: { game: Game }) {
             transform: `rotateX(${FRONT_POSE.x}deg) rotateY(${FRONT_POSE.y}deg)`,
           }}
         >
-          {/* Frente: arte da capa no formato da plataforma */}
+          {/* Interior da caixinha (berço do disco/cartucho visível quando abre!) */}
           <div
-            className="box3d-face box3d-front"
-            style={{ transform: `translateZ(${half}px)`, borderRadius: frontRadius }}
+            aria-hidden
+            className="box3d-face inset-0 overflow-hidden"
+            style={{
+              transform: `translateZ(${Math.max(1, half - 2)}px)`,
+              borderRadius: frontRadius,
+              background: `radial-gradient(circle at 50% 48%, ${mediaInfo.trayAccent}28, ${mediaInfo.trayBg} 72%)`,
+              boxShadow: "inset 0 0 18px rgb(0 0 0 / 0.72), inset 0 0 0 2px rgb(255 255 255 / 0.08)",
+            }}
           >
-            <BoxFace spec={spec}>
-              <CoverArt game={game} />
-            </BoxFace>
+            {mediaInfo.kind === "disc" || mediaInfo.kind === "umd" ? (
+              <div className="flex h-full w-full items-center justify-center p-5">
+                <div
+                  className="flex aspect-square w-4/5 items-center justify-center rounded-full"
+                  style={{
+                    boxShadow: "inset 0 2px 12px rgb(0 0 0 / 0.65), 0 0 0 1px rgb(255 255 255 / 0.12)",
+                    background: "radial-gradient(circle, rgb(0 0 0 / 0.35), transparent 70%)",
+                  }}
+                >
+                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-black/55 ring-2 ring-white/20">
+                    <div className="h-3.5 w-3.5 rounded-full bg-white/25" />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex h-full w-full items-center justify-center p-6">
+                <div
+                  className="h-3/4 w-3/4 rounded-2xl"
+                  style={{
+                    boxShadow: "inset 0 3px 14px rgb(0 0 0 / 0.7), 0 0 0 1px rgb(255 255 255 / 0.12)",
+                    background: "linear-gradient(180deg, rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.5))",
+                  }}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Tampa frontal articulada (abre para a esquerda como caixa real!) */}
+          <div
+            className="box3d-lid"
+            style={{
+              transform: `translateZ(${half}px) rotateY(${opened ? -132 : 0}deg)`,
+            }}
+          >
+            {/* Lado externo da tampa: arte da capa */}
+            <div
+              className="box3d-face box3d-front"
+              style={{ borderRadius: frontRadius }}
+            >
+              <BoxFace spec={spec}>
+                <CoverArt game={game} />
+              </BoxFace>
+            </div>
+            {/* Lado interno da tampa: encarte/manual quando a caixinha abre */}
+            <div
+              aria-hidden
+              className="box3d-face inset-0 flex flex-col justify-between overflow-hidden p-4 text-white"
+              style={{
+                transform: "rotateY(180deg)",
+                borderRadius: backRadius,
+                background: `linear-gradient(160deg, ${mediaInfo.trayBg}, #0b0e1c 92%)`,
+                boxShadow: "inset 0 0 14px rgb(0 0 0 / 0.75), inset 0 0 0 1px rgb(255 255 255 / 0.1)",
+              }}
+            >
+              <div className="flex items-center justify-between text-[10px] font-bold tracking-wider text-white/55 uppercase">
+                <span>Manual</span>
+                <span>{game.platform ?? spec.label}</span>
+              </div>
+              <div className="mx-auto flex w-4/5 flex-col items-center rounded-xl bg-white/8 p-3 text-center ring-1 ring-white/15">
+                <span className="font-[family-name:var(--font-display)] line-clamp-2 text-xs font-extrabold">
+                  {game.title}
+                </span>
+                <span className="mt-1 text-[10px] text-white/65">
+                  {mediaInfo.label}
+                </span>
+              </div>
+              <div className="flex justify-between px-3 opacity-35">
+                <span className="h-6 w-1.5 rounded-full bg-white" />
+                <span className="h-6 w-1.5 rounded-full bg-white" />
+              </div>
+            </div>
           </div>
 
           {/* Verso: contracapa real do jogo; sem ela, contracapa gerada */}
@@ -1562,6 +1858,7 @@ function Cover3D({ game }: { game: Game }) {
               background: spec.spineClass ? spec.edge : edgeBg,
             }}
           />
+          {/* Base */}
           <div
             aria-hidden
             className="box3d-face bottom-0 left-0 w-full"
@@ -1572,22 +1869,67 @@ function Cover3D({ game }: { game: Game }) {
             }}
           />
         </div>
+
+        {/* Mídia física 3D saindo de dentro da caixinha aberta! */}
+        {opened && (
+          <div className="media-pop-out absolute inset-0 z-20 flex items-center justify-center">
+            <SafeBoundary fallback={null}>
+              <PhysicalMedia3D
+                game={game}
+                format={spec.key}
+                override={mediaOverride}
+              />
+            </SafeBoundary>
+          </div>
+        )}
       </div>
 
       <p
         className="mt-1 flex items-center justify-center gap-1.5 text-center text-sm font-medium text-white/85"
         style={{ textShadow: "0 1px 8px rgb(0 0 0 / 0.7)" }}
       >
-        <Hand size={15} /> Ela já gira sozinha · arrasta pra girar do teu jeito
+        <Hand size={15} />
+        {opened
+          ? "Arrasta a fita/disco pra girar 360° e ver frente e verso"
+          : "Ela já gira sozinha · arrasta pra girar do teu jeito"}
       </p>
       <p
-        className="mt-0.5 text-center text-xs font-semibold text-white/65"
+        className="mt-0.5 text-center text-xs font-semibold text-white/70"
         style={{ textShadow: "0 1px 8px rgb(0 0 0 / 0.7)" }}
       >
-        Caixinha no formato {spec.label}
+        {opened
+          ? `${mediaInfo.label} · ${isCartOrCard && !mediaOverride?.shellColor ? defaultShell.label : mediaInfo.subtitle}`
+          : `Caixinha no formato ${spec.label}`}
       </p>
 
-      <div className="mt-3 flex justify-center gap-2">
+      <div className="mt-3 flex flex-wrap justify-center gap-2">
+        <button
+          type="button"
+          onClick={toggleOpenCase}
+          aria-pressed={opened}
+          className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-extrabold whitespace-nowrap shadow transition ${
+            opened
+              ? "bg-white text-[#141a38]"
+              : "bg-white/20 text-white ring-1 ring-white/40 hover:bg-white/30"
+          }`}
+        >
+          <Disc3 size={15} />
+          {opened ? "Fechar caixinha" : "Abrir caixinha"}
+        </button>
+        {opened && (
+          <button
+            type="button"
+            onClick={() => setShowMediaTools((v) => !v)}
+            aria-pressed={showMediaTools}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-bold whitespace-nowrap ring-1 transition ${
+              showMediaTools
+                ? "bg-[#ffb627] text-[#141a38] ring-[#ffb627]"
+                : "bg-white/15 text-white ring-white/30 hover:bg-white/25"
+            }`}
+          >
+            <Palette size={15} /> Cor / Rótulo
+          </button>
+        )}
         <button
           type="button"
           onClick={goFront}
@@ -1602,21 +1944,212 @@ function Cover3D({ game }: { game: Game }) {
         >
           <FlipHorizontal2 size={15} /> Verso
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            stopMotion();
-            cancelResume();
-            setSpinning((v) => !v);
-          }}
-          aria-pressed={spinning}
-          className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-bold whitespace-nowrap text-[#141a38]"
-          style={{ backgroundColor: s.color }}
-        >
-          {spinning ? <Pause size={15} /> : <Play size={15} />}
-          {spinning ? "Parar" : "Girar sozinha"}
-        </button>
+        {!opened && (
+          <button
+            type="button"
+            onClick={() => {
+              stopMotion();
+              cancelResume();
+              setSpinning((v) => !v);
+            }}
+            aria-pressed={spinning}
+            className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-bold whitespace-nowrap text-[#141a38]"
+            style={{ backgroundColor: s.color }}
+          >
+            {spinning ? <Pause size={15} /> : <Play size={15} />}
+            {spinning ? "Parar" : "Girar sozinha"}
+          </button>
+        )}
       </div>
+
+      {/* Painel compacto pra buscar rótulo real na internet, subir foto ou trocar cor/translúcido */}
+      {opened && showMediaTools && (
+        <div className="mx-auto mt-3 max-w-md space-y-3 rounded-2xl bg-[#0e1430]/90 p-3.5 text-left text-white shadow-xl ring-1 ring-white/20 backdrop-blur-md">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold tracking-wide text-[#ffb627] uppercase">
+              Personalizar {isCartOrCard ? "cartucho / cartão 3D" : "disco 3D"}
+            </span>
+            {mediaOverride && (
+              <button
+                type="button"
+                onClick={() => {
+                  updateMediaOverride(null);
+                  setLabelStatus("Voltou pro padrão automático do jogo.");
+                }}
+                className="text-[11px] font-bold text-white/70 underline hover:text-white"
+              >
+                Restaurar automático
+              </button>
+            )}
+          </div>
+
+          {/* 1. Rótulo real do cartucho/disco */}
+          <div className="space-y-2">
+            <p className="text-xs font-bold text-white/90">
+              Rótulo real do {isCartOrCard ? "cartucho" : "disco"} (pode ser diferente da capa!)
+            </p>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={labelQuery}
+                onChange={(e) => setLabelQuery(e.target.value)}
+                placeholder={`Ex: ${game.title} ${game.platform ?? ""} label`}
+                className="min-w-0 flex-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs text-white placeholder:text-white/45 ring-1 ring-white/20 outline-none focus:ring-[#ffb627]"
+              />
+              <button
+                type="button"
+                disabled={labelSearching}
+                onClick={() => void handleSearchLabels()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#ffb627] px-3 py-1.5 text-xs font-extrabold text-[#141a38] disabled:opacity-60"
+              >
+                <Search size={13} />
+                {labelSearching ? "Buscando..." : "Buscar IA"}
+              </button>
+            </div>
+
+            {labelResults.length > 0 && (
+              <div className="grid grid-cols-4 gap-1.5 pt-1">
+                {labelResults.map((cand) => (
+                  <button
+                    key={cand.id}
+                    type="button"
+                    disabled={labelImporting}
+                    onClick={() => void handlePickLabelUrl(cand.url)}
+                    title={`${cand.label} (${cand.source})`}
+                    className="group relative aspect-square overflow-hidden rounded-lg bg-black/40 ring-1 ring-white/20 transition hover:ring-2 hover:ring-[#ffb627]"
+                  >
+                    <img
+                      src={cand.previewUrl}
+                      alt={cand.label}
+                      className="h-full w-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                ref={labelFileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => void handlePickLabelFile(e.target.files?.[0] ?? null)}
+              />
+              <button
+                type="button"
+                disabled={labelImporting}
+                onClick={() => labelFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1.5 text-[11px] font-bold text-white ring-1 ring-white/25 hover:bg-white/25"
+              >
+                <ImagePlus size={13} /> Enviar foto do aparelho
+              </button>
+              <div className="flex min-w-0 flex-1 items-center gap-1">
+                <input
+                  type="url"
+                  value={labelUrlInput}
+                  onChange={(e) => setLabelUrlInput(e.target.value)}
+                  placeholder="Ou cola link da imagem..."
+                  className="min-w-0 flex-1 rounded-lg bg-white/10 px-2 py-1.5 text-[11px] text-white placeholder:text-white/45 ring-1 ring-white/20 outline-none focus:ring-[#ffb627]"
+                />
+                {labelUrlInput.trim() && (
+                  <button
+                    type="button"
+                    disabled={labelImporting}
+                    onClick={() => void handlePickLabelUrl(labelUrlInput)}
+                    className="rounded-lg bg-white px-2 py-1.5 text-[11px] font-extrabold text-[#141a38]"
+                  >
+                    Aplicar
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {mediaOverride?.labelDataUrl && (
+              <button
+                type="button"
+                onClick={() =>
+                  updateMediaOverride({ labelDataUrl: null, labelFullBleed: false })
+                }
+                className="text-[11px] font-semibold text-rose-300 underline hover:text-rose-200"
+              >
+                Voltar a usar a capa da caixinha no rótulo
+              </button>
+            )}
+            {labelStatus && (
+              <p className="text-[11px] font-semibold text-[#ffd166]">{labelStatus}</p>
+            )}
+          </div>
+
+          {/* 2. Cor e translucidez da carcaça (para cartuchos e game cards) */}
+          {isCartOrCard && (
+            <div className="space-y-2 border-t border-white/15 pt-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-white/90">Cor da carcaça</p>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-white/80">
+                  <input
+                    type="checkbox"
+                    checked={mediaOverride?.translucent ?? defaultShell.translucent}
+                    onChange={(e) =>
+                      updateMediaOverride({ translucent: e.target.checked })
+                    }
+                    className="h-3.5 w-3.5 accent-[#ffb627]"
+                  />
+                  Translúcido (ver placa interna)
+                </label>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {SHELL_COLOR_PRESETS.map((preset) => {
+                  const isAuto = preset.id === "auto";
+                  const active = isAuto
+                    ? !mediaOverride?.shellColor
+                    : mediaOverride?.shellColor === preset.color &&
+                      (mediaOverride?.translucent ?? false) === preset.translucent;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={preset.label}
+                      onClick={() =>
+                        isAuto
+                          ? updateMediaOverride({
+                              shellColor: null,
+                              translucent: null,
+                              metallic: null,
+                            })
+                          : updateMediaOverride({
+                              shellColor: preset.color,
+                              translucent: preset.translucent,
+                              metallic: Boolean(preset.metallic),
+                            })
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-bold transition ${
+                        active
+                          ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                          : "bg-white/10 text-white/85 ring-1 ring-white/20 hover:bg-white/20"
+                      }`}
+                    >
+                      {!isAuto && (
+                        <span
+                          className="h-3 w-3 rounded-full ring-1 ring-white/50"
+                          style={{
+                            background: preset.translucent
+                              ? `radial-gradient(circle at 35% 35%, #fff, ${preset.color} 60%)`
+                              : preset.color,
+                            opacity: preset.translucent ? 0.85 : 1,
+                          }}
+                        />
+                      )}
+                      {isAuto ? "Auto" : preset.label.split(" (")[0]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1644,7 +2177,7 @@ function MiniCover3D({ game }: { game: Game }) {
     ["Horas", fmtHoursFull(game.hoursSeconds)],
     ["Plataforma", game.platform ?? "—"],
   ];
-  const targetHeight = spec.aspect >= 0.95 ? 108 : 128;
+  const targetHeight = spec.aspect > 1.15 ? 92 : spec.aspect >= 0.95 ? 108 : 128;
   const boxWidth = Math.round(targetHeight * spec.aspect);
 
   return (
