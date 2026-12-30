@@ -3807,54 +3807,62 @@ function Dashboard({
         </div>
       )}
 
-      {/* Mais e menos horas por gênero */}
+      {/* Mais e menos horas por gênero (mesmas caixinhas 3D girando no mesmo tamanho!) */}
       {hoursByGenre.length > 0 && (
         <section
           aria-label="Jogos com mais e menos horas por gênero"
-          className="mt-4 rounded-3xl bg-[var(--surface)] p-5 shadow-sm ring-1 ring-[var(--border)]/50"
+          className="mt-4 space-y-4 rounded-3xl bg-[var(--surface)] p-5 shadow-sm ring-1 ring-[var(--border)]/50"
         >
-          <h3 className="font-[family-name:var(--font-display)] text-lg font-extrabold">
-            Mais e menos horas por gênero
-          </h3>
-          <p className="text-sm text-[var(--dim)]">
-            O zeramento mais longo e o mais rápido em cada gênero da tua coleção.
-          </p>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div>
+            <h3 className="font-[family-name:var(--font-display)] text-lg font-extrabold">
+              Mais e menos horas por gênero
+            </h3>
+            <p className="text-sm text-[var(--dim)]">
+              O zeramento mais longo e o mais rápido em cada gênero da tua coleção.
+            </p>
+          </div>
+          <div className="space-y-4">
             {hoursByGenre.map(({ genre, count, most, least }) => (
               <div
                 key={genre}
-                className="rounded-2xl bg-[var(--surface-2)]/70 p-3.5 ring-1 ring-[var(--border)]/45"
+                className="rounded-3xl bg-[var(--surface-2)]/55 p-3.5 ring-1 ring-[var(--border)]/45"
               >
-                <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/35 pb-2.5">
+                <div className="flex items-center justify-between gap-2 pb-3">
                   <span className="flex min-w-0 items-center gap-2 font-[family-name:var(--font-display)] text-base font-extrabold">
                     <GenreBadgeIcon genre={genre} size={22} />
                     <span className="truncate">{genre}</span>
                   </span>
-                  <span className="shrink-0 rounded-full bg-[var(--surface)] px-2 py-0.5 text-[11px] font-bold text-[var(--dim)]">
+                  <span className="shrink-0 rounded-full bg-[var(--surface)] px-2.5 py-0.5 text-xs font-bold text-[var(--dim)]">
                     {count} {count === 1 ? "jogo" : "jogos"}
                   </span>
                 </div>
 
-                <div className="mt-2.5 space-y-2">
+                <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => onSelect(most.id)}
                     aria-label={`${genre} — mais horas: ${most.title}, ${fmtHoursFull(most.hoursSeconds)}. Abrir ficha`}
-                    className="flex w-full items-center gap-2.5 rounded-xl bg-[var(--surface)]/80 p-2 text-left ring-1 ring-[var(--border)]/30 transition hover:ring-[#ffb627] active:scale-[0.99]"
+                    className="rounded-3xl bg-[var(--surface)] p-4 text-left shadow-sm ring-1 ring-[var(--border)]/50 transition hover:ring-[#ffb627]/70 active:scale-[0.98]"
                   >
-                    <span className="w-9 shrink-0">
-                      <Cover game={most} />
+                    <span className="inline-block rounded-full bg-[#ffb627] px-2.5 py-0.5 text-xs font-extrabold tracking-wide text-[#141a38] uppercase">
+                      Mais horas
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="inline-block rounded-full bg-[#ffb627] px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-[#141a38] uppercase">
-                        Mais horas
-                      </span>
-                      <span className="mt-0.5 block truncate text-sm font-bold">
-                        {most.title}
-                      </span>
-                      <span className="flex items-center gap-1 text-xs font-semibold text-[var(--dim)] tabular-nums">
-                        <Clock3 size={12} /> {fmtHoursFull(most.hoursSeconds)}
-                      </span>
+                    <span className="mt-2 block">
+                      <SafeBoundary
+                        fallback={
+                          <span className="mx-auto mt-1 block w-24">
+                            <Cover game={most} />
+                          </span>
+                        }
+                      >
+                        <MiniCover3D game={most} />
+                      </SafeBoundary>
+                    </span>
+                    <span className="font-[family-name:var(--font-display)] mt-3 block leading-tight font-extrabold">
+                      {most.title}
+                    </span>
+                    <span className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-[var(--dim)]">
+                      <Clock3 size={14} /> {fmtHoursFull(most.hoursSeconds)} de jogo
                     </span>
                   </button>
 
@@ -3863,27 +3871,41 @@ function Dashboard({
                       type="button"
                       onClick={() => onSelect(least.id)}
                       aria-label={`${genre} — menos horas: ${least.title}, ${fmtHoursFull(least.hoursSeconds)}. Abrir ficha`}
-                      className="flex w-full items-center gap-2.5 rounded-xl bg-[var(--surface)]/80 p-2 text-left ring-1 ring-[var(--border)]/30 transition hover:ring-[#22d3ee] active:scale-[0.99]"
+                      className="rounded-3xl bg-[var(--surface)] p-4 text-left shadow-sm ring-1 ring-[var(--border)]/50 transition hover:ring-[#22d3ee]/70 active:scale-[0.98]"
                     >
-                      <span className="w-9 shrink-0">
-                        <Cover game={least} />
+                      <span className="inline-block rounded-full bg-[#22d3ee] px-2.5 py-0.5 text-xs font-extrabold tracking-wide text-[#141a38] uppercase">
+                        Menos horas
                       </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="inline-block rounded-full bg-[#22d3ee] px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-[#141a38] uppercase">
-                          Menos horas
-                        </span>
-                        <span className="mt-0.5 block truncate text-sm font-bold">
-                          {least.title}
-                        </span>
-                        <span className="flex items-center gap-1 text-xs font-semibold text-[var(--dim)] tabular-nums">
-                          <Clock3 size={12} /> {fmtHoursFull(least.hoursSeconds)}
-                        </span>
+                      <span className="mt-2 block">
+                        <SafeBoundary
+                          fallback={
+                            <span className="mx-auto mt-1 block w-24">
+                              <Cover game={least} />
+                            </span>
+                          }
+                        >
+                          <MiniCover3D game={least} />
+                        </SafeBoundary>
+                      </span>
+                      <span className="font-[family-name:var(--font-display)] mt-3 block leading-tight font-extrabold">
+                        {least.title}
+                      </span>
+                      <span className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-[var(--dim)]">
+                        <Clock3 size={14} /> {fmtHoursFull(least.hoursSeconds)} de jogo
                       </span>
                     </button>
                   ) : (
-                    <p className="rounded-xl bg-[var(--surface)]/45 px-2.5 py-2 text-xs text-[var(--dim)]">
-                      Só 1 jogo com horas registradas em {genre} — quando zerar outro, o mais rápido aparece aqui.
-                    </p>
+                    <div className="flex flex-col justify-between rounded-3xl bg-[var(--surface)]/65 p-4 text-left ring-1 ring-[var(--border)]/35">
+                      <span className="inline-block w-fit rounded-full bg-[#22d3ee]/25 px-2.5 py-0.5 text-xs font-extrabold tracking-wide text-[#22d3ee] uppercase">
+                        Menos horas
+                      </span>
+                      <div className="my-auto flex flex-col items-center justify-center py-6 text-center">
+                        <Clock3 size={28} className="text-[var(--dim)] opacity-45" />
+                        <p className="mt-2 max-w-[180px] text-xs font-medium text-[var(--dim)]">
+                          Só 1 jogo com horas em {genre}. Quando zerar outro, a caixinha 3D do mais rápido aparece aqui.
+                        </p>
+                      </div>
+                    </div>
                   )}
                 </div>
               </div>
