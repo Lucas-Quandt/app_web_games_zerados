@@ -833,12 +833,12 @@ export const supabaseApi = {
     }
 
     const backUrl = clean(args.coverBackUrl);
-    if (backUrl && explicitBack) {
+    if ((backUrl || args.coverBackImageData) && explicitBack) {
       const back = await uploadArtToStorage(
         userId,
         gameId,
         "back",
-        backUrl,
+        backUrl ?? "",
         args.coverBackPreviewKey,
         args.coverBackImageData,
       );
@@ -962,12 +962,13 @@ export const supabaseApi = {
     }
 
     const backUrl = clean(args.coverBackUrl);
-    if (backUrl && explicitBack) {
+    const hasExplicitBack = Boolean((backUrl || args.coverBackImageData) && explicitBack);
+    if (hasExplicitBack) {
       const back = await uploadArtToStorage(
         userId,
         args.id,
         "back",
-        backUrl,
+        backUrl ?? "",
         args.coverBackPreviewKey,
         args.coverBackImageData,
       );
@@ -1004,7 +1005,7 @@ export const supabaseApi = {
       if (titleChanged) {
         coverKey = known.coverKey;
         if (!(url && explicitFront)) coverBlobKey = known.frontBlobKey;
-        if (!(backUrl && explicitBack)) coverBackBlobKey = known.backBlobKey;
+        if (!hasExplicitBack) coverBackBlobKey = known.backBlobKey;
         if (!(backdropUrl && explicitBackdrop)) backdropBlobKey = known.backdropBlobKey;
         reusedArt = true;
       } else {
@@ -1016,7 +1017,7 @@ export const supabaseApi = {
           coverBlobKey = known.frontBlobKey;
           reusedArt = true;
         }
-        if (!coverBackBlobKey && known.backBlobKey && !(backUrl && explicitBack)) {
+        if (!coverBackBlobKey && known.backBlobKey && !hasExplicitBack) {
           coverBackBlobKey = known.backBlobKey;
           reusedArt = true;
         }

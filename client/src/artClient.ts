@@ -912,6 +912,24 @@ export async function blobToReferenceJpeg(
 }
 
 /**
+ * Converte uma foto escolhida do dispositivo (File) para capa/contracapa/arte
+ * otimizada em JPEG (base64) pronta pra salvar no Supabase Storage.
+ */
+export async function fileToArtJpeg(
+  file: File,
+  maxDimension = 1000,
+): Promise<{ base64: string; previewUrl: string }> {
+  if (!file.type.startsWith("image/")) {
+    throw new Error("Escolhe um arquivo de imagem (JPG, PNG, WebP ou AVIF).");
+  }
+  const base64 = await blobToJpegBase64(file, maxDimension);
+  return {
+    base64,
+    previewUrl: `data:image/jpeg;base64,${base64}`,
+  };
+}
+
+/**
  * Converte uma foto escolhida do dispositivo (File) para referência 3D.
  */
 export async function fileToReferenceJpeg(

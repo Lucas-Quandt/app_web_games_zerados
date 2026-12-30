@@ -54,6 +54,7 @@ import {
 import { api, type ApiResponse } from "./api";
 import {
   downloadArtImage,
+  fileToArtJpeg,
   fileToReferenceJpeg,
   isPublicHttpUrl,
   searchArtClient,
@@ -5387,6 +5388,12 @@ function GameForm({
   );
   const [coverUrl, setCoverUrl] = useState("");
   const [coverBackUrl, setCoverBackUrl] = useState("");
+  const [coverBackFile, setCoverBackFile] = useState<{
+    base64: string;
+    previewUrl: string;
+    fileName: string;
+  } | null>(null);
+  const coverBackFileInputRef = useRef<HTMLInputElement | null>(null);
   const [backdropUrl, setBackdropUrl] = useState("");
   const [themeUrl, setThemeUrl] = useState(game?.themeUrl ?? "");
   const themeManualRef = useRef(Boolean(game?.themeUrl));
@@ -5774,6 +5781,24 @@ function GameForm({
     setMascotEdited(true);
   }
 
+  async function handleCoverBackFilePick(file: File | null) {
+    if (!file) return;
+    setManualErrors((prev) => ({ ...prev, back: "" }));
+    try {
+      const prepared = await fileToArtJpeg(file, 1000);
+      setCoverBackFile({ ...prepared, fileName: file.name });
+      setCoverBackUrl("");
+    } catch (err) {
+      setManualErrors((prev) => ({
+        ...prev,
+        back:
+          err instanceof Error
+            ? err.message
+            : "Não consegui ler essa imagem do dispositivo.",
+      }));
+    }
+  }
+
   async function handleMascotPhotoPick(file: File | null) {
     if (!file) return;
     setMascotError("");
@@ -6001,22 +6026,24 @@ function GameForm({
     // também não conseguir, a mensagem de salvo avisa qual arte faltou
     // — sem serviço externo de imagem no meio (travava a publicação).
     const frontUrl = coverUrl.trim() || selectedArt?.frontUrl || null;
-    const backUrl =
-      coverBackUrl.trim() || selectedBackCover?.url || selectedArt?.backUrl || null;
+    const backUrl = coverBackFile
+      ? null
+      : coverBackUrl.trim() || selectedBackCover?.url || selectedArt?.backUrl || null;
     const bgUrl = backdropUrl.trim() || selectedBackdrop?.url || null;
     // Arte que a busca marcou sozinha e o jogo já tem na coleção: o
     // servidor reaproveita a guardada, não precisa baixar de novo.
     const frontWillUse =
       Boolean(coverUrl.trim()) || (Boolean(selectedArt) && (artExplicit || !knownMatch));
     const backWillUse =
-      Boolean(coverBackUrl.trim()) ||
-      (Boolean(selectedBackCover) && (backCoverExplicit || !knownMatch)) ||
-      (Boolean(selectedArt?.backUrl) && (artExplicit || !knownMatch));
+      !coverBackFile &&
+      (Boolean(coverBackUrl.trim()) ||
+        (Boolean(selectedBackCover) && (backCoverExplicit || !knownMatch)) ||
+        (Boolean(selectedArt?.backUrl) && (artExplicit || !knownMatch)));
     const backdropWillUse =
       Boolean(backdropUrl.trim()) ||
       (Boolean(selectedBackdrop) && (backdropExplicit || !knownMatch));
     let coverImageData: string | null = null;
-    let coverBackImageData: string | null = null;
+    let coverBackImageData: string | null = coverBackFile?.base64 ?? null;
     let backdropImageData: string | null = null;
     const downloads: Array<{
       kind: "front" | "back" | "backdrop";
@@ -6109,15 +6136,16 @@ function GameForm({
             ? "search"
             : "auto"
           : null,
-      coverBackChoice: coverBackUrl.trim()
-        ? "manual"
-        : selectedBackCover
-          ? backCoverExplicit
-            ? "search"
-            : "auto"
-          : selectedArt?.backUrl
-            ? artExplicit
+      coverBackChoice:
+        coverBackFile || coverBackUrl.trim()
+          ? "manual"
+          : selectedBackCover
+            ? backCoverExplicit
               ? "search"
+              : "auto"
+            : selectedArt?.backUrl
+              ? artExplicit
+                ? "search"
               : "auto"
             : null,
       coverPreviewKey: coverUrl.trim() ? null : (selectedArt?.previewKey ?? null),
@@ -7083,7 +7111,7 @@ function GameForm({
 
           <div>
             <label htmlFor="game-cover-back" className={labelCls}>
-              Link da contracapa (opcional)
+              Contracapa — link ou foto do dispositivo (opcional)
             </label>
             <input
               maxLength={2000}
@@ -7091,18 +7119,61 @@ function GameForm({
               value={coverBackUrl}
               onChange={(e) => {
                 setCoverBackUrl(e.target.value);
+                if (e.target.value.trim()) setCoverBackFile(null);
                 setManualErrors((prev) => ({ ...prev, back: "" }));
               }}
               placeholder="Cola o link da imagem do verso da caixinha"
               inputMode="url"
               className={inputCls}
             />
+            <input
+              ref={coverBackFileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0] ?? null;
+                void handleCoverBackFilePick(file);
+                e.target.value = "";
+              }}
+            />
+            {coverBackFile ? (
+              <div className="mt-2.5 flex items-center gap-3 rounded-2xl bg-[var(--surface-2)] p-2.5 ring-1 ring-[var(--border)]">
+                <img
+                  src={coverBackFile.previewUrl}
+                  alt="Prévia da contracapa escolhida"
+                  className="h-20 w-16 shrink-0 rounded-xl object-cover shadow"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold">{coverBackFile.fileName}</p>
+                  <p className="text-xs text-[var(--dim)]">
+                    Foto pronta pra salvar no verso da caixinha 3D.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCoverBackFile(null)}
+                  aria-label="Remover foto da contracapa"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--bg)] text-[var(--dim)]"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => coverBackFileInputRef.current?.click()}
+                className="mt-2 flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface-2)] px-4 py-2.5 text-sm font-bold text-[var(--text)] transition hover:border-[var(--accent)]"
+              >
+                <ImagePlus size={18} /> Enviar foto do PC ou celular
+              </button>
+            )}
             <p className="mt-1.5 text-sm text-[var(--dim)]">
               {selectedBackCover
-                ? "Se colar um link aqui, ele vale no lugar da contracapa automática."
+                ? "Se colar um link ou enviar foto aqui, ela vale no lugar da contracapa automática."
                 : game
                   ? "Deixa em branco pra manter a contracapa atual. É ela que aparece atrás da caixa 3D."
-                  : "É a imagem que aparece atrás da caixa 3D. Sem link nem opção automática, se esse jogo já tiver contracapa real na coleção ela é reaproveitada; senão o app cria uma contracapa com a arte e a ficha do jogo."}
+                  : "É a imagem que aparece atrás da caixa 3D. Sem link nem foto, se esse jogo já tiver contracapa real na coleção ela é reaproveitada; senão o app cria uma contracapa com a arte e a ficha do jogo."}
             </p>
             <ManualArtPreview url={coverBackUrl} label="contracapa" />
             {manualErrors.back && (
