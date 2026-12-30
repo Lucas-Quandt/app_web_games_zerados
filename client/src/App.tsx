@@ -1386,6 +1386,135 @@ function Cover3D({ game }: { game: Game }) {
   );
 }
 
+/**
+ * Caixinha 3D em miniatura pro Dashboard (Jogo com mais / menos horas):
+ * mantém a proporção real da plataforma, frente, lombada e contracapa,
+ * girando suavemente em CSS puro sem pesar no celular.
+ */
+function MiniCover3D({ game }: { game: Game }) {
+  const s = sectionOf(game.section);
+  const spec = boxFormatOf(game);
+  const depth = Math.max(8, Math.round(spec.depth * 0.46));
+  const half = depth / 2;
+  const radius = Math.max(2, Math.round(spec.radius * 0.55));
+  const frontRadius = `${Math.max(1, radius - 2)}px ${radius}px ${radius}px ${Math.max(1, radius - 2)}px`;
+  const backRadius = `${radius}px ${Math.max(1, radius - 2)}px ${Math.max(1, radius - 2)}px ${radius}px`;
+  const sectionSpine = !spec.spineBg && !spec.spineClass;
+  const edgeBg = sectionSpine
+    ? `linear-gradient(180deg, ${s.color}, #1b2450 130%)`
+    : (spec.spineBg ?? spec.edge);
+  const backCover = backCoverSrc(game);
+  const backRows: Array<[string, string]> = [
+    [s.dateLabel, fmtDate(game.finishedOn)],
+    ["Horas", fmtHoursFull(game.hoursSeconds)],
+    ["Plataforma", game.platform ?? "—"],
+  ];
+  const targetHeight = spec.aspect >= 0.95 ? 108 : 128;
+  const boxWidth = Math.round(targetHeight * spec.aspect);
+
+  return (
+    <span
+      aria-hidden
+      className="mini-box3d-scene relative mx-auto my-2 flex h-[146px] items-center justify-center"
+    >
+      <span
+        className="box3d-shadow absolute bottom-1 left-1/2 h-4 w-24 -translate-x-1/2 rounded-full"
+      />
+      <span
+        className="mini-box3d block"
+        style={{
+          width: boxWidth,
+          height: targetHeight,
+        }}
+      >
+        {/* Frente */}
+        <span
+          className="box3d-face box3d-front block"
+          style={{ transform: `translateZ(${half}px)`, borderRadius: frontRadius }}
+        >
+          <BoxFace spec={spec}>
+            <CoverArt game={game} />
+          </BoxFace>
+        </span>
+
+        {/* Verso */}
+        <span
+          className="box3d-face box3d-back block text-white"
+          style={{
+            transform: `rotateY(180deg) translateZ(${half}px)`,
+            borderRadius: backRadius,
+            background: "linear-gradient(165deg, #232c63 0%, #141a38 62%, #0d1226 100%)",
+          }}
+        >
+          <BoxFace spec={spec}>
+            {backCover ? (
+              <img
+                src={backCover}
+                alt=""
+                className="h-full w-full object-cover"
+                loading="lazy"
+                draggable={false}
+              />
+            ) : (
+              <GeneratedBackCover game={game} spec={spec} rows={backRows} />
+            )}
+          </BoxFace>
+        </span>
+
+        {/* Lombada esquerda */}
+        <span
+          className={`box3d-face top-0 left-0 flex h-full items-center justify-center overflow-hidden ${spec.spineClass ?? ""}`}
+          style={{
+            width: depth,
+            transform: `rotateY(-90deg) translateZ(${half}px)`,
+            background: spec.spineClass ? undefined : edgeBg,
+            boxShadow: "inset 0 0 0 1px rgb(0 0 0 / 0.25)",
+          }}
+        >
+          <span
+            className="font-[family-name:var(--font-display)] max-h-[90%] truncate text-[7px] font-extrabold tracking-wide whitespace-nowrap [writing-mode:vertical-rl]"
+            style={{ color: spec.spineText }}
+          >
+            {game.title}
+          </span>
+        </span>
+
+        {/* Borda direita */}
+        <span
+          className="box3d-face top-0 right-0 block h-full"
+          style={{
+            width: depth,
+            transform: `rotateY(90deg) translateZ(${half}px)`,
+            background: sectionSpine
+              ? "linear-gradient(180deg, #2b3563, #141a38)"
+              : `linear-gradient(180deg, ${spec.edge}, rgb(0 0 0 / 0.35)), ${spec.edge}`,
+          }}
+        />
+
+        {/* Topo */}
+        <span
+          className="box3d-face top-0 left-0 block w-full"
+          style={{
+            height: depth,
+            transform: `rotateX(90deg) translateZ(${half}px)`,
+            background: spec.spineClass ? spec.edge : edgeBg,
+          }}
+        />
+
+        {/* Base */}
+        <span
+          className="box3d-face bottom-0 left-0 block w-full"
+          style={{
+            height: depth,
+            transform: `rotateX(-90deg) translateZ(${half}px)`,
+            background: sectionSpine ? "#141a38" : spec.edge,
+          }}
+        />
+      </span>
+    </span>
+  );
+}
+
 /** Ordena a prateleira (e a navegação anterior/próximo do card). */
 function sortGames(list: Game[], sort: SortKey): Game[] {
   const byDate = (a: Game, b: Game) =>
@@ -2257,8 +2386,16 @@ function Dashboard({
                   >
                     {label}
                   </span>
-                  <span className="mx-auto mt-3 block w-24">
-                    <Cover game={game} />
+                  <span className="mt-2 block">
+                    <SafeBoundary
+                      fallback={
+                        <span className="mx-auto mt-1 block w-24">
+                          <Cover game={game} />
+                        </span>
+                      }
+                    >
+                      <MiniCover3D game={game} />
+                    </SafeBoundary>
                   </span>
                   <span className="font-[family-name:var(--font-display)] mt-3 block leading-tight font-extrabold">
                     {game.title}

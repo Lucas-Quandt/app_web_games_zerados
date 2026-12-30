@@ -182,6 +182,27 @@
   filter: blur(6px);
 }
 
+/* Caixinha 3D em miniatura (Dashboard): giro contínuo em CSS puro, bem leve. */
+@keyframes mini-box-spin {
+  from { transform: rotateX(7deg) rotateY(0deg); }
+  to { transform: rotateX(7deg) rotateY(360deg); }
+}
+.mini-box3d-scene {
+  perspective: 680px;
+}
+.mini-box3d {
+  position: relative;
+  transform-style: preserve-3d;
+  animation: mini-box-spin 11s linear infinite;
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mini-box3d {
+    animation: none;
+    transform: rotateX(7deg) rotateY(24deg);
+  }
+}
+
 /* Tilt leve das capinhas da prateleira (mouse/caneta). */
 .tilt-cover {
   perspective: 700px;
