@@ -12,8 +12,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CalendarDays,
   Car,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock3,
   Crosshair,
   Crown,
@@ -784,6 +786,23 @@ function Cover({ game, className = "" }: { game: Game; className?: string }) {
   );
 }
 
+const FIVE_STAR_SPARKLES: Array<{
+  top: string;
+  left: string;
+  size: number;
+  delay: string;
+  duration: string;
+  kind: "four" | "five";
+}> = [
+  { top: "9%", left: "14%", size: 14, delay: "0s", duration: "2.4s", kind: "four" },
+  { top: "14%", left: "82%", size: 12, delay: "0.6s", duration: "2.8s", kind: "five" },
+  { top: "34%", left: "5%", size: 10, delay: "1.1s", duration: "2.3s", kind: "five" },
+  { top: "42%", left: "90%", size: 15, delay: "0.35s", duration: "2.7s", kind: "four" },
+  { top: "66%", left: "8%", size: 13, delay: "1.45s", duration: "2.5s", kind: "four" },
+  { top: "71%", left: "86%", size: 11, delay: "0.9s", duration: "2.9s", kind: "five" },
+  { top: "24%", left: "24%", size: 9, delay: "1.75s", duration: "2.2s", kind: "four" },
+];
+
 const SHELF_REST_POSE = { x: 5, y: 24 };
 
 /**
@@ -822,6 +841,7 @@ function ShelfBox3D({
   const backCover = backCoverSrc(game);
   const isLandscape = spec.aspect >= 1.15;
   const isSquareish = spec.aspect >= 0.9;
+  const isFiveStar = game.rating === 5;
 
   function setTransform(x: number, y: number, instant: boolean) {
     const el = boxRef.current;
@@ -903,7 +923,7 @@ function ShelfBox3D({
 
   return (
     <div
-      className="shelf-box3d-scene relative flex aspect-[4/5] w-full items-center justify-center"
+      className={`shelf-box3d-scene relative flex aspect-[4/5] w-full items-center justify-center ${isFiveStar ? "five-star-stage" : ""}`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={(e) => finishPointer(e, false)}
@@ -918,6 +938,43 @@ function ShelfBox3D({
         onOpen();
       }}
     >
+      {/* Holofote teatral 3D + estrelinhas (exclusivo de jogos 5 estrelas!) */}
+      {isFiveStar && (
+        <>
+          <div aria-hidden className="spotlight-lamp" />
+          <div aria-hidden className="spotlight-cone-back" />
+          <div aria-hidden className="spotlight-floor-pool" />
+          {FIVE_STAR_SPARKLES.map((sp, idx) => (
+            <svg
+              key={idx}
+              aria-hidden
+              viewBox="0 0 24 24"
+              width={sp.size}
+              height={sp.size}
+              className="spotlight-star"
+              style={{
+                top: sp.top,
+                left: sp.left,
+                animationDelay: sp.delay,
+                animationDuration: sp.duration,
+              }}
+            >
+              {sp.kind === "four" ? (
+                <path
+                  fill="currentColor"
+                  d="M12 1.5 14.3 9.7 22.5 12l-8.2 2.3L12 22.5l-2.3-8.2L1.5 12l8.2-2.3Z"
+                />
+              ) : (
+                <path
+                  fill="currentColor"
+                  d="m12 2 2.9 6.1 6.7.9-4.9 4.7 1.2 6.7L12 17.2 6.1 20.4l1.2-6.7L2.4 9l6.7-.9Z"
+                />
+              )}
+            </svg>
+          ))}
+        </>
+      )}
+
       {/* Sombra na base da estante */}
       <div
         aria-hidden
@@ -925,7 +982,7 @@ function ShelfBox3D({
       />
       <div
         ref={boxRef}
-        className="shelf-box3d"
+        className={`shelf-box3d ${isFiveStar ? "shelf-box3d-five-star" : ""}`}
         style={{
           ...(isLandscape
             ? { width: "88%" }
@@ -1045,6 +1102,8 @@ function ShelfBox3D({
           }}
         />
       </div>
+      {/* Véu frontal do feixe de luz pra envolver a caixinha 3D em profundidade */}
+      {isFiveStar && <div aria-hidden className="spotlight-cone-front" />}
     </div>
   );
 }
@@ -2830,6 +2889,9 @@ function BarRow({
   );
 }
 
+const HOURS_TOP_LIMIT = 10;
+const HOURS_PAGE_SIZE = 15;
+
 function Dashboard({
   games,
   onSelect,
@@ -2837,6 +2899,9 @@ function Dashboard({
   games: Game[];
   onSelect: (id: number) => void;
 }) {
+  const [hoursExpanded, setHoursExpanded] = useState(false);
+  const [hoursPage, setHoursPage] = useState(1);
+
   const zerados = games.filter((g) => g.section === "zerados");
   const rezerados = games.filter((g) => g.section === "rezerados");
   const platinados = games.filter((g) => g.section === "platinados");
@@ -2868,6 +2933,41 @@ function Dashboard({
   const mostHours = withHours[0] ?? null;
   const leastHours = withHours.length > 1 ? (withHours[withHours.length - 1] ?? null) : null;
   const noHours = zerados.filter((g) => g.hoursSeconds == null);
+
+  const hasMoreThanTop10 = withHours.length > HOURS_TOP_LIMIT;
+  const totalHoursPages = Math.max(1, Math.ceil(withHours.length / HOURS_PAGE_SIZE));
+  const safeHoursPage = Math.min(hoursPage, totalHoursPages);
+  const needsHoursPagination = hoursExpanded && withHours.length > HOURS_PAGE_SIZE;
+  const hoursStartIndex = needsHoursPagination
+    ? (safeHoursPage - 1) * HOURS_PAGE_SIZE
+    : 0;
+  const visibleHours = !hoursExpanded
+    ? withHours.slice(0, HOURS_TOP_LIMIT)
+    : needsHoursPagination
+      ? withHours.slice(hoursStartIndex, hoursStartIndex + HOURS_PAGE_SIZE)
+      : withHours;
+
+  const hoursPageNumbers = useMemo(() => {
+    if (totalHoursPages <= 7) {
+      return Array.from({ length: totalHoursPages }, (_, idx) => idx + 1);
+    }
+    const set = new Set<number>([
+      1,
+      totalHoursPages,
+      safeHoursPage,
+      Math.max(1, safeHoursPage - 1),
+      Math.min(totalHoursPages, safeHoursPage + 1),
+    ]);
+    const sorted = [...set].sort((a, b) => a - b);
+    const out: Array<number | "ellipsis"> = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const curr = sorted[i]!;
+      const prev = sorted[i - 1];
+      if (prev != null && curr - prev > 1) out.push("ellipsis");
+      out.push(curr);
+    }
+    return out;
+  }, [totalHoursPages, safeHoursPage]);
 
   // Jogo mais rezerado: maior número de rezeramento (ou mais registros).
   const replayGroups = new Map<string, { game: Game; score: number; entries: number }>();
@@ -3068,50 +3168,159 @@ function Dashboard({
         aria-label="Jogos com mais horas para zerar"
         className="mt-4 rounded-3xl bg-[var(--surface)] p-5 shadow-sm ring-1 ring-[var(--border)]/50"
       >
-        <h3 className="font-[family-name:var(--font-display)] text-lg font-extrabold">
-          Mais horas pra zerar
-        </h3>
-        <p className="text-sm text-[var(--dim)]">
-          Ranking pelo tempo de jogo registrado de cada zeramento.
-        </p>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h3 className="font-[family-name:var(--font-display)] text-lg font-extrabold">
+              Mais horas pra zerar
+            </h3>
+            <p className="text-sm text-[var(--dim)]">
+              {hasMoreThanTop10 && !hoursExpanded
+                ? `Top ${HOURS_TOP_LIMIT} de ${withHours.length} jogos com tempo registrado.`
+                : "Ranking pelo tempo de jogo registrado de cada zeramento."}
+            </p>
+          </div>
+          {hasMoreThanTop10 && (
+            <span className="rounded-full bg-[var(--surface-2)] px-2.5 py-0.5 text-xs font-bold text-[var(--dim)]">
+              {hoursExpanded
+                ? `${withHours.length} jogos`
+                : `Top ${HOURS_TOP_LIMIT} / ${withHours.length}`}
+            </span>
+          )}
+        </div>
         {withHours.length > 0 ? (
-          <ol className="mt-4 space-y-3">
-            {withHours.map((game, i) => (
-              <li key={game.id}>
-                <button
-                  type="button"
-                  onClick={() => onSelect(game.id)}
-                  className="flex w-full items-center gap-3 text-left"
-                  aria-label={`${i + 1}º lugar: ${game.title}, ${fmtHoursFull(game.hoursSeconds)}. Abrir ficha`}
-                >
-                  <span className="font-[family-name:var(--font-display)] w-7 shrink-0 text-center text-lg font-extrabold text-[var(--dim)]">
-                    {i + 1}º
-                  </span>
-                  <span className="w-10 shrink-0">
-                    <Cover game={game} />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-baseline justify-between gap-3">
-                      <span className="truncate font-semibold">{game.title}</span>
-                      <span className="shrink-0 font-bold tabular-nums">
-                        {fmtHoursFull(game.hoursSeconds)}
+          <>
+            <ol className="mt-4 space-y-3">
+              {visibleHours.map((game, idx) => {
+                const rank = hoursStartIndex + idx + 1;
+                return (
+                  <li key={game.id}>
+                    <button
+                      type="button"
+                      onClick={() => onSelect(game.id)}
+                      className="flex w-full items-center gap-3 text-left"
+                      aria-label={`${rank}º lugar: ${game.title}, ${fmtHoursFull(game.hoursSeconds)}. Abrir ficha`}
+                    >
+                      <span className="font-[family-name:var(--font-display)] w-8 shrink-0 text-center text-base font-extrabold text-[var(--dim)] tabular-nums">
+                        {rank}º
                       </span>
-                    </span>
-                    <span className="mt-1.5 block h-3 overflow-hidden rounded-full bg-[var(--surface-2)]">
-                      <span
-                        className="block h-full rounded-full"
-                        style={{
-                          width: `${Math.max(6, ((game.hoursSeconds ?? 0) / (mostHours?.hoursSeconds ?? 1)) * 100)}%`,
-                          backgroundColor:
-                            CHART_COLORS[i % CHART_COLORS.length] ?? "#ffb627",
-                        }}
-                      />
-                    </span>
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ol>
+                      <span className="w-10 shrink-0">
+                        <Cover game={game} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-baseline justify-between gap-3">
+                          <span className="truncate font-semibold">{game.title}</span>
+                          <span className="shrink-0 font-bold tabular-nums">
+                            {fmtHoursFull(game.hoursSeconds)}
+                          </span>
+                        </span>
+                        <span className="mt-1.5 block h-3 overflow-hidden rounded-full bg-[var(--surface-2)]">
+                          <span
+                            className="block h-full rounded-full"
+                            style={{
+                              width: `${Math.max(6, ((game.hoursSeconds ?? 0) / (mostHours?.hoursSeconds ?? 1)) * 100)}%`,
+                              backgroundColor:
+                                CHART_COLORS[(rank - 1) % CHART_COLORS.length] ?? "#ffb627",
+                            }}
+                          />
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+
+            {/* Expandidor depois do 10º colocado + paginação quando o ranking fica grande */}
+            {hasMoreThanTop10 && (
+              <div className="mt-4 flex flex-col items-center gap-3 border-t border-[var(--border)]/40 pt-3.5">
+                {!hoursExpanded ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHoursPage(1);
+                      setHoursExpanded(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-4 py-2 text-sm font-bold text-[var(--text)] ring-1 ring-[var(--border)]/60 transition hover:ring-[var(--accent)] active:scale-[0.98]"
+                  >
+                    <ChevronDown size={16} />
+                    Ver ranking completo (+{withHours.length - HOURS_TOP_LIMIT}{" "}
+                    {withHours.length - HOURS_TOP_LIMIT === 1 ? "jogo" : "jogos"})
+                  </button>
+                ) : (
+                  <>
+                    {needsHoursPagination && (
+                      <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[var(--dim)]">
+                          Mostrando {hoursStartIndex + 1}–
+                          {Math.min(hoursStartIndex + HOURS_PAGE_SIZE, withHours.length)} de{" "}
+                          {withHours.length} · Página {safeHoursPage} de {totalHoursPages}
+                        </span>
+                        <nav
+                          aria-label="Paginação do ranking de horas"
+                          className="flex items-center gap-1"
+                        >
+                          <button
+                            type="button"
+                            disabled={safeHoursPage <= 1}
+                            onClick={() => setHoursPage((p) => Math.max(1, p - 1))}
+                            aria-label="Página anterior"
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] px-2.5 py-1.5 text-xs font-bold text-[var(--text)] ring-1 ring-[var(--border)]/50 transition hover:ring-[var(--accent)] disabled:opacity-40"
+                          >
+                            <ChevronLeft size={14} /> Anterior
+                          </button>
+                          {hoursPageNumbers.map((item, idx) =>
+                            item === "ellipsis" ? (
+                              <span
+                                key={`dots-${idx}`}
+                                className="px-1 text-xs font-bold text-[var(--dim)]"
+                              >
+                                …
+                              </span>
+                            ) : (
+                              <button
+                                key={item}
+                                type="button"
+                                aria-current={item === safeHoursPage ? "page" : undefined}
+                                onClick={() => setHoursPage(item)}
+                                className={`h-7 min-w-7 rounded-full px-2 text-xs font-extrabold tabular-nums transition ${
+                                  item === safeHoursPage
+                                    ? "bg-[var(--accent)] text-[var(--on-accent)] shadow-sm"
+                                    : "bg-[var(--surface-2)] text-[var(--text)] ring-1 ring-[var(--border)]/40 hover:ring-[var(--accent)]"
+                                }`}
+                              >
+                                {item}
+                              </button>
+                            ),
+                          )}
+                          <button
+                            type="button"
+                            disabled={safeHoursPage >= totalHoursPages}
+                            onClick={() =>
+                              setHoursPage((p) => Math.min(totalHoursPages, p + 1))
+                            }
+                            aria-label="Próxima página"
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] px-2.5 py-1.5 text-xs font-bold text-[var(--text)] ring-1 ring-[var(--border)]/50 transition hover:ring-[var(--accent)] disabled:opacity-40"
+                          >
+                            Próxima <ChevronRight size={14} />
+                          </button>
+                        </nav>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHoursExpanded(false);
+                        setHoursPage(1);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-4 py-1.5 text-xs font-bold text-[var(--dim)] ring-1 ring-[var(--border)]/50 transition hover:text-[var(--text)] hover:ring-[var(--accent)]"
+                    >
+                      <ChevronUp size={15} /> Recolher pro Top {HOURS_TOP_LIMIT}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </>
         ) : (
           <p className="mt-4 text-[var(--dim)]">
             Nenhum jogo com horas registradas ainda.
