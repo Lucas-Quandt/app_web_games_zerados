@@ -479,7 +479,7 @@
 
 /* Holofote teatral 3D + estrelinhas para jogos 5 estrelas nas prateleiras */
 .five-star-stage {
-  isolation: isolate;
+  position: relative;
 }
 
 .spotlight-lamp {
@@ -559,10 +559,17 @@
   z-index: 1;
 }
 
+/* IMPORTANTE: nunca usar `filter` em `.shelf-box3d`, pois `filter` achata
+   `transform-style: preserve-3d` no navegador. O brilho dourado vai só na
+   face frontal pra preservar 100% a espessura e lombada 3D da caixinha! */
 .shelf-box3d-five-star {
   z-index: 10;
-  filter: drop-shadow(0 -6px 14px rgb(255 224 120 / 0.42))
-    drop-shadow(0 12px 22px rgb(255 182 39 / 0.28));
+}
+
+.shelf-box3d-five-star .box3d-front {
+  box-shadow:
+    0 0 22px rgb(255 212 96 / 0.34),
+    0 -4px 14px rgb(255 236 168 / 0.28);
 }
 
 .shelf-box3d-five-star .box3d-front::after {
@@ -572,14 +579,14 @@
   pointer-events: none;
   background: linear-gradient(
     158deg,
-    rgb(255 250 220 / 0.32) 0%,
-    rgb(255 224 128 / 0.1) 30%,
+    rgb(255 250 220 / 0.26) 0%,
+    rgb(255 224 128 / 0.08) 30%,
     transparent 58%,
-    rgb(255 200 72 / 0.12) 100%
+    rgb(255 200 72 / 0.1) 100%
   );
   box-shadow:
-    inset 0 1px 0 rgb(255 248 205 / 0.75),
-    inset 0 0 0 1.5px rgb(255 212 96 / 0.45);
+    inset 0 1px 0 rgb(255 248 205 / 0.65),
+    inset 0 0 0 1px rgb(255 212 96 / 0.38);
 }
 
 .spotlight-star {
