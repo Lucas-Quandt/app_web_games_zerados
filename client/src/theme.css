@@ -196,10 +196,32 @@
   animation: mini-box-spin 11s linear infinite;
   will-change: transform;
 }
+/* Caixinha 3D da prateleira: parada num ângulo 3D elegante, girável ao
+   mover/arrastar e volta suavemente pra posição de repouso ao soltar. */
+.shelf-box3d-scene {
+  perspective: 820px;
+  touch-action: pan-y;
+  cursor: grab;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.shelf-box3d-scene:active {
+  cursor: grabbing;
+}
+.shelf-box3d {
+  position: relative;
+  transform-style: preserve-3d;
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
 @media (prefers-reduced-motion: reduce) {
   .mini-box3d {
     animation: none;
     transform: rotateX(7deg) rotateY(24deg);
+  }
+  .shelf-box3d {
+    transition: none;
   }
 }
 

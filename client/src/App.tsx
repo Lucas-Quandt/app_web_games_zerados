@@ -759,27 +759,261 @@ function Cover({ game, className = "" }: { game: Game; className?: string }) {
   );
 }
 
-/** Capinha da prateleira com tilt 3D leve ao passar o mouse/caneta. */
-function TiltCover({ game }: { game: Game }) {
-  const [tilt, setTilt] = useState({ x: 0, y: 0 });
-  function onMove(event: ReactPointerEvent<HTMLDivElement>) {
+const SHELF_REST_POSE = { x: 5, y: 24 };
+
+/**
+ * Caixinha 3D da prateleira: fica parada num ângulo levemente de lado
+ * pra mostrar a lombada e a espessura real da caixa de cada console;
+ * passar o mouse ou arrastar gira a caixinha pra espiar a lombada e o
+ * verso, e ao soltar/sair ela volta suavemente pra posição inicial.
+ */
+function ShelfBox3D({
+  game,
+  onOpen,
+}: {
+  game: Game;
+  onOpen: () => void;
+}) {
+  const s = sectionOf(game.section);
+  const spec = boxFormatOf(game);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    dragging: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  const depth = Math.max(12, Math.round(spec.depth * 0.72));
+  const half = depth / 2;
+  const radius = Math.max(3, Math.round(spec.radius * 0.75));
+  const frontRadius = `${Math.max(2, radius - 2)}px ${radius}px ${radius}px ${Math.max(2, radius - 2)}px`;
+  const backRadius = `${radius}px ${Math.max(2, radius - 2)}px ${Math.max(2, radius - 2)}px ${radius}px`;
+  const sectionSpine = !spec.spineBg && !spec.spineClass;
+  const edgeBg = sectionSpine
+    ? `linear-gradient(180deg, ${s.color}, #1b2450 130%)`
+    : (spec.spineBg ?? spec.edge);
+  const backCover = backCoverSrc(game);
+  const isSquareish = spec.aspect >= 0.9;
+
+  function setTransform(x: number, y: number, instant: boolean) {
+    const el = boxRef.current;
+    if (!el) return;
+    el.style.transition = instant
+      ? "none"
+      : "transform 0.55s cubic-bezier(0.22, 1, 0.36, 1)";
+    el.style.transform = `rotateX(${x}deg) rotateY(${y}deg)`;
+  }
+
+  function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      dragging: false,
+    };
+  }
+
+  function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (drag && drag.pointerId === event.pointerId) {
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (!drag.dragging) {
+        // No toque, só captura o arraste se o gesto for horizontal
+        // (senão deixa a página rolar normalmente pra cima/baixo).
+        if (Math.abs(dx) < 8) return;
+        if (event.pointerType === "touch" && Math.abs(dy) > Math.abs(dx)) {
+          dragRef.current = null;
+          return;
+        }
+        drag.dragging = true;
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId);
+        } catch {
+          // Alguns navegadores dispensam capture; segue normalmente.
+        }
+      }
+      const rotY = SHELF_REST_POSE.y + Math.max(-195, Math.min(195, dx * 0.85));
+      const rotX = Math.max(-24, Math.min(24, SHELF_REST_POSE.x - dy * 0.25));
+      setTransform(rotX, rotY, true);
+      return;
+    }
+
+    // Hover suave no desktop (sem clicar): acompanha o mouse levemente.
     if (event.pointerType === "touch") return;
     const rect = event.currentTarget.getBoundingClientRect();
     const px = (event.clientX - rect.left) / rect.width - 0.5;
     const py = (event.clientY - rect.top) / rect.height - 0.5;
-    setTilt({ x: -py * 10, y: px * 14 });
+    const el = boxRef.current;
+    if (el) {
+      el.style.transition = "transform 0.22s ease-out";
+      el.style.transform = `rotateX(${SHELF_REST_POSE.x - py * 12}deg) rotateY(${SHELF_REST_POSE.y + px * 28}deg)`;
+    }
   }
+
+  function finishPointer(event: ReactPointerEvent<HTMLDivElement>, cancelled = false) {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    if (drag.dragging) {
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 60);
+      setTransform(SHELF_REST_POSE.x, SHELF_REST_POSE.y, false);
+      return;
+    }
+    if (!cancelled) {
+      setTransform(SHELF_REST_POSE.x, SHELF_REST_POSE.y, false);
+    }
+  }
+
+  function onPointerLeave() {
+    if (dragRef.current?.dragging) return;
+    setTransform(SHELF_REST_POSE.x, SHELF_REST_POSE.y, false);
+  }
+
   return (
     <div
-      className="tilt-cover"
-      onPointerMove={onMove}
-      onPointerLeave={() => setTilt({ x: 0, y: 0 })}
+      className="shelf-box3d-scene relative flex aspect-[4/5] w-full items-center justify-center"
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={(e) => finishPointer(e, false)}
+      onPointerCancel={(e) => finishPointer(e, true)}
+      onPointerLeave={onPointerLeave}
+      onClick={(e) => {
+        if (suppressClickRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        onOpen();
+      }}
     >
+      {/* Sombra na base da estante */}
       <div
-        className="tilt-cover-inner"
-        style={{ transform: `rotateX(${tilt.x}deg) rotateY(${tilt.y}deg)` }}
+        aria-hidden
+        className="box3d-shadow pointer-events-none absolute bottom-2 left-1/2 h-5 w-3/4 -translate-x-1/2 rounded-full"
+      />
+      <div
+        ref={boxRef}
+        className="shelf-box3d"
+        style={{
+          ...(isSquareish ? { width: "78%" } : { height: "86%" }),
+          aspectRatio: spec.aspect,
+          transform: `rotateX(${SHELF_REST_POSE.x}deg) rotateY(${SHELF_REST_POSE.y}deg)`,
+        }}
       >
-        <Cover game={game} />
+        {/* Frente */}
+        <div
+          className="box3d-face box3d-front"
+          style={{ transform: `translateZ(${half}px)`, borderRadius: frontRadius }}
+        >
+          <BoxFace spec={spec}>
+            <CoverArt game={game} />
+          </BoxFace>
+        </div>
+
+        {/* Verso (contracapa real ou verso leve estilizado) */}
+        <div
+          className="box3d-face box3d-back text-white"
+          style={{
+            transform: `rotateY(180deg) translateZ(${half}px)`,
+            borderRadius: backRadius,
+            background: "linear-gradient(165deg, #232c63 0%, #141a38 62%, #0d1226 100%)",
+          }}
+        >
+          <BoxFace spec={spec}>
+            {backCover ? (
+              <img
+                src={backCover}
+                alt=""
+                className="h-full w-full object-cover"
+                loading="lazy"
+                draggable={false}
+              />
+            ) : (
+              <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-gradient-to-b from-[#1e2756] to-[#0f142e] p-3 pt-6 text-center">
+                <span
+                  className="rounded-full px-2 py-0.5 text-[9px] font-extrabold tracking-wide text-[#141a38] uppercase"
+                  style={{ backgroundColor: s.color }}
+                >
+                  {s.label}
+                </span>
+                <span className="font-[family-name:var(--font-display)] line-clamp-3 text-xs leading-tight font-extrabold">
+                  {game.title}
+                </span>
+                {game.platform && (
+                  <span className="text-[10px] font-semibold text-white/70">
+                    {game.platform}
+                  </span>
+                )}
+              </div>
+            )}
+          </BoxFace>
+        </div>
+
+        {/* Lombada esquerda (visível no ângulo de repouso!) */}
+        <div
+          aria-hidden
+          className={`box3d-face top-0 left-0 flex h-full items-center justify-center overflow-hidden ${spec.spineClass ?? ""}`}
+          style={{
+            width: depth,
+            transform: `rotateY(-90deg) translateZ(${half}px)`,
+            background: spec.spineClass ? undefined : edgeBg,
+            boxShadow: "inset 0 0 0 1px rgb(0 0 0 / 0.25)",
+          }}
+        >
+          <span
+            className="font-[family-name:var(--font-display)] max-h-[90%] truncate text-[9px] font-extrabold tracking-wide whitespace-nowrap [writing-mode:vertical-rl]"
+            style={{
+              color: spec.spineText,
+              textShadow:
+                spec.spineText === "#ffffff"
+                  ? "0 1px 2px rgb(0 0 0 / 0.55)"
+                  : "0 1px 2px rgb(255 255 255 / 0.55)",
+            }}
+          >
+            {game.title}
+          </span>
+        </div>
+
+        {/* Borda direita */}
+        <div
+          aria-hidden
+          className="box3d-face top-0 right-0 h-full"
+          style={{
+            width: depth,
+            transform: `rotateY(90deg) translateZ(${half}px)`,
+            background: sectionSpine
+              ? "linear-gradient(180deg, #2b3563, #141a38)"
+              : `linear-gradient(180deg, ${spec.edge}, rgb(0 0 0 / 0.35)), ${spec.edge}`,
+          }}
+        />
+
+        {/* Topo */}
+        <div
+          aria-hidden
+          className="box3d-face top-0 left-0 w-full"
+          style={{
+            height: depth,
+            transform: `rotateX(90deg) translateZ(${half}px)`,
+            background: spec.spineClass ? spec.edge : edgeBg,
+          }}
+        />
+
+        {/* Base */}
+        <div
+          aria-hidden
+          className="box3d-face bottom-0 left-0 w-full"
+          style={{
+            height: depth,
+            transform: `rotateX(-90deg) translateZ(${half}px)`,
+            background: sectionSpine ? "#141a38" : spec.edge,
+          }}
+        />
       </div>
     </div>
   );
@@ -1896,14 +2130,14 @@ export function App({
           <ul className="mt-4 grid grid-cols-2 items-start gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
             {visible.map((game) => (
               <li key={game.id}>
+                <ShelfBox3D game={game} onOpen={() => openGame(game.id)} />
                 <button
                   type="button"
                   onClick={() => openGame(game.id)}
-                  className="block w-full text-left transition active:scale-[0.98]"
+                  className="mt-1.5 block w-full text-left transition active:scale-[0.98]"
                   aria-label={`${game.title}. Abrir ficha`}
                 >
-                  <TiltCover game={game} />
-                  <span className="mt-2.5 block leading-snug font-bold">{game.title}</span>
+                  <span className="block leading-snug font-bold">{game.title}</span>
                   <span className="mt-1 block">
                     <Stars rating={game.rating} size={15} />
                   </span>
