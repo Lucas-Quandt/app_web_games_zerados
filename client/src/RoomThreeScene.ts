@@ -210,10 +210,11 @@ function drawPosterCanvas(
   canvas: HTMLCanvasElement,
   poster: WallPoster,
   img: HTMLImageElement | null,
+  isMobile = false,
 ) {
   const sz = POSTER_SIZES[poster.size] ?? POSTER_SIZES.medium;
-  const W = 1280;
-  const H = Math.max(720, Math.min(1760, Math.round(W * (sz.h / sz.w))));
+  const W = isMobile ? 896 : 1280;
+  const H = Math.max(512, Math.min(isMobile ? 1240 : 1760, Math.round(W * (sz.h / sz.w))));
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext("2d")!;
@@ -282,9 +283,10 @@ function drawPcScreenCanvas(
   wallpaperImg: HTMLImageElement | null,
   glowColor: string,
   showTaskbar: boolean,
+  isMobile = false,
 ) {
-  const W = 1280;
-  const H = 580;
+  const W = isMobile ? 800 : 1280;
+  const H = isMobile ? 360 : 580;
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext("2d")!;
@@ -470,9 +472,10 @@ function drawCoverCanvas(
   item: SceneItemData,
   img: HTMLImageElement | null,
   isBack: boolean,
+  isMobile = false,
 ) {
-  const W = 768;
-  const H = Math.max(448, Math.min(1088, Math.round(W / item.spec.aspect)));
+  const W = isMobile ? 512 : 768;
+  const H = Math.max(384, Math.min(isMobile ? 720 : 1088, Math.round(W / item.spec.aspect)));
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext("2d")!;
@@ -1150,7 +1153,11 @@ function addDiscTrayDetails(
   disposables.push(wellRimGeo, wellRimMat, wellFloorGeo, wellFloorMat, hubGeo, hubMat, prongGeo, prongMat);
 }
 
-function buildCaseObject(item: SceneItemData, maxAniso: number): CaseObject {
+function buildCaseObject(
+  item: SceneItemData,
+  maxAniso: number,
+  isMobile = false,
+): CaseObject {
   const mediaInfo = physicalMediaInfo(item.spec.key);
   const isDiscCase = mediaInfo.kind === "disc" || mediaInfo.kind === "umd";
   const isPs1 = item.spec.key === "ps1";
@@ -1165,13 +1172,13 @@ function buildCaseObject(item: SceneItemData, maxAniso: number): CaseObject {
 
   // Texturas HD com filtragem anisotrópica máxima
   const frontCanvas = document.createElement("canvas");
-  drawCoverCanvas(frontCanvas, item, null, false);
+  drawCoverCanvas(frontCanvas, item, null, false, isMobile);
   const frontTex = new THREE.CanvasTexture(frontCanvas);
   configureSharpTexture(frontTex, maxAniso);
   disposables.push(frontTex);
 
   const backCanvas = document.createElement("canvas");
-  drawCoverCanvas(backCanvas, item, null, true);
+  drawCoverCanvas(backCanvas, item, null, true, isMobile);
   const backTex = new THREE.CanvasTexture(backCanvas);
   configureSharpTexture(backTex, maxAniso);
   disposables.push(backTex);
@@ -1205,7 +1212,7 @@ function buildCaseObject(item: SceneItemData, maxAniso: number): CaseObject {
     img.onload = () => {
       try {
         loadedFrontImg = img;
-        drawCoverCanvas(frontCanvas, item, img, false);
+        drawCoverCanvas(frontCanvas, item, img, false, isMobile);
         frontTex.needsUpdate = true;
         redrawAllDiscFaces();
       } catch {
@@ -1219,7 +1226,7 @@ function buildCaseObject(item: SceneItemData, maxAniso: number): CaseObject {
     if (!item.backCoverUrl.startsWith("data:")) img.crossOrigin = "anonymous";
     img.onload = () => {
       try {
-        drawCoverCanvas(backCanvas, item, img, true);
+        drawCoverCanvas(backCanvas, item, img, true, isMobile);
         backTex.needsUpdate = true;
       } catch {
         // ignora
@@ -1235,15 +1242,23 @@ function buildCaseObject(item: SceneItemData, maxAniso: number): CaseObject {
   const isCardboard = item.spec.faceClass === "box-cardboard";
   const shellRough = isCardboard ? 0.68 : isPs1 ? 0.14 : 0.28;
 
-  // PS1: acrílico cristal brilhante; PS2: plástico azul royal autêntico!
+  // PS1: acrílico cristal brilhante (versão leve no celular pra evitar render pass extra!)
   const edgeMat = isPs1
-    ? new THREE.MeshPhysicalMaterial({
-        color: 0xe6ecf5,
-        roughness: 0.14,
-        metalness: 0.06,
-        transparent: true,
-        opacity: 0.82,
-      })
+    ? isMobile
+      ? new THREE.MeshStandardMaterial({
+          color: 0xe6ecf5,
+          roughness: 0.2,
+          metalness: 0.08,
+          transparent: true,
+          opacity: 0.84,
+        })
+      : new THREE.MeshPhysicalMaterial({
+          color: 0xe6ecf5,
+          roughness: 0.14,
+          metalness: 0.06,
+          transparent: true,
+          opacity: 0.82,
+        })
     : new THREE.MeshStandardMaterial({
         color: edgeColor,
         roughness: shellRough,
@@ -1621,6 +1636,7 @@ export class RoomThreeController {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
+  private isMobile: boolean;
   private maxAniso: number;
 
   // Layout dinâmico de estantes & prateleiras
@@ -1743,6 +1759,10 @@ export class RoomThreeController {
     this.container = container;
     this.callbacks = callbacks;
 
+    const coarsePointer = window.matchMedia?.("(pointer: coarse)")?.matches ?? false;
+    this.isMobile =
+      coarsePointer || (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024);
+
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0d0b10);
     // Neblina muito suave apenas fora do quarto pra nunca embaçar texto à distância!
@@ -1754,20 +1774,27 @@ export class RoomThreeController {
     this.camera.rotation.order = "YXZ";
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !this.isMobile,
       alpha: false,
       powerPreference: "high-performance",
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.25 : 2),
+    );
     this.renderer.setSize(w, h);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = !this.isMobile;
+    if (!this.isMobile) {
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    }
     this.renderer.domElement.className = "block h-full w-full touch-none outline-none";
 
-    this.maxAniso = Math.min(16, this.renderer.capabilities.getMaxAnisotropy() || 8);
+    this.maxAniso = Math.min(
+      this.isMobile ? 4 : 16,
+      this.renderer.capabilities.getMaxAnisotropy() || 8,
+    );
 
     container.replaceChildren(this.renderer.domElement);
 
@@ -1777,15 +1804,17 @@ export class RoomThreeController {
 
     this.keyLight = new THREE.DirectionalLight(0xfff1dc, 1.05);
     this.keyLight.position.set(2.8, 4.4, 4.8);
-    this.keyLight.castShadow = true;
-    this.keyLight.shadow.mapSize.set(2048, 2048);
-    this.keyLight.shadow.camera.near = 0.5;
-    this.keyLight.shadow.camera.far = 16;
-    this.keyLight.shadow.camera.left = -6.0;
-    this.keyLight.shadow.camera.right = 6.0;
-    this.keyLight.shadow.camera.top = 3.5;
-    this.keyLight.shadow.camera.bottom = -0.8;
-    this.keyLight.shadow.bias = -0.0005;
+    if (!this.isMobile) {
+      this.keyLight.castShadow = true;
+      this.keyLight.shadow.mapSize.set(2048, 2048);
+      this.keyLight.shadow.camera.near = 0.5;
+      this.keyLight.shadow.camera.far = 16;
+      this.keyLight.shadow.camera.left = -6.0;
+      this.keyLight.shadow.camera.right = 6.0;
+      this.keyLight.shadow.camera.top = 3.5;
+      this.keyLight.shadow.camera.bottom = -0.8;
+      this.keyLight.shadow.bias = -0.0005;
+    }
     this.scene.add(this.keyLight);
 
     this.fillLight = new THREE.DirectionalLight(0x99bbff, 0.34);
@@ -1987,9 +2016,11 @@ export class RoomThreeController {
     const barH = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.05, 0.05), this.woodMatH);
     barH.position.z = 0.04;
     winGroup.add(barH);
-    const moonLight = new THREE.PointLight(0x6c8cff, 0.65, 5.5, 1.6);
-    moonLight.position.set(0, 0, 0.35);
-    winGroup.add(moonLight);
+    if (!this.isMobile) {
+      const moonLight = new THREE.PointLight(0x6c8cff, 0.65, 5.5, 1.6);
+      moonLight.position.set(0, 0, 0.35);
+      winGroup.add(moonLight);
+    }
     this.scene.add(winGroup);
 
     // Mesa gamer com PC ligado (tela brilhante personalizável + gabinete RGB!)
@@ -2029,7 +2060,13 @@ export class RoomThreeController {
     deskGroup.add(monFrame);
 
     this.pcScreenCanvas = document.createElement("canvas");
-    drawPcScreenCanvas(this.pcScreenCanvas, null, this.pcGlowColor, this.pcShowTaskbar);
+    drawPcScreenCanvas(
+      this.pcScreenCanvas,
+      null,
+      this.pcGlowColor,
+      this.pcShowTaskbar,
+      this.isMobile,
+    );
     this.pcScreenTex = new THREE.CanvasTexture(this.pcScreenCanvas);
     configureSharpTexture(this.pcScreenTex, this.maxAniso);
 
@@ -2212,9 +2249,11 @@ export class RoomThreeController {
     );
     nsLampShade.position.set(1.2, 0.68, 0.84);
     bedGroup.add(nsLampShade);
-    const nsLight = new THREE.PointLight(0xffcf82, 0.75, 3.2, 1.6);
-    nsLight.position.set(1.2, 0.74, 0.74);
-    bedGroup.add(nsLight);
+    if (!this.isMobile) {
+      const nsLight = new THREE.PointLight(0xffcf82, 0.75, 3.2, 1.6);
+      nsLight.position.set(1.2, 0.74, 0.74);
+      bedGroup.add(nsLight);
+    }
     this.scene.add(bedGroup);
 
     // PORTA 3D DO QUARTO (parede oposta às estantes, lado direito!)
@@ -2392,18 +2431,20 @@ export class RoomThreeController {
         unit.add(ledBar);
         this.ledBars.push(ledMat);
 
-        // Pontos de luz reais da fita LED (equilibrados pra performance com até 3 estantes!)
-        const lightOffsets = this.bookcaseCount === 1 ? [-0.85, 0.85] : [0];
-        for (const lx of lightOffsets) {
-          const ledLight = new THREE.PointLight(
-            0xffb627,
-            this.bookcaseCount === 1 ? 0.62 : 0.85,
-            2.6,
-            1.6,
-          );
-          ledLight.position.set(lx, ledY - 0.05, 0.16);
-          unit.add(ledLight);
-          this.ledLights.push(ledLight);
+        // Pontos de luz reais da fita LED (no celular, consolidados no glow principal + emissivo pro FPS voar!)
+        if (!this.isMobile) {
+          const lightOffsets = this.bookcaseCount === 1 ? [-0.85, 0.85] : [0];
+          for (const lx of lightOffsets) {
+            const ledLight = new THREE.PointLight(
+              0xffb627,
+              this.bookcaseCount === 1 ? 0.62 : 0.85,
+              2.6,
+              1.6,
+            );
+            ledLight.position.set(lx, ledY - 0.05, 0.16);
+            unit.add(ledLight);
+            this.ledLights.push(ledLight);
+          }
         }
       }
 
@@ -2442,9 +2483,11 @@ export class RoomThreeController {
         const lampBulb = new THREE.Mesh(lampBulbGeo, lampBulbMat);
         lampBulb.position.set(1.22, bookcaseH + 0.065, 0.02);
         unit.add(lampBulb);
-        const lampLight = new THREE.PointLight(0xffd280, 0.75, 3.2, 1.6);
-        lampLight.position.set(1.22, bookcaseH + 0.12, 0.14);
-        unit.add(lampLight);
+        if (!this.isMobile) {
+          const lampLight = new THREE.PointLight(0xffd280, 0.75, 3.2, 1.6);
+          lampLight.position.set(1.22, bookcaseH + 0.12, 0.14);
+          unit.add(lampLight);
+        }
 
         const retroBox = new THREE.Mesh(retroGeo, retroMat);
         retroBox.position.set(-1.12, bookcaseH + 0.005, 0.02);
@@ -2481,7 +2524,15 @@ export class RoomThreeController {
     for (const light of this.ledLights) {
       light.intensity = this.currentLedOn ? baseIntensity : 0;
     }
-    this.roomWallGlow.intensity = this.currentLedOn ? 2.2 * lt : 0.12 * rt;
+    this.roomWallGlow.intensity = this.currentLedOn
+      ? (this.isMobile ? 2.85 : 2.2) * lt
+      : 0.12 * rt;
+    if (this.isMobile) {
+      const ledColor =
+        ROOM_LEDS.find((l) => l.key === this.currentLedKey)?.hex ?? 0xffb627;
+      this.woodBackMat.emissive.setHex(this.currentLedOn ? ledColor : 0x000000);
+      this.woodBackMat.emissiveIntensity = this.currentLedOn ? 0.16 * lt : 0;
+    }
   }
 
   private rebuildShelfLabels() {
@@ -2551,13 +2602,21 @@ export class RoomThreeController {
       const geo = new THREE.BoxGeometry(divThick, bayH, divDepth);
       let mat: THREE.Material;
       if (div.style === "acrylic") {
-        mat = new THREE.MeshPhysicalMaterial({
-          color: 0x1e293b,
-          roughness: 0.12,
-          metalness: 0.08,
-          transparent: true,
-          opacity: 0.56,
-        });
+        mat = this.isMobile
+          ? new THREE.MeshStandardMaterial({
+              color: 0x1e293b,
+              roughness: 0.2,
+              metalness: 0.1,
+              transparent: true,
+              opacity: 0.56,
+            })
+          : new THREE.MeshPhysicalMaterial({
+              color: 0x1e293b,
+              roughness: 0.12,
+              metalness: 0.08,
+              transparent: true,
+              opacity: 0.56,
+            });
         this.dividersDisposables.push(mat);
       } else if (div.style === "metal") {
         mat = new THREE.MeshStandardMaterial({
@@ -2598,7 +2657,7 @@ export class RoomThreeController {
       group.rotation.y = rotY;
 
       const artCanvas = document.createElement("canvas");
-      drawPosterCanvas(artCanvas, poster, null);
+      drawPosterCanvas(artCanvas, poster, null, this.isMobile);
       const artTex = new THREE.CanvasTexture(artCanvas);
       configureSharpTexture(artTex, this.maxAniso);
       this.postersDisposables.push(artTex);
@@ -2608,7 +2667,7 @@ export class RoomThreeController {
         if (!poster.imageUrl.startsWith("data:")) img.crossOrigin = "anonymous";
         img.onload = () => {
           try {
-            drawPosterCanvas(artCanvas, poster, img);
+            drawPosterCanvas(artCanvas, poster, img, this.isMobile);
             artTex.needsUpdate = true;
           } catch {
             // mantém arte gerada se CORS bloquear
@@ -2642,7 +2701,7 @@ export class RoomThreeController {
         metalness: 0.02,
         emissive: poster.lit ? new THREE.Color(0xffffff) : new THREE.Color(0x000000),
         emissiveMap: poster.lit ? artTex : null,
-        emissiveIntensity: poster.lit ? 0.24 : 0,
+        emissiveIntensity: poster.lit ? (this.isMobile ? 0.38 : 0.24) : 0,
       });
       const artMesh = new THREE.Mesh(artGeo, artMat);
       artMesh.position.z = depth + 0.0018;
@@ -2682,9 +2741,11 @@ export class RoomThreeController {
         strip.position.set(0, sz.h / 2 + framePad + 0.029, 0.072);
         group.add(strip);
 
-        const spotLight = new THREE.PointLight(lColor, 1.05, 3.2, 1.55);
-        spotLight.position.set(0, sz.h * 0.25, 0.38);
-        group.add(spotLight);
+        if (!this.isMobile) {
+          const spotLight = new THREE.PointLight(lColor, 1.05, 3.2, 1.55);
+          spotLight.position.set(0, sz.h * 0.25, 0.38);
+          group.add(spotLight);
+        }
 
         this.postersDisposables.push(haloGeo, haloMat, barGeo, barMat, stripGeo, stripMat);
       }
@@ -2787,7 +2848,7 @@ export class RoomThreeController {
           this.scene.remove(obj.root);
           obj.disposables.forEach((d) => d.dispose());
         }
-        obj = buildCaseObject(item, this.maxAniso);
+        obj = buildCaseObject(item, this.maxAniso, this.isMobile);
         this.scene.add(obj.root);
         this.cases.set(item.uid, obj);
         newlyCreated.push(obj);
@@ -2854,13 +2915,25 @@ export class RoomThreeController {
 
     if (!wallpaperUrl) {
       this.pcLoadedImg = null;
-      drawPcScreenCanvas(this.pcScreenCanvas, null, this.pcGlowColor, this.pcShowTaskbar);
+      drawPcScreenCanvas(
+        this.pcScreenCanvas,
+        null,
+        this.pcGlowColor,
+        this.pcShowTaskbar,
+        this.isMobile,
+      );
       this.pcScreenTex.needsUpdate = true;
       return;
     }
 
     if (!urlChanged && this.pcLoadedImg) {
-      drawPcScreenCanvas(this.pcScreenCanvas, this.pcLoadedImg, this.pcGlowColor, this.pcShowTaskbar);
+      drawPcScreenCanvas(
+        this.pcScreenCanvas,
+        this.pcLoadedImg,
+        this.pcGlowColor,
+        this.pcShowTaskbar,
+        this.isMobile,
+      );
       this.pcScreenTex.needsUpdate = true;
       return;
     }
@@ -2870,7 +2943,13 @@ export class RoomThreeController {
     img.onload = () => {
       try {
         this.pcLoadedImg = img;
-        drawPcScreenCanvas(this.pcScreenCanvas, img, this.pcGlowColor, this.pcShowTaskbar);
+        drawPcScreenCanvas(
+          this.pcScreenCanvas,
+          img,
+          this.pcGlowColor,
+          this.pcShowTaskbar,
+          this.isMobile,
+        );
         this.pcScreenTex.needsUpdate = true;
       } catch {
         // ignora se CORS bloquear
@@ -3472,8 +3551,10 @@ export class RoomThreeController {
 
         if (this.camDrag.mode === "camera") {
           // Liberdade total: 360° horizontal (sem trava) + olhar bem pra cima e pra baixo!
-          this.desiredYaw -= dx * 0.0046;
-          this.desiredPitch = Math.max(-1.22, Math.min(1.22, this.desiredPitch - dy * 0.004));
+          const yawSens = this.isMobile ? 0.0058 : 0.0046;
+          const pitchSens = this.isMobile ? 0.0048 : 0.004;
+          this.desiredYaw -= dx * yawSens;
+          this.desiredPitch = Math.max(-1.22, Math.min(1.22, this.desiredPitch - dy * pitchSens));
         } else if (this.camDrag.mode === "hand-box") {
           this.handRotY += dx * 0.011;
           this.handRotX = Math.max(-1.05, Math.min(1.05, this.handRotX + dy * 0.009));
@@ -3763,7 +3844,7 @@ export class RoomThreeController {
 
     // Caminhada livre em primeira pessoa pelo quarto todo (WASD / Setas + Subir/Descer altura!)
     if (!this.inspectingUid) {
-      const walkSpeed = 2.35 * dt;
+      const walkSpeed = (this.isMobile ? 2.75 : 2.35) * dt;
       const verticalSpeed = 1.45 * dt;
       const fwdX = -Math.sin(this.desiredYaw);
       const fwdZ = -Math.cos(this.desiredYaw);
