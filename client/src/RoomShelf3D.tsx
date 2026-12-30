@@ -8,6 +8,8 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpen,
+  Cloud,
+  CloudOff,
   Columns2,
   Compass,
   Disc3,
@@ -74,6 +76,7 @@ import {
   createUid,
   detectPosePreset,
   getBookcaseLabel,
+  hasLocalRoomSaved,
   loadRoomState,
   MAX_BOOKCASE_COUNT,
   MAX_BOOKCASE_W,
@@ -82,6 +85,7 @@ import {
   MIN_BOOKCASE_W,
   MIN_SHELF_COUNT,
   nextPosePreset,
+  normalizeRoomState,
   POSE_LABELS,
   POSTER_SIZES,
   presetToTransform,
@@ -216,6 +220,15 @@ export function RoomShelf3D({
   const [room, setRoom] = useState<RoomState>(() => loadRoomState(games));
   const roomRef = useRef(room);
   roomRef.current = room;
+  const gamesRef = useRef(games);
+  gamesRef.current = games;
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<
+    "loading" | "synced" | "saving" | "error"
+  >("loading");
+  const cloudHydratedRef = useRef(false);
+  const skipNextCloudSaveRef = useRef(false);
+  const cloudDirtyRef = useRef(false);
+  const cloudSaveTimerRef = useRef<number | null>(null);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fsLightingOpen, setFsLightingOpen] = useState(false);
@@ -358,15 +371,108 @@ export function RoomShelf3D({
   const wishBackFileRef = useRef<HTMLInputElement | null>(null);
   const wishDiscFileRef = useRef<HTMLInputElement | null>(null);
 
+  async function syncRoomToCloudNow() {
+    if (cloudSaveTimerRef.current != null) {
+      window.clearTimeout(cloudSaveTimerRef.current);
+      cloudSaveTimerRef.current = null;
+    }
+    setCloudSyncStatus("saving");
+    try {
+      await api.saveUserRoom(roomRef.current);
+      cloudDirtyRef.current = false;
+      setCloudSyncStatus("synced");
+    } catch {
+      setCloudSyncStatus("error");
+    }
+  }
+
+  // Carrega o Quarto 3D salvo na conta (Supabase) ao abrir em qualquer aparelho ou navegador!
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await api.loadUserRoom();
+        if (cancelled) return;
+        if (res.state) {
+          const hydrated = normalizeRoomState(
+            res.state,
+            gamesRef.current,
+            roomRef.current.mobileQuality,
+          );
+          skipNextCloudSaveRef.current = true;
+          cloudHydratedRef.current = true;
+          setRoom(hydrated);
+          saveRoomState(hydrated);
+          setCloudSyncStatus("synced");
+        } else {
+          // Primeira vez na nuvem: envia automaticamente o quarto atual desta conta pro Supabase!
+          cloudHydratedRef.current = true;
+          setCloudSyncStatus("saving");
+          try {
+            await api.saveUserRoom(roomRef.current);
+            if (!cancelled) {
+              cloudDirtyRef.current = false;
+              setCloudSyncStatus("synced");
+            }
+          } catch {
+            if (!cancelled) setCloudSyncStatus("error");
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          cloudHydratedRef.current = true;
+          setCloudSyncStatus("error");
+        }
+      }
+    })();
+
+    const flushIfDirty = () => {
+      if (cloudDirtyRef.current) {
+        void api.saveUserRoom(roomRef.current).catch(() => {});
+        cloudDirtyRef.current = false;
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushIfDirty();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flushIfDirty);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flushIfDirty);
+      if (cloudSaveTimerRef.current != null) {
+        window.clearTimeout(cloudSaveTimerRef.current);
+        cloudSaveTimerRef.current = null;
+      }
+      flushIfDirty();
+    };
+  }, []);
+
+  // Salva no cache local instantaneamente + sincroniza automaticamente na conta Supabase!
   useEffect(() => {
     saveRoomState(room);
+    if (!cloudHydratedRef.current) return;
+    if (skipNextCloudSaveRef.current) {
+      skipNextCloudSaveRef.current = false;
+      return;
+    }
+    cloudDirtyRef.current = true;
+    setCloudSyncStatus("saving");
+    if (cloudSaveTimerRef.current != null) {
+      window.clearTimeout(cloudSaveTimerRef.current);
+    }
+    cloudSaveTimerRef.current = window.setTimeout(() => {
+      cloudSaveTimerRef.current = null;
+      void syncRoomToCloudNow();
+    }, 900);
   }, [room]);
 
   useEffect(() => {
     if (games.length === 0) return;
+    if (cloudHydratedRef.current) return;
     if (room.placements.length > 0 || room.wishlist.length > 0) return;
-    const raw = window.localStorage.getItem("mjz.room3d.boxroom.v3");
-    if (raw) return;
+    if (hasLocalRoomSaved()) return;
     setRoom(loadRoomState(games));
   }, [games, room.placements.length, room.wishlist.length]);
 
@@ -1942,9 +2048,32 @@ export function RoomShelf3D({
       {/* Cabeçalho */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-[family-name:var(--font-display)] flex items-center gap-2 text-2xl font-extrabold">
-            <BookOpen size={24} style={{ color: ledSpec.color }} /> Meu Quarto 3D
-          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-[family-name:var(--font-display)] flex items-center gap-2 text-2xl font-extrabold">
+              <BookOpen size={24} style={{ color: ledSpec.color }} /> Meu Quarto 3D
+            </h2>
+            {cloudSyncStatus === "synced" ? (
+              <span
+                title="Seu Quarto 3D está salvo na sua conta e abre igual em qualquer dispositivo ou navegador"
+                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300 ring-1 ring-emerald-400/35"
+              >
+                <Cloud size={12} /> Salvo na conta
+              </span>
+            ) : cloudSyncStatus === "saving" || cloudSyncStatus === "loading" ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-bold text-sky-300 ring-1 ring-sky-400/35">
+                <Cloud size={12} className="animate-pulse" />
+                {cloudSyncStatus === "loading" ? "Carregando quarto..." : "Salvando na conta..."}
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void syncRoomToCloudNow()}
+                className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-300 ring-1 ring-amber-400/40 hover:bg-amber-500/25"
+              >
+                <CloudOff size={12} /> Tentar sincronizar
+              </button>
+            )}
+          </div>
           <p className="mt-0.5 text-sm text-[var(--dim)]">
             Estantes livres (com estilos e posicionamento até no meio do quarto), pôsteres por IA/Google (até atrás da porta!) e Action Figures 3D.
           </p>

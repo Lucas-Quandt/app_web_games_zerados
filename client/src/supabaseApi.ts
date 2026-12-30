@@ -2,6 +2,7 @@
 // Todos os dados e imagens do usuário ficam salvos na nuvem com Row Level Security
 // (RLS), acessíveis e editáveis em qualquer dispositivo autenticado.
 
+import type { RoomState } from "./roomShelfStore";
 import { supabase } from "./supabase";
 
 export type SectionKey = "zerados" | "rezerados" | "platinados" | "infinitos";
@@ -562,6 +563,175 @@ async function signStorageKeys(keys: string[]): Promise<Map<string, string>> {
     }
   }
   return map;
+}
+
+const ROOM_STORAGE_PREFIX = "storage:";
+const uploadedRoomKeys = new Set<string>();
+const signedRoomUrlToKey = new Map<string, string>();
+
+function fastBytesHash(bytes: Uint8Array): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]!;
+    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ ((b + i) & 255), 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}-${bytes.length}`;
+}
+
+function extractStorageKeyFromUrl(url: string): string | null {
+  if (url.startsWith(ROOM_STORAGE_PREFIX)) {
+    return url.slice(ROOM_STORAGE_PREFIX.length);
+  }
+  const cached = signedRoomUrlToKey.get(url);
+  if (cached) return cached;
+  const match = url.match(/\/storage\/v1\/object\/sign\/game-art\/([^?]+)/);
+  if (match?.[1]) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+  return null;
+}
+
+async function prepareRoomAssetForCloud(
+  userId: string,
+  value: string | null | undefined,
+): Promise<string | null> {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  const existingKey = extractStorageKeyFromUrl(trimmed);
+  if (existingKey && existingKey.startsWith(`${userId}/`)) {
+    return `${ROOM_STORAGE_PREFIX}${existingKey}`;
+  }
+
+  if (trimmed.startsWith("data:image/")) {
+    const decoded = decodeBase64Image(trimmed);
+    if (!decoded) return null;
+    const path = `${userId}/room/${fastBytesHash(decoded.bytes)}.${decoded.ext}`;
+    if (!uploadedRoomKeys.has(path)) {
+      const { error } = await supabase.storage
+        .from(STORAGE_BUCKET)
+        .upload(path, decoded.bytes, {
+          contentType: decoded.contentType,
+          upsert: true,
+        });
+      if (!error) {
+        uploadedRoomKeys.add(path);
+      } else {
+        // Se falhar upload pontual e for imagem leve (< 120KB), mantém inline pra não perder
+        return trimmed.length <= 160_000 ? trimmed : null;
+      }
+    }
+    return `${ROOM_STORAGE_PREFIX}${path}`;
+  }
+
+  return trimmed;
+}
+
+async function dehydrateRoomForCloud(
+  userId: string,
+  state: RoomState,
+): Promise<Record<string, unknown>> {
+  const pcWallpaperUrl = await prepareRoomAssetForCloud(userId, state.pcWallpaperUrl);
+
+  const wallPosters = await Promise.all(
+    state.wallPosters.map(async (p) => ({
+      ...p,
+      imageUrl: await prepareRoomAssetForCloud(userId, p.imageUrl),
+    })),
+  );
+
+  const actionFigures = await Promise.all(
+    state.actionFigures.map(async (f) => ({
+      ...f,
+      imageUrl: await prepareRoomAssetForCloud(userId, f.imageUrl),
+    })),
+  );
+
+  const wishlist = await Promise.all(
+    state.wishlist.map(async (w) => ({
+      ...w,
+      coverUrl: await prepareRoomAssetForCloud(userId, w.coverUrl),
+      backCoverUrl: await prepareRoomAssetForCloud(userId, w.backCoverUrl),
+      discArtUrls: w.discArtUrls?.length
+        ? (
+            await Promise.all(
+              w.discArtUrls.map((u) => prepareRoomAssetForCloud(userId, u)),
+            )
+          ).filter((u): u is string => Boolean(u))
+        : undefined,
+    })),
+  );
+
+  return {
+    ...state,
+    pcWallpaperUrl,
+    wallPosters,
+    actionFigures,
+    wishlist,
+  };
+}
+
+async function hydrateRoomFromCloud(
+  rawState: Partial<RoomState>,
+): Promise<Partial<RoomState>> {
+  const keysToSign: string[] = [];
+  const collect = (val: string | null | undefined) => {
+    if (typeof val === "string" && val.startsWith(ROOM_STORAGE_PREFIX)) {
+      keysToSign.push(val.slice(ROOM_STORAGE_PREFIX.length));
+    }
+  };
+
+  collect(rawState.pcWallpaperUrl);
+  for (const p of rawState.wallPosters ?? []) collect(p.imageUrl);
+  for (const f of rawState.actionFigures ?? []) collect(f.imageUrl);
+  for (const w of rawState.wishlist ?? []) {
+    collect(w.coverUrl);
+    collect(w.backCoverUrl);
+    for (const u of w.discArtUrls ?? []) collect(u);
+  }
+
+  const signed = await signStorageKeys(keysToSign);
+  const resolveUrl = (val: string | null | undefined): string | null => {
+    if (!val) return null;
+    if (val.startsWith(ROOM_STORAGE_PREFIX)) {
+      const key = val.slice(ROOM_STORAGE_PREFIX.length);
+      const url = signed.get(key) ?? null;
+      if (url) {
+        signedRoomUrlToKey.set(url, key);
+        uploadedRoomKeys.add(key);
+      }
+      return url;
+    }
+    return val;
+  };
+
+  return {
+    ...rawState,
+    pcWallpaperUrl: resolveUrl(rawState.pcWallpaperUrl),
+    wallPosters: (rawState.wallPosters ?? []).map((p) => ({
+      ...p,
+      imageUrl: resolveUrl(p.imageUrl),
+    })),
+    actionFigures: (rawState.actionFigures ?? []).map((f) => ({
+      ...f,
+      imageUrl: resolveUrl(f.imageUrl),
+    })),
+    wishlist: (rawState.wishlist ?? []).map((w) => ({
+      ...w,
+      coverUrl: resolveUrl(w.coverUrl),
+      backCoverUrl: resolveUrl(w.backCoverUrl),
+      discArtUrls: w.discArtUrls?.length
+        ? w.discArtUrls.map((u) => resolveUrl(u)).filter((u): u is string => Boolean(u))
+        : undefined,
+    })),
+  };
 }
 
 export const supabaseApi = {
@@ -1203,5 +1373,45 @@ export const supabaseApi = {
       }
     }
     return { ok: true };
+  },
+
+  async loadUserRoom(): Promise<{
+    state: Partial<RoomState> | null;
+    updatedAt: string | null;
+  }> {
+    const userId = await requireUserId();
+    const { data, error } = await supabase
+      .from("user_rooms")
+      .select("state, updated_at")
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!data?.state || typeof data.state !== "object") {
+      return { state: null, updatedAt: null };
+    }
+    const raw = data.state as Partial<RoomState>;
+    if (!Array.isArray(raw.placements)) {
+      return { state: null, updatedAt: data.updated_at ?? null };
+    }
+    const hydrated = await hydrateRoomFromCloud(raw);
+    return { state: hydrated, updatedAt: data.updated_at ?? null };
+  },
+
+  async saveUserRoom(
+    state: RoomState,
+  ): Promise<{ ok: boolean; updatedAt: string | null }> {
+    const userId = await requireUserId();
+    const cloudState = await dehydrateRoomForCloud(userId, state);
+    const nowIso = new Date().toISOString();
+    const { error } = await supabase.from("user_rooms").upsert(
+      {
+        user_id: userId,
+        state: cloudState,
+        updated_at: nowIso,
+      },
+      { onConflict: "user_id" },
+    );
+    if (error) throw new Error(error.message);
+    return { ok: true, updatedAt: nowIso };
   },
 };

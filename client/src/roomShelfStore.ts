@@ -437,95 +437,105 @@ export function nextPosePreset(curr: ShelfPosePreset): ShelfPosePreset {
 
 const ROOM_STORAGE_KEY = "mjz.room3d.boxroom.v3";
 
-export function loadRoomState(collectionGames: Game[]): RoomState {
+export function hasLocalRoomSaved(): boolean {
   try {
-    const raw = window.localStorage.getItem(ROOM_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<RoomState>;
-      if (parsed && Array.isArray(parsed.placements)) {
-        const legacyShelfCount = Math.max(
-          MIN_SHELF_COUNT,
-          Math.min(MAX_SHELF_COUNT, parsed.shelfCount ?? DEFAULT_SHELF_COUNT),
-        );
-        const legacyBcCount = Math.max(
-          MIN_BOOKCASE_COUNT,
-          Math.min(MAX_BOOKCASE_COUNT, parsed.bookcaseCount ?? 1),
-        );
-
-        let bookcases: BookcaseUnit[];
-        if (Array.isArray(parsed.bookcases) && parsed.bookcases.length > 0) {
-          bookcases = parsed.bookcases.slice(0, MAX_BOOKCASE_COUNT).map((b, idx) => ({
-            id: typeof b.id === "number" ? b.id : idx,
-            x: typeof b.x === "number" && Number.isFinite(b.x) ? b.x : getBookcaseCenterX(idx),
-            z: typeof b.z === "number" && Number.isFinite(b.z) ? b.z : 0,
-            rotY: typeof b.rotY === "number" && Number.isFinite(b.rotY) ? b.rotY : 0,
-            width: Math.max(
-              MIN_BOOKCASE_W,
-              Math.min(MAX_BOOKCASE_W, typeof b.width === "number" ? b.width : BOOKCASE_W),
-            ),
-            shelfCount: Math.max(
-              MIN_SHELF_COUNT,
-              Math.min(MAX_SHELF_COUNT, b.shelfCount ?? legacyShelfCount),
-            ),
-            style: BOOKCASE_STYLES.some((s) => s.key === b.style) ? b.style : "dark-walnut",
-          }));
-        } else {
-          bookcases = Array.from({ length: legacyBcCount }, (_, i) =>
-            defaultBookcaseUnit(i, legacyShelfCount),
-          );
-        }
-
-        const bcMap = new Map(bookcases.map((b) => [b.id, b]));
-        const fallbackBcId = bookcases[0]?.id ?? 0;
-
-        const actionFigures: ActionFigureItem[] = Array.isArray(parsed.actionFigures)
-          ? parsed.actionFigures
-          : [createDefaultAgumonFigure()];
-
-        return {
-          placements: parsed.placements.map((p) => {
-            const bc = bcMap.get(p.bookcase ?? fallbackBcId) ?? bookcases[0]!;
-            return {
-              ...p,
-              bookcase: bc.id,
-              shelf: Math.max(0, Math.min(bc.shelfCount - 1, p.shelf ?? 0)),
-            };
-          }),
-          wishlist: Array.isArray(parsed.wishlist) ? parsed.wishlist : [],
-          led: parsed.led ?? "amber",
-          ledOn: parsed.ledOn ?? true,
-          bookcases,
-          bookcaseCount: bookcases.length,
-          shelfCount: bookcases[0]?.shelfCount ?? legacyShelfCount,
-          shelfLabels: Array.isArray(parsed.shelfLabels) ? parsed.shelfLabels : [],
-          shelfDividers: Array.isArray(parsed.shelfDividers) ? parsed.shelfDividers : [],
-          wallPosters: Array.isArray(parsed.wallPosters) ? parsed.wallPosters : [],
-          actionFigures,
-          roomBrightness:
-            typeof parsed.roomBrightness === "number"
-              ? Math.max(0, Math.min(100, parsed.roomBrightness))
-              : 65,
-          ledBrightness:
-            typeof parsed.ledBrightness === "number"
-              ? Math.max(0, Math.min(100, parsed.ledBrightness))
-              : 80,
-          pcWallpaperUrl: typeof parsed.pcWallpaperUrl === "string" ? parsed.pcWallpaperUrl : null,
-          pcGlowColor: typeof parsed.pcGlowColor === "string" ? parsed.pcGlowColor : "#38bdf8",
-          pcShowTaskbar: parsed.pcShowTaskbar ?? true,
-          mobileQuality:
-            parsed.mobileQuality === "low" ||
-            parsed.mobileQuality === "medium" ||
-            parsed.mobileQuality === "high"
-              ? parsed.mobileQuality
-              : "auto",
-          seeded: true,
-        };
-      }
-    }
+    return Boolean(window.localStorage.getItem(ROOM_STORAGE_KEY));
   } catch {
-    // Fallback pro seed abaixo
+    return false;
+  }
+}
+
+export function normalizeRoomState(
+  parsed: Partial<RoomState> | null | undefined,
+  collectionGames: Game[],
+  localMobileQuality?: MobileQualityMode,
+): RoomState {
+  if (parsed && Array.isArray(parsed.placements)) {
+    const legacyShelfCount = Math.max(
+      MIN_SHELF_COUNT,
+      Math.min(MAX_SHELF_COUNT, parsed.shelfCount ?? DEFAULT_SHELF_COUNT),
+    );
+    const legacyBcCount = Math.max(
+      MIN_BOOKCASE_COUNT,
+      Math.min(MAX_BOOKCASE_COUNT, parsed.bookcaseCount ?? 1),
+    );
+
+    let bookcases: BookcaseUnit[];
+    if (Array.isArray(parsed.bookcases) && parsed.bookcases.length > 0) {
+      bookcases = parsed.bookcases.slice(0, MAX_BOOKCASE_COUNT).map((b, idx) => ({
+        id: typeof b.id === "number" ? b.id : idx,
+        x: typeof b.x === "number" && Number.isFinite(b.x) ? b.x : getBookcaseCenterX(idx),
+        z: typeof b.z === "number" && Number.isFinite(b.z) ? b.z : 0,
+        rotY: typeof b.rotY === "number" && Number.isFinite(b.rotY) ? b.rotY : 0,
+        width: Math.max(
+          MIN_BOOKCASE_W,
+          Math.min(MAX_BOOKCASE_W, typeof b.width === "number" ? b.width : BOOKCASE_W),
+        ),
+        shelfCount: Math.max(
+          MIN_SHELF_COUNT,
+          Math.min(MAX_SHELF_COUNT, b.shelfCount ?? legacyShelfCount),
+        ),
+        style: BOOKCASE_STYLES.some((s) => s.key === b.style) ? b.style : "dark-walnut",
+      }));
+    } else {
+      bookcases = Array.from({ length: legacyBcCount }, (_, i) =>
+        defaultBookcaseUnit(i, legacyShelfCount),
+      );
+    }
+
+    const bcMap = new Map(bookcases.map((b) => [b.id, b]));
+    const fallbackBcId = bookcases[0]?.id ?? 0;
+
+    const actionFigures: ActionFigureItem[] = Array.isArray(parsed.actionFigures)
+      ? parsed.actionFigures
+      : [createDefaultAgumonFigure()];
+
+    const parsedQuality: MobileQualityMode =
+      parsed.mobileQuality === "low" ||
+      parsed.mobileQuality === "medium" ||
+      parsed.mobileQuality === "high"
+        ? parsed.mobileQuality
+        : "auto";
+
+    return {
+      placements: parsed.placements.map((p) => {
+        const bc = bcMap.get(p.bookcase ?? fallbackBcId) ?? bookcases[0]!;
+        return {
+          ...p,
+          bookcase: bc.id,
+          shelf: Math.max(0, Math.min(bc.shelfCount - 1, p.shelf ?? 0)),
+        };
+      }),
+      wishlist: Array.isArray(parsed.wishlist) ? parsed.wishlist : [],
+      led: parsed.led ?? "amber",
+      ledOn: parsed.ledOn ?? true,
+      bookcases,
+      bookcaseCount: bookcases.length,
+      shelfCount: bookcases[0]?.shelfCount ?? legacyShelfCount,
+      shelfLabels: Array.isArray(parsed.shelfLabels) ? parsed.shelfLabels : [],
+      shelfDividers: Array.isArray(parsed.shelfDividers) ? parsed.shelfDividers : [],
+      wallPosters: Array.isArray(parsed.wallPosters) ? parsed.wallPosters : [],
+      actionFigures,
+      roomBrightness:
+        typeof parsed.roomBrightness === "number"
+          ? Math.max(0, Math.min(100, parsed.roomBrightness))
+          : 65,
+      ledBrightness:
+        typeof parsed.ledBrightness === "number"
+          ? Math.max(0, Math.min(100, parsed.ledBrightness))
+          : 80,
+      pcWallpaperUrl: typeof parsed.pcWallpaperUrl === "string" ? parsed.pcWallpaperUrl : null,
+      pcGlowColor: typeof parsed.pcGlowColor === "string" ? parsed.pcGlowColor : "#38bdf8",
+      pcShowTaskbar: parsed.pcShowTaskbar ?? true,
+      mobileQuality: localMobileQuality ?? parsedQuality,
+      seeded: true,
+    };
   }
 
+  return createSeededRoomState(collectionGames);
+}
+
+function createSeededRoomState(collectionGames: Game[]): RoomState {
   const seeded: RoomPlacement[] = [];
   const sample = collectionGames.slice(0, 14);
   let spineCursorX = -1.32;
@@ -607,7 +617,7 @@ export function loadRoomState(collectionGames: Game[]): RoomState {
     }
   });
 
-  const initial: RoomState = {
+  return {
     placements: seeded,
     wishlist: [],
     led: "amber",
@@ -627,7 +637,23 @@ export function loadRoomState(collectionGames: Game[]): RoomState {
     mobileQuality: "auto",
     seeded: true,
   };
-  if (sample.length > 0) saveRoomState(initial);
+}
+
+export function loadRoomState(collectionGames: Game[]): RoomState {
+  try {
+    const raw = window.localStorage.getItem(ROOM_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<RoomState>;
+      if (parsed && Array.isArray(parsed.placements)) {
+        return normalizeRoomState(parsed, collectionGames);
+      }
+    }
+  } catch {
+    // Fallback pro seed abaixo
+  }
+
+  const initial = createSeededRoomState(collectionGames);
+  if (collectionGames.length > 0) saveRoomState(initial);
   return initial;
 }
 

@@ -110,6 +110,11 @@ export function AuthGate({
         void queryClient.invalidateQueries({ queryKey: ["games"] });
       } else if (event === "SIGNED_OUT") {
         queryClient.clear();
+        try {
+          window.localStorage.removeItem("mjz.room3d.boxroom.v3");
+        } catch {
+          // ignora modo privado
+        }
         setRoute("login");
         setHashRoute("login");
       }
