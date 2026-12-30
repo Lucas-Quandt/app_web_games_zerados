@@ -30,6 +30,7 @@ import {
   ROOM_LEDS,
   SHELF_INNER_HALF_D,
   SHELF_INNER_HALF_W,
+  type MobileQualityMode,
   type RoomLedKey,
   type RoomPlacement,
   type RoomWallId,
@@ -102,6 +103,34 @@ export interface RoomSceneCallbacks {
   onPosterClick?: (posterId: string) => void;
   onPosterMove?: (posterId: string, next: { wall: RoomWallId; u: number; y: number }) => void;
   onPcScreenClick?: () => void;
+  onQualityTierChange?: (tier: "low" | "medium" | "high") => void;
+}
+
+type MobileTier = "low" | "medium" | "high";
+
+function detectInitialMobileTier(renderer: THREE.WebGLRenderer): MobileTier {
+  try {
+    const cores = navigator.hardwareConcurrency || 4;
+    const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 0;
+    const gl = renderer.getContext();
+    const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+    const gpu = (
+      dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "") : ""
+    ).toLowerCase();
+
+    const isLowGpu =
+      /mali-g5[0-7]|mali-t|adreno \(tm\) [45]|adreno \(tm\) 61\d|adreno \(tm\) 62\d|powervr|swiftshader/.test(
+        gpu,
+      );
+    const isHighGpu =
+      /apple gpu|adreno \(tm\) [78]\d\d|immortalis|xclipse|mali-g71\d|mali-g72\d/.test(gpu);
+
+    if (isLowGpu || cores <= 4 || (mem > 0 && mem <= 3)) return "low";
+    if (isHighGpu && cores >= 6 && (mem === 0 || mem >= 6)) return "high";
+    return "medium";
+  } catch {
+    return "medium";
+  }
 }
 
 const BOOKCASE_D = 0.44;
@@ -1638,6 +1667,15 @@ export class RoomThreeController {
   private camera: THREE.PerspectiveCamera;
   private isMobile: boolean;
   private maxAniso: number;
+  private qualityMode: MobileQualityMode = "auto";
+  private initialMobileTier: MobileTier = "medium";
+  private mobileTier: MobileTier = "medium";
+  private lowPixelScale = 0.85;
+  private accentLights: THREE.PointLight[] = [];
+  private fpsFrames = 0;
+  private fpsElapsed = 0;
+  private fpsGoodWindows = 0;
+  private fpsUpgradeCooldown = 0;
 
   // Layout dinâmico de estantes & prateleiras
   private bookcaseCount = 1;
@@ -1743,8 +1781,8 @@ export class RoomThreeController {
     mode: "camera" | "hand-box" | "hand-media" | "drag-shelf" | "drag-divider" | "drag-poster";
   } | null = null;
   private keysPressed = new Set<string>();
-  // Controles móveis (joystick virtual analógico + pinça com 2 dedos!)
-  private virtualStrafe = 0;
+  // Controles móveis (joystick virtual: giro 360° no próprio eixo + andar frente/trás!)
+  private virtualTurn = 0;
   private virtualForward = 0;
   private virtualVertical = 0;
   private activeTouches = new Map<number, { x: number; y: number }>();
@@ -1778,21 +1816,25 @@ export class RoomThreeController {
       alpha: false,
       powerPreference: "high-performance",
     });
+    this.initialMobileTier = this.isMobile ? detectInitialMobileTier(this.renderer) : "high";
+    this.mobileTier = this.initialMobileTier;
     this.renderer.setPixelRatio(
-      Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.25 : 2),
+      Math.min(
+        window.devicePixelRatio || 1,
+        this.isMobile ? (this.mobileTier === "high" ? 1.6 : this.mobileTier === "low" ? 0.85 : 1.2) : 2,
+      ),
     );
     this.renderer.setSize(w, h);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
-    this.renderer.shadowMap.enabled = !this.isMobile;
-    if (!this.isMobile) {
-      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    }
+    const enableShadows = !this.isMobile || this.mobileTier === "high";
+    this.renderer.shadowMap.enabled = enableShadows;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.className = "block h-full w-full touch-none outline-none";
 
     this.maxAniso = Math.min(
-      this.isMobile ? 4 : 16,
+      this.isMobile ? (this.mobileTier === "high" ? 8 : 4) : 16,
       this.renderer.capabilities.getMaxAnisotropy() || 8,
     );
 
@@ -1804,17 +1846,16 @@ export class RoomThreeController {
 
     this.keyLight = new THREE.DirectionalLight(0xfff1dc, 1.05);
     this.keyLight.position.set(2.8, 4.4, 4.8);
-    if (!this.isMobile) {
-      this.keyLight.castShadow = true;
-      this.keyLight.shadow.mapSize.set(2048, 2048);
-      this.keyLight.shadow.camera.near = 0.5;
-      this.keyLight.shadow.camera.far = 16;
-      this.keyLight.shadow.camera.left = -6.0;
-      this.keyLight.shadow.camera.right = 6.0;
-      this.keyLight.shadow.camera.top = 3.5;
-      this.keyLight.shadow.camera.bottom = -0.8;
-      this.keyLight.shadow.bias = -0.0005;
-    }
+    this.keyLight.castShadow = !this.isMobile || this.mobileTier === "high";
+    const shadowRes = this.isMobile ? 1024 : 2048;
+    this.keyLight.shadow.mapSize.set(shadowRes, shadowRes);
+    this.keyLight.shadow.camera.near = 0.5;
+    this.keyLight.shadow.camera.far = 16;
+    this.keyLight.shadow.camera.left = -6.0;
+    this.keyLight.shadow.camera.right = 6.0;
+    this.keyLight.shadow.camera.top = 3.5;
+    this.keyLight.shadow.camera.bottom = -0.8;
+    this.keyLight.shadow.bias = -0.0005;
     this.scene.add(this.keyLight);
 
     this.fillLight = new THREE.DirectionalLight(0x99bbff, 0.34);
@@ -1865,6 +1906,7 @@ export class RoomThreeController {
     this.scene.add(this.dividersGroup);
     this.scene.add(this.postersGroup);
     this.rebuildBookcases();
+    this.applyMobileQualityTier(this.mobileTier);
     this.applyLightingLevels();
 
     this.bindEvents();
@@ -2016,11 +2058,11 @@ export class RoomThreeController {
     const barH = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.05, 0.05), this.woodMatH);
     barH.position.z = 0.04;
     winGroup.add(barH);
-    if (!this.isMobile) {
-      const moonLight = new THREE.PointLight(0x6c8cff, 0.65, 5.5, 1.6);
-      moonLight.position.set(0, 0, 0.35);
-      winGroup.add(moonLight);
-    }
+    const moonLight = new THREE.PointLight(0x6c8cff, 0.65, 5.5, 1.6);
+    moonLight.position.set(0, 0, 0.35);
+    moonLight.visible = !this.isMobile || this.mobileTier === "high";
+    winGroup.add(moonLight);
+    this.accentLights.push(moonLight);
     this.scene.add(winGroup);
 
     // Mesa gamer com PC ligado (tela brilhante personalizável + gabinete RGB!)
@@ -2249,11 +2291,11 @@ export class RoomThreeController {
     );
     nsLampShade.position.set(1.2, 0.68, 0.84);
     bedGroup.add(nsLampShade);
-    if (!this.isMobile) {
-      const nsLight = new THREE.PointLight(0xffcf82, 0.75, 3.2, 1.6);
-      nsLight.position.set(1.2, 0.74, 0.74);
-      bedGroup.add(nsLight);
-    }
+    const nsLight = new THREE.PointLight(0xffcf82, 0.75, 3.2, 1.6);
+    nsLight.position.set(1.2, 0.74, 0.74);
+    nsLight.visible = !this.isMobile || this.mobileTier === "high";
+    bedGroup.add(nsLight);
+    this.accentLights.push(nsLight);
     this.scene.add(bedGroup);
 
     // PORTA 3D DO QUARTO (parede oposta às estantes, lado direito!)
@@ -2525,13 +2567,55 @@ export class RoomThreeController {
       light.intensity = this.currentLedOn ? baseIntensity : 0;
     }
     this.roomWallGlow.intensity = this.currentLedOn
-      ? (this.isMobile ? 2.85 : 2.2) * lt
+      ? (this.isMobile && this.mobileTier !== "high" ? 2.85 : 2.2) * lt
       : 0.12 * rt;
     if (this.isMobile) {
       const ledColor =
         ROOM_LEDS.find((l) => l.key === this.currentLedKey)?.hex ?? 0xffb627;
-      this.woodBackMat.emissive.setHex(this.currentLedOn ? ledColor : 0x000000);
-      this.woodBackMat.emissiveIntensity = this.currentLedOn ? 0.16 * lt : 0;
+      const useEmissiveShelf = this.mobileTier !== "high";
+      this.woodBackMat.emissive.setHex(this.currentLedOn && useEmissiveShelf ? ledColor : 0x000000);
+      this.woodBackMat.emissiveIntensity = this.currentLedOn && useEmissiveShelf ? 0.16 * lt : 0;
+    }
+  }
+
+  private applyMobileQualityTier(tier: MobileTier) {
+    if (!this.isMobile) return;
+    this.mobileTier = tier;
+    const dpr = window.devicePixelRatio || 1;
+    const targetPr =
+      tier === "high"
+        ? Math.min(dpr, 1.6)
+        : tier === "medium"
+          ? Math.min(dpr, 1.2)
+          : Math.min(dpr, this.lowPixelScale);
+    this.renderer.setPixelRatio(targetPr);
+    const w = Math.max(300, this.container.clientWidth || 860);
+    const h = Math.max(380, this.container.clientHeight || 620);
+    this.renderer.setSize(w, h);
+
+    const highOn = tier === "high";
+    this.renderer.shadowMap.enabled = highOn;
+    this.keyLight.castShadow = highOn;
+    for (const al of this.accentLights) {
+      al.visible = highOn;
+    }
+    this.applyLightingLevels();
+    this.callbacks.onQualityTierChange?.(tier);
+  }
+
+  public setMobileQualityMode(mode: MobileQualityMode) {
+    this.qualityMode = mode;
+    this.fpsFrames = 0;
+    this.fpsElapsed = 0;
+    this.fpsGoodWindows = 0;
+    this.fpsUpgradeCooldown = 0;
+    if (!this.isMobile) return;
+    if (mode === "auto") {
+      this.lowPixelScale = 0.85;
+      this.applyMobileQualityTier(this.initialMobileTier);
+    } else {
+      this.lowPixelScale = 0.85;
+      this.applyMobileQualityTier(mode);
     }
   }
 
@@ -3000,9 +3084,9 @@ export class RoomThreeController {
     this.clampCameraPosition(this.desiredPos);
   }
 
-  /** Joystick analógico virtual do celular (strafe: -1..+1, forward: -1..+1). */
-  public setVirtualMove(strafe: number, forward: number) {
-    this.virtualStrafe = Math.max(-1, Math.min(1, strafe));
+  /** Joystick analógico virtual do celular (turn: -1..+1 gira 360° no eixo, forward: -1..+1 anda). */
+  public setVirtualMove(turn: number, forward: number) {
+    this.virtualTurn = Math.max(-1, Math.min(1, turn));
     this.virtualForward = Math.max(-1, Math.min(1, forward));
   }
 
@@ -3842,10 +3926,58 @@ export class RoomThreeController {
     this.lastTime = now;
     const damp = 1 - Math.exp(-dt * 10);
 
+    // Governador adaptativo de FPS no celular (ajusta a qualidade sozinho conforme a potência real!)
+    if (this.isMobile && this.qualityMode === "auto" && !document.hidden) {
+      this.fpsFrames++;
+      this.fpsElapsed += dt;
+      if (this.fpsUpgradeCooldown > 0) this.fpsUpgradeCooldown -= dt;
+      if (this.fpsElapsed >= 1.6) {
+        const avgFps = this.fpsFrames / this.fpsElapsed;
+        this.fpsFrames = 0;
+        this.fpsElapsed = 0;
+
+        if (avgFps < 38) {
+          this.fpsGoodWindows = 0;
+          this.fpsUpgradeCooldown = 7;
+          if (this.mobileTier === "high") {
+            this.applyMobileQualityTier("medium");
+          } else if (this.mobileTier === "medium") {
+            this.applyMobileQualityTier("low");
+          } else if (this.lowPixelScale > 0.72) {
+            this.lowPixelScale = 0.7;
+            this.applyMobileQualityTier("low");
+          }
+        } else if (avgFps >= 53 && this.fpsUpgradeCooldown <= 0) {
+          this.fpsGoodWindows++;
+          if (this.fpsGoodWindows >= 2) {
+            this.fpsGoodWindows = 0;
+            if (this.mobileTier === "low") {
+              this.lowPixelScale = 0.85;
+              this.applyMobileQualityTier("medium");
+            } else if (
+              this.mobileTier === "medium" &&
+              (this.initialMobileTier === "high" || avgFps >= 57)
+            ) {
+              this.applyMobileQualityTier("high");
+            }
+          }
+        } else {
+          this.fpsGoodWindows = 0;
+        }
+      }
+    }
+
     // Caminhada livre em primeira pessoa pelo quarto todo (WASD / Setas + Subir/Descer altura!)
     if (!this.inspectingUid) {
       const walkSpeed = (this.isMobile ? 2.75 : 2.35) * dt;
+      const turnSpeed = 2.15 * dt;
       const verticalSpeed = 1.45 * dt;
+
+      // Alavanquinha esquerda/direita no celular faz giro suave 360° no próprio eixo!
+      if (Math.abs(this.virtualTurn) > 0.06) {
+        this.desiredYaw -= this.virtualTurn * turnSpeed;
+      }
+
       const fwdX = -Math.sin(this.desiredYaw);
       const fwdZ = -Math.cos(this.desiredYaw);
       const rightX = Math.cos(this.desiredYaw);
@@ -3892,10 +4024,10 @@ export class RoomThreeController {
         moved = true;
       }
 
-      // Movimento analógico do joystick virtual (celular!)
-      if (Math.abs(this.virtualForward) > 0.04 || Math.abs(this.virtualStrafe) > 0.04) {
-        this.desiredPos.x += (fwdX * this.virtualForward + rightX * this.virtualStrafe) * walkSpeed;
-        this.desiredPos.z += (fwdZ * this.virtualForward + rightZ * this.virtualStrafe) * walkSpeed;
+      // Alavanquinha pra frente / pra trás no celular caminha na direção pra onde está virado!
+      if (Math.abs(this.virtualForward) > 0.06) {
+        this.desiredPos.x += fwdX * this.virtualForward * walkSpeed;
+        this.desiredPos.z += fwdZ * this.virtualForward * walkSpeed;
         moved = true;
       }
       if (Math.abs(this.virtualVertical) > 0.04) {

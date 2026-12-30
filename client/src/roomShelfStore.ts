@@ -156,6 +156,8 @@ export const POSTER_SIZES: Record<PosterSizeKey, { label: string; w: number; h: 
   wide: { label: "Paisagem", w: 1.48, h: 0.86 },
 };
 
+export type MobileQualityMode = "auto" | "low" | "medium" | "high";
+
 export interface RoomState {
   placements: RoomPlacement[];
   wishlist: WishlistGame[];
@@ -176,6 +178,8 @@ export interface RoomState {
   pcGlowColor: string;
   /** Mostra barra de tarefas e relógio na tela do PC pra visual de monitor ligado. */
   pcShowTaskbar: boolean;
+  /** Qualidade adaptativa no celular ("auto" ajusta sozinho por potência e FPS!). */
+  mobileQuality: MobileQualityMode;
   seeded: boolean;
 }
 
@@ -257,6 +261,12 @@ export function loadRoomState(collectionGames: Game[]): RoomState {
           pcWallpaperUrl: typeof parsed.pcWallpaperUrl === "string" ? parsed.pcWallpaperUrl : null,
           pcGlowColor: typeof parsed.pcGlowColor === "string" ? parsed.pcGlowColor : "#38bdf8",
           pcShowTaskbar: parsed.pcShowTaskbar ?? true,
+          mobileQuality:
+            parsed.mobileQuality === "low" ||
+            parsed.mobileQuality === "medium" ||
+            parsed.mobileQuality === "high"
+              ? parsed.mobileQuality
+              : "auto",
           seeded: true,
         };
       }
@@ -364,6 +374,7 @@ export function loadRoomState(collectionGames: Game[]): RoomState {
     pcWallpaperUrl: null,
     pcGlowColor: "#38bdf8",
     pcShowTaskbar: true,
+    mobileQuality: "auto",
     seeded: true,
   };
   if (sample.length > 0) saveRoomState(initial);

@@ -74,6 +74,7 @@ import {
   ROOM_LEDS,
   saveRoomState,
   type DividerStyle,
+  type MobileQualityMode,
   type PosterSizeKey,
   type RoomLedKey,
   type RoomPlacement,
@@ -185,6 +186,7 @@ export function RoomShelf3D({
     typeof window !== "undefined" ? window.innerHeight > window.innerWidth : false,
   );
   const [rotateHintDismissed, setRotateHintDismissed] = useState(false);
+  const [liveMobileTier, setLiveMobileTier] = useState<"low" | "medium" | "high">("medium");
   const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const joyOriginRef = useRef<{ pointerId: number; cx: number; cy: number } | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
@@ -537,6 +539,7 @@ export function RoomShelf3D({
           setPcError(null);
           setPcDialogOpen(true);
         },
+        onQualityTierChange: (tier) => setLiveMobileTier(tier),
       });
       controllerRef.current = ctrl;
       setWebglError(null);
@@ -590,6 +593,10 @@ export function RoomShelf3D({
       room.pcShowTaskbar,
     );
   }, [room.pcWallpaperUrl, room.pcGlowColor, room.pcShowTaskbar]);
+
+  useEffect(() => {
+    controllerRef.current?.setMobileQualityMode(room.mobileQuality);
+  }, [room.mobileQuality]);
 
   // Acompanha entrada/saída de Tela Cheia nativa + orientação mobile (retrato/paisagem)
   useEffect(() => {
@@ -1443,6 +1450,7 @@ export function RoomShelf3D({
                   pcWallpaperUrl: prev.pcWallpaperUrl,
                   pcGlowColor: prev.pcGlowColor,
                   pcShowTaskbar: prev.pcShowTaskbar,
+                  mobileQuality: prev.mobileQuality,
                 };
               });
               setRoomToast("Estante reorganizada sem sobreposições!");
@@ -1553,6 +1561,35 @@ export function RoomShelf3D({
                 {room.ledBrightness}%
               </span>
             </label>
+
+            {isTouchMobile && (
+              <label className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-bold text-[var(--text)]">
+                <span className="text-[var(--dim)]">Qualidade:</span>
+                <select
+                  value={room.mobileQuality}
+                  onChange={(e) =>
+                    setRoom((r) => ({
+                      ...r,
+                      mobileQuality: e.target.value as MobileQualityMode,
+                    }))
+                  }
+                  className="bg-transparent text-[11px] font-extrabold text-[#ffd166] outline-none"
+                >
+                  <option value="auto" className="bg-[#15131f] text-white">
+                    Auto ({liveMobileTier === "high" ? "Alto" : liveMobileTier === "low" ? "Leve" : "Médio"})
+                  </option>
+                  <option value="low" className="bg-[#15131f] text-white">
+                    Leve
+                  </option>
+                  <option value="medium" className="bg-[#15131f] text-white">
+                    Médio
+                  </option>
+                  <option value="high" className="bg-[#15131f] text-white">
+                    Alto
+                  </option>
+                </select>
+              </label>
+            )}
           </div>
 
           {/* Expansão futura: adicionar/remover prateleiras e estantes no quarto! */}
@@ -1746,7 +1783,7 @@ export function RoomShelf3D({
             <Compass size={13} className="shrink-0" style={{ color: ledSpec.color }} />
             <span className="truncate">
               {isTouchMobile
-                ? "Joystick anda · Arraste fundo olha 360° · Pinça 2 dedos aproxima · Toque na prateleira, parede ou PC"
+                ? "Alavanca anda e gira 360° · Arraste fundo olha cima/baixo · Pinça 2 dedos aproxima · Toque prateleira/parede/PC"
                 : "WASD anda · Arraste fundo olha 360° · Clique prateleira (texto/divisória), parede (pôster arrastável) ou tela do PC"}
             </span>
           </div>
@@ -1861,6 +1898,39 @@ export function RoomShelf3D({
                 ))}
               </div>
             </div>
+            {isTouchMobile && (
+              <div className="border-t border-white/10 pt-2">
+                <p className="mb-1 text-[11px] text-white/75">
+                  Desempenho 3D{" "}
+                  {room.mobileQuality === "auto"
+                    ? `(Auto: ${liveMobileTier === "high" ? "Alto" : liveMobileTier === "low" ? "Leve" : "Médio"})`
+                    : ""}
+                </p>
+                <div className="grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      ["auto", "Auto"],
+                      ["low", "Leve"],
+                      ["medium", "Médio"],
+                      ["high", "Alto"],
+                    ] as const
+                  ).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setRoom((r) => ({ ...r, mobileQuality: k }))}
+                      className={`rounded-lg py-1 text-[10px] font-extrabold ${
+                        room.mobileQuality === k
+                          ? "bg-[#ffb627] text-[#141a38]"
+                          : "bg-white/10 text-white/75"
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -2097,16 +2167,28 @@ export function RoomShelf3D({
           !pcDialogOpen &&
           !drawerOpen && (
             <>
-              {/* Joystick virtual analógico no canto inferior esquerdo */}
+              {/* Joystick virtual analógico no canto inferior esquerdo (anda frente/trás + gira 360° no próprio eixo!) */}
               <div
                 onPointerDown={handleJoystickDown}
                 onPointerMove={handleJoystickMove}
                 onPointerUp={handleJoystickUp}
                 onPointerCancel={handleJoystickUp}
-                aria-label="Joystick para andar pelo quarto"
-                className="absolute bottom-4 left-4 z-25 flex h-24 w-24 touch-none items-center justify-center rounded-full bg-black/35 ring-1 ring-white/25 backdrop-blur-xs select-none"
+                aria-label="Alavanca para andar e girar 360 graus no quarto"
+                className="absolute bottom-4 left-4 z-25 flex h-26 w-26 touch-none items-center justify-center rounded-full bg-black/40 ring-1 ring-white/25 backdrop-blur-xs select-none"
               >
                 <div className="pointer-events-none absolute inset-2 rounded-full border border-dashed border-white/15" />
+                <span className="pointer-events-none absolute top-1.5 text-[9px] font-bold text-white/45">
+                  ▲
+                </span>
+                <span className="pointer-events-none absolute bottom-1.5 text-[9px] font-bold text-white/45">
+                  ▼
+                </span>
+                <span className="pointer-events-none absolute left-1.5 text-[10px] font-bold text-white/50">
+                  ⟲
+                </span>
+                <span className="pointer-events-none absolute right-1.5 text-[10px] font-bold text-white/50">
+                  ⟳
+                </span>
                 <div
                   className="pointer-events-none h-10 w-10 rounded-full bg-white/30 shadow-lg ring-2 ring-white/55 backdrop-blur-sm"
                   style={{
