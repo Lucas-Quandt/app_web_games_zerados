@@ -1,12 +1,10 @@
 /**
- * Motor WebGL 3D leve para jogos avaliados com 1 estrela nas prateleiras:
- * renderiza 4 vermes 3D articulados (esferas segmentadas com luz especular
- * úmida, olhinhos e buraquinho de saída nas bordas da capinha), bolhas de
- * cheiro ruim verde subindo em 3D e 3 mosquinhas 3D orbitando por cima.
- *
- * Projetado pra rodar super leve (uma única esfera unitária no VBO, pausa
- * fora da tela via IntersectionObserver, ~30fps, canvas novo por montagem
- * imune ao React StrictMode) e sem nunca alterar a caixinha 3D embaixo.
+ * Motor WebGL 3D para jogos avaliados com 1 estrela nas prateleiras:
+ * renderiza 4 vermes 3D gordinhos e articulados (corpo contínuo de 16
+ * segmentos com contorno 3D de casca invertida, brilho especular úmido,
+ * olhinhos 3D expressivos e boquinha mordendo as bordas da capinha),
+ * nuvens volumétricas 3D de cheiro ruim verde subindo e 3 mosquinhas 3D
+ * orbitando em profundidade — sem nunca alterar a caixinha 3D embaixo.
  */
 
 type Vec3 = [number, number, number];
@@ -22,7 +20,7 @@ function matPerspective(fovy: number, aspect: number, near: number, far: number)
   ]);
 }
 
-function buildUnitSphere(latBands = 10, lonBands = 14): Float32Array {
+function buildUnitSphere(latBands = 11, lonBands = 16): Float32Array {
   const verts: number[] = [];
   const pt = (lat: number, lon: number): Vec3 => {
     const theta = (lat / latBands) * Math.PI;
@@ -36,7 +34,6 @@ function buildUnitSphere(latBands = 10, lonBands = 14): Float32Array {
       const b = pt(lat + 1, lon);
       const c = pt(lat + 1, lon + 1);
       const d = pt(lat, lon + 1);
-      // Para esfera unitária centrada na origem, posição == normal!
       verts.push(...a, ...b, ...c, ...a, ...c, ...d);
     }
   }
@@ -70,30 +67,37 @@ uniform vec3 uColor;
 uniform vec3 uCam;
 uniform float uGloss;
 uniform float uAlpha;
+uniform float uOutlinePass;
 
 varying vec3 vNorm;
 varying vec3 vWorldPos;
 
 void main() {
+  if (uOutlinePass > 0.5) {
+    gl_FragColor = vec4(uColor, 1.0);
+    return;
+  }
+
   vec3 N = normalize(vNorm);
   vec3 V = normalize(uCam - vWorldPos);
-  vec3 L1 = normalize(vec3(0.55, 0.78, 0.82));
-  vec3 L2 = normalize(vec3(-0.6, -0.7, 0.45));
+  vec3 L1 = normalize(vec3(0.45, 0.82, 0.88));
+  vec3 L2 = normalize(vec3(-0.65, -0.65, 0.5));
 
   float ndl1 = max(dot(N, L1), 0.0);
   float ndl2 = max(dot(N, L2), 0.0);
 
-  // Luz principal + leve reflexo esverdeado tóxico vindo de baixo
-  vec3 diffuse = uColor * (0.36 + ndl1 * 0.64) + vec3(0.18, 0.34, 0.04) * ndl2 * (0.45 + 0.3 * uGloss);
+  // Sombreamento 3D rico (mix de volume suave + destaque cartoon + reflexo tóxico)
+  float band = mix(ndl1, smoothstep(0.18, 0.72, ndl1), 0.42);
+  vec3 diffuse = uColor * (0.38 + band * 0.66) + vec3(0.16, 0.34, 0.04) * ndl2 * (0.38 + 0.32 * uGloss);
 
   vec3 H = normalize(L1 + V);
-  float spec = pow(max(dot(N, H), 0.0), mix(14.0, 46.0, uGloss)) * mix(0.16, 0.68, uGloss);
-  float fres = pow(1.0 - max(dot(N, V), 0.0), 2.5);
+  float spec = pow(max(dot(N, H), 0.0), mix(16.0, 42.0, uGloss)) * mix(0.2, 0.78, uGloss);
+  float fres = pow(1.0 - max(dot(N, V), 0.0), 2.3);
 
-  vec3 rimCol = uAlpha < 0.95 ? vec3(0.78, 1.0, 0.42) : vec3(0.95, 0.86, 0.88);
-  vec3 color = diffuse + vec3(spec) + rimCol * fres * mix(0.18, 0.55, uGloss);
+  vec3 rimCol = uAlpha < 0.95 ? vec3(0.84, 1.0, 0.48) : vec3(1.0, 0.88, 0.92);
+  vec3 color = diffuse + vec3(spec) + rimCol * fres * mix(0.22, 0.58, uGloss);
 
-  float alpha = uAlpha < 0.95 ? clamp(uAlpha * (0.55 + fres * 0.85), 0.0, 0.92) : 1.0;
+  float alpha = uAlpha < 0.95 ? clamp(uAlpha * (0.58 + fres * 0.78), 0.0, 0.92) : 1.0;
   gl_FragColor = vec4(clamp(color, 0.0, 1.0), alpha);
 }
 `;
@@ -106,58 +110,57 @@ interface WormDef {
   radius: number;
   phase: number;
   speed: number;
-  /** Semente de variação na cor rosa/bege do verme. */
   hueShift: number;
 }
 
 const WORMS: WormDef[] = [
-  // Verme 1: saindo da borda superior direita da capinha
+  // Verme 1: gordinho saindo do canto superior direito e curvando pra frente em 3D!
   {
-    base: [0.58, 0.62, 0.08],
-    dir: [0.46, 0.16, 0.42],
-    arch: [0.06, 0.18, 0.16],
-    length: 0.58,
-    radius: 0.068,
+    base: [0.52, 0.58, 0.06],
+    dir: [0.36, 0.14, 0.62],
+    arch: [0.08, 0.24, 0.24],
+    length: 0.78,
+    radius: 0.112,
     phase: 0.0,
-    speed: 2.8,
-    hueShift: 0,
+    speed: 2.7,
+    hueShift: 0.0,
   },
-  // Verme 2: saindo da lateral esquerda (lombada)
+  // Verme 2: saindo da lateral esquerda / lombada pra fora em direção à câmera
   {
-    base: [-0.66, 0.08, 0.06],
-    dir: [-0.46, -0.06, 0.44],
-    arch: [-0.04, 0.17, 0.14],
-    length: 0.54,
-    radius: 0.064,
-    phase: 1.7,
-    speed: 3.1,
+    base: [-0.62, 0.06, 0.04],
+    dir: [-0.36, -0.08, 0.64],
+    arch: [-0.06, 0.22, 0.22],
+    length: 0.74,
+    radius: 0.106,
+    phase: 1.75,
+    speed: 3.0,
     hueShift: 0.08,
   },
-  // Verme 3: roendo o canto inferior direito
+  // Verme 3: roendo o canto inferior direito da capinha
   {
-    base: [0.56, -0.66, 0.1],
-    dir: [0.44, -0.14, 0.44],
-    arch: [0.05, 0.16, 0.15],
-    length: 0.56,
-    radius: 0.066,
+    base: [0.48, -0.62, 0.08],
+    dir: [0.38, -0.1, 0.64],
+    arch: [0.08, 0.22, 0.22],
+    length: 0.76,
+    radius: 0.108,
     phase: 3.1,
-    speed: 2.6,
-    hueShift: -0.05,
+    speed: 2.5,
+    hueShift: -0.06,
   },
-  // Verme 4: espiando no canto superior esquerdo
+  // Verme 4: espiando por cima do canto superior esquerdo
   {
-    base: [-0.56, 0.72, 0.08],
-    dir: [-0.38, 0.2, 0.42],
-    arch: [-0.04, 0.16, 0.14],
-    length: 0.48,
-    radius: 0.058,
-    phase: 4.4,
-    speed: 3.3,
+    base: [-0.48, 0.68, 0.06],
+    dir: [-0.32, 0.18, 0.58],
+    arch: [-0.05, 0.2, 0.2],
+    length: 0.64,
+    radius: 0.094,
+    phase: 4.5,
+    speed: 3.2,
     hueShift: 0.04,
   },
 ];
 
-interface BubbleDef {
+interface CloudDef {
   x0: number;
   yStart: number;
   z0: number;
@@ -167,15 +170,13 @@ interface BubbleDef {
   sway: number;
 }
 
-const STINK_BUBBLES: BubbleDef[] = [
-  { x0: -0.36, yStart: 0.55, z0: 0.16, radius: 0.085, speed: 0.42, phase: 0.0, sway: 0.12 },
-  { x0: -0.08, yStart: 0.62, z0: 0.24, radius: 0.105, speed: 0.38, phase: 0.35, sway: 0.1 },
-  { x0: 0.22, yStart: 0.52, z0: 0.18, radius: 0.09, speed: 0.46, phase: 0.72, sway: 0.14 },
-  { x0: 0.46, yStart: 0.44, z0: 0.22, radius: 0.075, speed: 0.44, phase: 0.18, sway: 0.11 },
-  { x0: -0.52, yStart: 0.34, z0: 0.2, radius: 0.072, speed: 0.4, phase: 0.56, sway: 0.1 },
-  { x0: 0.08, yStart: 0.7, z0: 0.14, radius: 0.095, speed: 0.36, phase: 0.88, sway: 0.13 },
-  { x0: -0.22, yStart: 0.66, z0: 0.26, radius: 0.068, speed: 0.5, phase: 0.48, sway: 0.09 },
-  { x0: 0.34, yStart: 0.64, z0: 0.28, radius: 0.08, speed: 0.41, phase: 0.12, sway: 0.12 },
+const STINK_CLOUDS: CloudDef[] = [
+  { x0: -0.34, yStart: 0.48, z0: 0.22, radius: 0.135, speed: 0.36, phase: 0.0, sway: 0.14 },
+  { x0: 0.02, yStart: 0.56, z0: 0.32, radius: 0.155, speed: 0.32, phase: 0.32, sway: 0.12 },
+  { x0: 0.34, yStart: 0.46, z0: 0.24, radius: 0.14, speed: 0.38, phase: 0.66, sway: 0.14 },
+  { x0: -0.16, yStart: 0.64, z0: 0.28, radius: 0.125, speed: 0.42, phase: 0.16, sway: 0.11 },
+  { x0: 0.18, yStart: 0.6, z0: 0.34, radius: 0.13, speed: 0.35, phase: 0.82, sway: 0.13 },
+  { x0: -0.46, yStart: 0.3, z0: 0.24, radius: 0.11, speed: 0.4, phase: 0.5, sway: 0.1 },
 ];
 
 export function startRottenWorms3D(
@@ -234,7 +235,7 @@ export function startRottenWorms3D(
   }
   gl.useProgram(program);
 
-  const sphere = buildUnitSphere(9, 12);
+  const sphere = buildUnitSphere(10, 14);
   const vertCount = sphere.length / 3;
   const vbo = gl.createBuffer();
   if (!vbo) {
@@ -255,23 +256,23 @@ export function startRottenWorms3D(
   const uColor = gl.getUniformLocation(program, "uColor");
   const uGloss = gl.getUniformLocation(program, "uGloss");
   const uAlpha = gl.getUniformLocation(program, "uAlpha");
+  const uOutlinePass = gl.getUniformLocation(program, "uOutlinePass");
 
-  const cssW = container.clientWidth || 200;
-  const cssH = container.clientHeight || 250;
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
-  canvas.width = Math.max(160, Math.min(340, Math.round(cssW * dpr)));
-  canvas.height = Math.max(200, Math.min(420, Math.round(cssH * dpr)));
+  const cssW = container.clientWidth || 220;
+  const cssH = container.clientHeight || 275;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.max(200, Math.min(400, Math.round(cssW * dpr)));
+  canvas.height = Math.max(240, Math.min(480, Math.round(cssH * dpr)));
   gl.viewport(0, 0, canvas.width, canvas.height);
 
   const aspect = canvas.width / canvas.height;
   const proj = matPerspective(0.62, aspect, 0.1, 18);
-  const cam: Vec3 = [0, 0.04, 4.15];
+  const cam: Vec3 = [0, 0.04, 3.85];
 
   gl.uniformMatrix4fv(uProj, false, proj);
   gl.uniform3f(uCam, cam[0], cam[1], cam[2]);
   gl.enable(gl.DEPTH_TEST);
   gl.enable(gl.CULL_FACE);
-  gl.cullFace(gl.BACK);
   gl.clearColor(0, 0, 0, 0);
 
   const drawBall = (
@@ -284,9 +285,22 @@ export function startRottenWorms3D(
     r: number,
     g: number,
     b: number,
-    gloss = 0.65,
+    gloss = 0.72,
     alpha = 1,
+    outlineWidth = 0,
   ) => {
+    if (outlineWidth > 0 && alpha >= 0.99) {
+      // Contorno 3D por casca invertida (igual aos bonequinhos 3D do card!)
+      gl.cullFace(gl.FRONT);
+      gl.uniform1f(uOutlinePass, 1);
+      gl.uniform3f(uCenter, cx, cy, cz);
+      gl.uniform3f(uScale, sx + outlineWidth, sy + outlineWidth, sz + outlineWidth);
+      gl.uniform3f(uColor, 0.16, 0.05, 0.09);
+      gl.uniform1f(uAlpha, 1);
+      gl.drawArrays(gl.TRIANGLES, 0, vertCount);
+    }
+    gl.cullFace(gl.BACK);
+    gl.uniform1f(uOutlinePass, 0);
     gl.uniform3f(uCenter, cx, cy, cz);
     gl.uniform3f(uScale, sx, sy, sz);
     gl.uniform3f(uColor, r, g, b);
@@ -303,24 +317,25 @@ export function startRottenWorms3D(
     gl.disable(gl.BLEND);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    // Passe 1: Objetos opacos (buraquinhos + 4 vermes 3D articulados + corpo das mosquinhas)
+    // Passe 1: Objetos opacos 3D com contorno escuro (buraquinhos + 4 vermes + mosquinhas)
     for (const w of WORMS) {
-      // Buraquinho escuro na borda da capinha de onde o verme sai
+      // Cratera escura mordida na borda da capinha de onde o verme emerge
       drawBall(
         w.base[0],
         w.base[1],
-        w.base[2] - 0.03,
+        w.base[2] - 0.04,
         w.radius * 1.45,
         w.radius * 1.25,
-        w.radius * 0.6,
-        0.07,
+        w.radius * 0.55,
+        0.05,
+        0.08,
+        0.03,
         0.1,
-        0.04,
-        0.12,
         1,
+        0.012,
       );
 
-      const segs = 11;
+      const segs = 16;
       let headX = w.base[0];
       let headY = w.base[1];
       let headZ = w.base[2];
@@ -328,30 +343,31 @@ export function startRottenWorms3D(
       let prevY = w.base[1];
       let prevZ = w.base[2];
 
-      // O verme estica e recolhe levemente enquanto se contorce em 3D!
       const stretch = 0.88 + 0.16 * Math.sin(time * (w.speed * 0.72) + w.phase);
 
       for (let i = 0; i < segs; i++) {
-        const s = (i + 0.5) / segs; // 0 = base na capinha, 1 = cabeça
-        const wave1 = Math.sin(time * w.speed - s * 4.2 + w.phase) * 0.075 * s;
-        const wave2 = Math.cos(time * (w.speed * 0.85) - s * 3.4 + w.phase) * 0.065 * s;
+        const s = (i + 0.45) / segs;
+        const wave1 = Math.sin(time * w.speed - s * 4.5 + w.phase) * 0.095 * s;
+        const wave2 = Math.cos(time * (w.speed * 0.82) - s * 3.6 + w.phase) * 0.085 * s;
         const archSin = Math.sin(s * Math.PI);
 
         const px = w.base[0] + w.dir[0] * s * w.length * stretch + w.arch[0] * archSin + wave2;
         const py = w.base[1] + w.dir[1] * s * w.length * stretch + w.arch[1] * archSin + wave1;
         const pz = w.base[2] + w.dir[2] * s * w.length * stretch + w.arch[2] * archSin + wave2 * 0.8;
 
-        // Perfil gordinho com anéis segmentados (clitelo/anéis característicos)
-        const taper = i === segs - 1 ? 1.04 : 0.76 + 0.34 * Math.sin(s * Math.PI * 0.92);
-        const ringPulse = i % 2 === 0 ? 1.06 : 0.93;
+        // Corpo gordinho e contínuo com anéis sutis e cabeça levemente maior
+        const taper = i === segs - 1 ? 1.18 : 0.8 + 0.28 * Math.sin(s * Math.PI * 0.92);
+        const ringPulse = i % 2 === 0 ? 1.04 : 0.96;
         const rad = w.radius * taper * ringPulse;
 
-        const ringLight = i % 2 === 0 ? 0.05 : -0.04;
-        const cr = Math.min(1, 0.92 + ringLight + w.hueShift * 0.4);
-        const cg = Math.min(1, 0.52 + ringLight - w.hueShift * 0.3);
-        const cb = Math.min(1, 0.63 + ringLight);
+        // Faixa clara (clitelo) perto da cabeça como minhoca real!
+        const isBand = i === segs - 4 || i === segs - 5;
+        const ringLight = isBand ? 0.1 : i % 2 === 0 ? 0.04 : -0.05;
+        const cr = Math.min(1, 0.96 + ringLight + w.hueShift * 0.35);
+        const cg = Math.min(1, 0.56 + ringLight - w.hueShift * 0.25);
+        const cb = Math.min(1, 0.67 + ringLight);
 
-        drawBall(px, py, pz, rad, rad * 0.94, rad, cr, cg, cb, 0.88, 1);
+        drawBall(px, py, pz, rad, rad * 0.95, rad, cr, cg, cb, 0.9, 1, 0.015);
 
         if (i === segs - 2) {
           prevX = px;
@@ -365,7 +381,7 @@ export function startRottenWorms3D(
         }
       }
 
-      // Olhinhos 3D brilhantes + boquinha mordendo na cabeça do verme!
+      // Olhinhos 3D grandes e expressivos + boquinha roendo!
       const dx = headX - prevX;
       const dy = headY - prevY;
       const dz = headZ - prevZ;
@@ -373,93 +389,94 @@ export function startRottenWorms3D(
       const fx = dx / len;
       const fy = dy / len;
       const fz = dz / len;
-      // Vetor lateral aproximado
       const sx = -fz;
       const sz = fx;
       const sLen = Math.hypot(sx, sz) || 1;
       const rx = sx / sLen;
       const rz = sz / sLen;
 
-      const hr = w.radius * 1.04;
+      const hr = w.radius * 1.18;
       for (const side of [-1, 1]) {
-        const ex = headX + fx * hr * 0.55 + rx * side * hr * 0.48;
-        const ey = headY + fy * hr * 0.55 + hr * 0.34;
-        const ez = headZ + fz * hr * 0.55 + rz * side * hr * 0.48;
-        // Esclera branca + pupila preta em 3D
-        drawBall(ex, ey, ez, hr * 0.28, hr * 0.3, hr * 0.28, 0.98, 0.98, 0.96, 0.9, 1);
+        const ex = headX + fx * hr * 0.52 + rx * side * hr * 0.46;
+        const ey = headY + fy * hr * 0.48 + hr * 0.38;
+        const ez = headZ + fz * hr * 0.58 + rz * side * hr * 0.46 + 0.02;
+        drawBall(ex, ey, ez, hr * 0.34, hr * 0.36, hr * 0.32, 0.99, 0.99, 0.97, 0.95, 1, 0.009);
         drawBall(
-          ex + fx * hr * 0.14,
+          ex + fx * hr * 0.16,
           ey,
-          ez + fz * hr * 0.18 + 0.012,
-          hr * 0.16,
+          ez + fz * hr * 0.2 + 0.022,
+          hr * 0.19,
+          hr * 0.21,
           hr * 0.18,
-          hr * 0.16,
-          0.07,
-          0.04,
           0.06,
+          0.03,
+          0.05,
           0.95,
           1,
+          0,
         );
       }
-      // Boquinha abrindo/fechando (roendo!)
-      const chomp = 0.6 + 0.4 * Math.abs(Math.sin(time * 5.2 + w.phase));
+      // Boquinha mordendo
+      const chomp = 0.55 + 0.45 * Math.abs(Math.sin(time * 5.4 + w.phase));
       drawBall(
         headX + fx * hr * 0.78,
-        headY + fy * hr * 0.78 - hr * 0.2,
-        headZ + fz * hr * 0.78 + 0.01,
-        hr * 0.24,
-        hr * 0.18 * chomp,
-        hr * 0.2,
-        0.22,
-        0.05,
-        0.1,
+        headY + fy * hr * 0.72 - hr * 0.22,
+        headZ + fz * hr * 0.8 + 0.02,
+        hr * 0.3,
+        hr * 0.22 * chomp,
+        hr * 0.22,
+        0.24,
+        0.04,
+        0.09,
         0.3,
         1,
+        0,
       );
     }
 
-    // 3 mosquinhas 3D orbitando em figura-8 acima da capinha
-    const flies: Array<{ cx: number; cy: number; cz: number; ax: number; ay: number; az: number; speed: number; phase: number }> = [
-      { cx: -0.26, cy: 0.96, cz: 0.38, ax: 0.24, ay: 0.11, az: 0.22, speed: 2.3, phase: 0.2 },
-      { cx: 0.3, cy: 0.88, cz: 0.44, ax: 0.22, ay: 0.13, az: 0.2, speed: 2.7, phase: 2.1 },
-      { cx: 0.04, cy: 1.06, cz: 0.3, ax: 0.28, ay: 0.09, az: 0.24, speed: 2.0, phase: 4.3 },
+    // 3 mosquinhas 3D maiores e mais nítidas orbitando acima da capinha
+    const flies = [
+      { cx: -0.28, cy: 0.9, cz: 0.52, ax: 0.28, ay: 0.12, az: 0.26, speed: 2.3, phase: 0.2 },
+      { cx: 0.32, cy: 0.84, cz: 0.56, ax: 0.24, ay: 0.14, az: 0.24, speed: 2.7, phase: 2.1 },
+      { cx: 0.02, cy: 1.02, cz: 0.42, ax: 0.32, ay: 0.1, az: 0.26, speed: 2.0, phase: 4.3 },
     ];
     for (const f of flies) {
       const a = time * f.speed + f.phase;
       const fx = f.cx + Math.sin(a) * f.ax;
       const fy = f.cy + Math.sin(a * 2) * f.ay;
       const fz = f.cz + Math.cos(a) * f.az;
-      // Corpo preto brilhante + olhinhos vermelhos
-      drawBall(fx, fy, fz, 0.036, 0.026, 0.032, 0.1, 0.13, 0.08, 0.85, 1);
-      drawBall(fx + 0.026, fy + 0.005, fz + 0.012, 0.015, 0.015, 0.015, 0.86, 0.15, 0.15, 0.9, 1);
+      drawBall(fx, fy, fz, 0.055, 0.04, 0.048, 0.11, 0.14, 0.09, 0.9, 1, 0.008);
+      drawBall(fx + 0.038, fy + 0.008, fz + 0.018, 0.024, 0.024, 0.024, 0.9, 0.14, 0.14, 0.95, 1, 0);
     }
 
-    // Passe 2: Objetos translúcidos (bolhas 3D de cheiro ruim + asas batendo das mosquinhas)
+    // Passe 2: Translúcidos 3D (asas batendo + nuvens volumétricas verdes de cheiro ruim!)
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
 
-    // Asas batendo rápido nas 3 mosquinhas
     for (const f of flies) {
       const a = time * f.speed + f.phase;
       const fx = f.cx + Math.sin(a) * f.ax;
       const fy = f.cy + Math.sin(a * 2) * f.ay;
       const fz = f.cz + Math.cos(a) * f.az;
-      const flap = Math.sin(time * 36 + f.phase) * 0.018;
-      drawBall(fx - 0.024, fy + 0.025 + flap, fz, 0.032, 0.012, 0.02, 0.88, 0.98, 0.82, 0.9, 0.65);
-      drawBall(fx + 0.012, fy + 0.025 - flap, fz, 0.032, 0.012, 0.02, 0.88, 0.98, 0.82, 0.9, 0.65);
+      const flap = Math.sin(time * 38 + f.phase) * 0.026;
+      drawBall(fx - 0.036, fy + 0.036 + flap, fz, 0.048, 0.018, 0.03, 0.92, 1.0, 0.88, 0.95, 0.72, 0);
+      drawBall(fx + 0.018, fy + 0.036 - flap, fz, 0.048, 0.018, 0.03, 0.92, 1.0, 0.88, 0.95, 0.72, 0);
     }
 
-    // Bolhas/nuvens verdes tóxicas subindo em 3D
-    for (const b of STINK_BUBBLES) {
-      const cycle = (time * b.speed + b.phase) % 1;
-      const bx = b.x0 + Math.sin(cycle * Math.PI * 2 + b.phase * 6) * b.sway;
-      const by = b.yStart + cycle * 0.72;
-      const bz = b.z0 + Math.cos(cycle * Math.PI * 2 + b.phase * 4) * 0.08;
-      const rad = b.radius * (0.55 + cycle * 0.72);
-      const fade = Math.sin(cycle * Math.PI); // nasce suave e some no topo
+    // Nuvens 3D de cheiro ruim (aglomerados de 3 bolhas subindo em espiral!)
+    for (const c of STINK_CLOUDS) {
+      const cycle = (time * c.speed + c.phase) % 1;
+      const bx = c.x0 + Math.sin(cycle * Math.PI * 2 + c.phase * 6) * c.sway;
+      const by = c.yStart + cycle * 0.76;
+      const bz = c.z0 + Math.cos(cycle * Math.PI * 2 + c.phase * 4) * 0.1;
+      const rad = c.radius * (0.58 + cycle * 0.68);
+      const fade = Math.sin(cycle * Math.PI);
       if (fade > 0.04) {
-        drawBall(bx, by, bz, rad, rad * 0.92, rad, 0.64, 0.9, 0.2, 0.85, fade * 0.56);
+        const a = fade * 0.52;
+        drawBall(bx, by, bz, rad, rad * 0.88, rad, 0.62, 0.92, 0.14, 0.85, a, 0);
+        drawBall(bx - rad * 0.55, by - rad * 0.18, bz + 0.02, rad * 0.72, rad * 0.68, rad * 0.72, 0.74, 0.96, 0.28, 0.85, a * 0.85, 0);
+        drawBall(bx + rad * 0.52, by - rad * 0.12, bz - 0.02, rad * 0.68, rad * 0.65, rad * 0.68, 0.54, 0.84, 0.12, 0.85, a * 0.85, 0);
       }
     }
 
