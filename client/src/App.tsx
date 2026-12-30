@@ -66,6 +66,7 @@ import {
   type ClientArtSearch,
 } from "./artClient";
 import { startMascot3D, startMascotSpec3D } from "./mascot3d";
+import { startRottenWorms3D } from "./rotten3d";
 import { physicalMediaInfo, startPhysicalMedia3D } from "./media3d";
 import {
   detectDefaultShellAppearance,
@@ -845,6 +846,109 @@ const ONE_STAR_WORMS: Array<{
   { top: "26%", left: "12%", width: 34, rot: "-24deg", delay: "1.8s", flip: true },
 ];
 
+/**
+ * Sobreposição WebGL 3D de vermes articulados roendo a capinha, bolhas de
+ * cheiro ruim e mosquinhas orbitando (exclusiva de jogos 1 estrela).
+ * Se o WebGL não estiver disponível (ou houver muitos cards 1 estrela ao
+ * mesmo tempo), volta automaticamente pro SVG estilizado.
+ */
+function RottenWorms3D({ gameId }: { gameId: number }) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [fallback, setFallback] = useState(false);
+
+  useEffect(() => {
+    setFallback(false);
+  }, [gameId]);
+
+  useEffect(() => {
+    if (fallback) return;
+    const container = containerRef.current;
+    if (!container) return;
+    let stop: (() => void) | null = null;
+    try {
+      stop = startRottenWorms3D(container, {
+        seed: gameId,
+        onFail: () => setFallback(true),
+      });
+    } catch {
+      stop = null;
+    }
+    if (!stop) {
+      setFallback(true);
+      return;
+    }
+    return stop;
+  }, [fallback, gameId]);
+
+  if (fallback) {
+    return (
+      <>
+        {ONE_STAR_WORMS.map((worm, idx) => (
+          <svg
+            key={`worm-${idx}`}
+            aria-hidden
+            viewBox="0 0 64 38"
+            width={worm.width}
+            className="rotten-worm"
+            style={{
+              top: worm.top,
+              left: worm.left,
+              animationDelay: worm.delay,
+              ["--worm-rot" as string]: worm.rot,
+            }}
+          >
+            <defs>
+              <radialGradient id={`wormSeg-${gameId}-${idx}`} cx="35%" cy="30%" r="70%">
+                <stop offset="0%" stopColor="#ffd6e0" />
+                <stop offset="48%" stopColor="#e88aa0" />
+                <stop offset="100%" stopColor="#9c3f58" />
+              </radialGradient>
+            </defs>
+            <g transform={worm.flip ? "translate(64 0) scale(-1 1)" : undefined}>
+              <ellipse cx="11" cy="24" rx="7.5" ry="5.5" fill="#181f0c" opacity="0.88" />
+              <ellipse cx="11" cy="24" rx="5.2" ry="3.6" fill="#090c05" />
+              <ellipse cx="15" cy="22" rx="6.2" ry="5.4" fill={`url(#wormSeg-${gameId}-${idx})`} />
+              <ellipse cx="23" cy="18" rx="6.6" ry="5.8" fill={`url(#wormSeg-${gameId}-${idx})`} />
+              <ellipse cx="32" cy="14" rx="6.8" ry="6.0" fill={`url(#wormSeg-${gameId}-${idx})`} />
+              <ellipse cx="41" cy="15" rx="6.5" ry="5.7" fill={`url(#wormSeg-${gameId}-${idx})`} />
+              <ellipse cx="49" cy="19" rx="6.2" ry="5.6" fill={`url(#wormSeg-${gameId}-${idx})`} />
+              <circle cx="55" cy="21" r="5.6" fill={`url(#wormSeg-${gameId}-${idx})`} />
+              <circle cx="57" cy="19.5" r="1.25" fill="#1f1116" />
+              <circle cx="57.4" cy="19.1" r="0.4" fill="#ffffff" />
+            </g>
+          </svg>
+        ))}
+        {[
+          { top: "6%", left: "38%", delay: "0s" },
+          { top: "13%", left: "72%", delay: "1.1s" },
+        ].map((fly, idx) => (
+          <svg
+            key={`fly-${idx}`}
+            aria-hidden
+            viewBox="0 0 20 14"
+            width={14}
+            className="stink-fly"
+            style={{ top: fly.top, left: fly.left, animationDelay: fly.delay }}
+          >
+            <ellipse cx="7.5" cy="4.5" rx="4.2" ry="2.2" fill="#e2f8c8" opacity="0.72" transform="rotate(-22 7.5 4.5)" />
+            <ellipse cx="12.5" cy="4.5" rx="4.2" ry="2.2" fill="#e2f8c8" opacity="0.72" transform="rotate(22 12.5 4.5)" />
+            <ellipse cx="10" cy="8.2" rx="4.2" ry="2.7" fill="#1e2414" />
+            <circle cx="13.8" cy="7.8" r="1.3" fill="#dc2626" />
+          </svg>
+        ))}
+      </>
+    );
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      aria-hidden
+      className="pointer-events-none absolute -inset-3 z-[24]"
+    />
+  );
+}
+
 const SHELF_REST_POSE = { x: 5, y: 24 };
 
 /**
@@ -1207,65 +1311,10 @@ function ShelfBox3D({
             />
           ))}
 
-          {ONE_STAR_WORMS.map((worm, idx) => (
-            <svg
-              key={`worm-${idx}`}
-              aria-hidden
-              viewBox="0 0 64 38"
-              width={worm.width}
-              className="rotten-worm"
-              style={{
-                top: worm.top,
-                left: worm.left,
-                animationDelay: worm.delay,
-                ["--worm-rot" as string]: worm.rot,
-              }}
-            >
-              <defs>
-                <radialGradient id={`wormSeg-${game.id}-${idx}`} cx="35%" cy="30%" r="70%">
-                  <stop offset="0%" stopColor="#ffd6e0" />
-                  <stop offset="48%" stopColor="#e88aa0" />
-                  <stop offset="100%" stopColor="#9c3f58" />
-                </radialGradient>
-              </defs>
-              <g transform={worm.flip ? "translate(64 0) scale(-1 1)" : undefined}>
-                {/* Buraquinho escuro de onde o verme está saindo na capinha */}
-                <ellipse cx="11" cy="24" rx="7.5" ry="5.5" fill="#181f0c" opacity="0.88" />
-                <ellipse cx="11" cy="24" rx="5.2" ry="3.6" fill="#090c05" />
-                {/* Corpo 3D segmentado com brilho especular */}
-                <ellipse cx="15" cy="22" rx="6.2" ry="5.4" fill={`url(#wormSeg-${game.id}-${idx})`} />
-                <ellipse cx="23" cy="18" rx="6.6" ry="5.8" fill={`url(#wormSeg-${game.id}-${idx})`} />
-                <ellipse cx="32" cy="14" rx="6.8" ry="6.0" fill={`url(#wormSeg-${game.id}-${idx})`} />
-                <ellipse cx="41" cy="15" rx="6.5" ry="5.7" fill={`url(#wormSeg-${game.id}-${idx})`} />
-                <ellipse cx="49" cy="19" rx="6.2" ry="5.6" fill={`url(#wormSeg-${game.id}-${idx})`} />
-                {/* Cabeça 3D com olhinhos travessos */}
-                <circle cx="55" cy="21" r="5.6" fill={`url(#wormSeg-${game.id}-${idx})`} />
-                <circle cx="57" cy="19.5" r="1.25" fill="#1f1116" />
-                <circle cx="57.4" cy="19.1" r="0.4" fill="#ffffff" />
-                <path d="M55 23.2 Q57.2 24.4 59 22.8" fill="none" stroke="#5c1d2e" strokeWidth="1.1" strokeLinecap="round" />
-              </g>
-            </svg>
-          ))}
-
-          {/* Duas mosquinhas rondando o cheiro ruim */}
-          {[
-            { top: "6%", left: "38%", delay: "0s" },
-            { top: "13%", left: "72%", delay: "1.1s" },
-          ].map((fly, idx) => (
-            <svg
-              key={`fly-${idx}`}
-              aria-hidden
-              viewBox="0 0 20 14"
-              width={14}
-              className="stink-fly"
-              style={{ top: fly.top, left: fly.left, animationDelay: fly.delay }}
-            >
-              <ellipse cx="7.5" cy="4.5" rx="4.2" ry="2.2" fill="#e2f8c8" opacity="0.72" transform="rotate(-22 7.5 4.5)" />
-              <ellipse cx="12.5" cy="4.5" rx="4.2" ry="2.2" fill="#e2f8c8" opacity="0.72" transform="rotate(22 12.5 4.5)" />
-              <ellipse cx="10" cy="8.2" rx="4.2" ry="2.7" fill="#1e2414" />
-              <circle cx="13.8" cy="7.8" r="1.3" fill="#dc2626" />
-            </svg>
-          ))}
+          {/* Vermes em WebGL 3D real, bolhas tóxicas 3D e mosquinhas 3D orbitando */}
+          <SafeBoundary fallback={null}>
+            <RottenWorms3D gameId={game.id} />
+          </SafeBoundary>
         </>
       )}
     </div>
