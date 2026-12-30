@@ -1,10 +1,8 @@
 /**
  * Motor WebGL 3D para jogos avaliados com 1 estrela nas prateleiras:
- * renderiza 4 vermes 3D gordinhos e articulados (corpo contínuo de 16
- * segmentos com contorno 3D de casca invertida, brilho especular úmido,
- * olhinhos 3D expressivos e boquinha mordendo as bordas da capinha),
- * nuvens volumétricas 3D de cheiro ruim verde subindo e 3 mosquinhas 3D
- * orbitando em profundidade — sem nunca alterar a caixinha 3D embaixo.
+ * renderiza 3 mosquinhas 3D com asas batendo orbitando ao redor da capinha
+ * e nuvens volumétricas 3D de cheiro ruim verde subindo — sem nunca alterar
+ * a caixinha 3D embaixo.
  */
 
 type Vec3 = [number, number, number];
@@ -104,51 +102,6 @@ void main() {
   gl_FragColor = vec4(clamp(color, 0.0, 1.0), alpha);
 }
 `;
-
-interface WormDef {
-  base: Vec3;
-  dir: Vec3;
-  arch: Vec3;
-  length: number;
-  radius: number;
-  phase: number;
-  speed: number;
-  hueShift: number;
-}
-
-const WORMS: WormDef[] = [
-  // 3 vermes 3D discretos nas bordas externas (sem cobrir a arte central da capa!)
-  {
-    base: [0.53, 0.56, 0.05],
-    dir: [0.24, 0.1, 0.36],
-    arch: [0.03, 0.1, 0.1],
-    length: 0.36,
-    radius: 0.045,
-    phase: 0.0,
-    speed: 2.5,
-    hueShift: 0.0,
-  },
-  {
-    base: [-0.57, -0.02, 0.04],
-    dir: [-0.22, -0.05, 0.38],
-    arch: [-0.03, 0.09, 0.1],
-    length: 0.34,
-    radius: 0.043,
-    phase: 1.85,
-    speed: 2.8,
-    hueShift: 0.06,
-  },
-  {
-    base: [0.51, -0.6, 0.06],
-    dir: [0.22, -0.06, 0.36],
-    arch: [0.03, 0.09, 0.09],
-    length: 0.34,
-    radius: 0.044,
-    phase: 3.3,
-    speed: 2.4,
-    hueShift: -0.05,
-  },
-];
 
 interface CloudDef {
   x0: number;
@@ -305,115 +258,22 @@ export function startRottenWorms3D(
     gl.disable(gl.BLEND);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    // Passe 1: Objetos opacos 3D com contorno escuro (buraquinhos + 4 vermes + mosquinhas)
-    for (const w of WORMS) {
-      // Buraquinho discreto na borda da capinha de onde o verme sai
-      drawBall(
-        w.base[0],
-        w.base[1],
-        w.base[2] - 0.03,
-        w.radius * 1.25,
-        w.radius * 1.1,
-        w.radius * 0.5,
-        0.05,
-        0.08,
-        0.03,
-        0.1,
-        1,
-        0.006,
-      );
-
-      const segs = 14;
-      let headX = w.base[0];
-      let headY = w.base[1];
-      let headZ = w.base[2];
-
-      const stretch = 0.9 + 0.14 * Math.sin(time * (w.speed * 0.72) + w.phase);
-
-      for (let i = 0; i < segs; i++) {
-        const s = (i + 0.45) / segs;
-        const wave1 = Math.sin(time * w.speed - s * 4.2 + w.phase) * 0.055 * s;
-        const wave2 = Math.cos(time * (w.speed * 0.82) - s * 3.4 + w.phase) * 0.05 * s;
-        const archSin = Math.sin(s * Math.PI);
-
-        const px = w.base[0] + w.dir[0] * s * w.length * stretch + w.arch[0] * archSin + wave2;
-        const py = w.base[1] + w.dir[1] * s * w.length * stretch + w.arch[1] * archSin + wave1;
-        const pz = w.base[2] + w.dir[2] * s * w.length * stretch + w.arch[2] * archSin + wave2 * 0.7;
-
-        const taper = i === segs - 1 ? 1.12 : 0.78 + 0.26 * Math.sin(s * Math.PI * 0.92);
-        const ringPulse = i % 2 === 0 ? 1.04 : 0.96;
-        const rad = w.radius * taper * ringPulse;
-
-        const isBand = i === segs - 4 || i === segs - 5;
-        const ringLight = isBand ? 0.09 : i % 2 === 0 ? 0.04 : -0.05;
-        const cr = Math.min(1, 0.95 + ringLight + w.hueShift * 0.35);
-        const cg = Math.min(1, 0.56 + ringLight - w.hueShift * 0.25);
-        const cb = Math.min(1, 0.67 + ringLight);
-
-        drawBall(px, py, pz, rad, rad * 0.95, rad, cr, cg, cb, 0.88, 1, 0.007);
-
-        if (i === segs - 1) {
-          headX = px;
-          headY = py;
-          headZ = pz;
-        }
-      }
-
-      // Olhinhos 3D sutis voltados pra câmera (+Z) + boquinha discreta
-      const hr = w.radius * 1.12;
-      const lookX = w.dir[0] > 0 ? 0.14 : -0.14;
-      for (const side of [-1, 1]) {
-        const ex = headX + (side * 0.4 + lookX) * hr;
-        const ey = headY + 0.3 * hr;
-        const ez = headZ + 0.78 * hr;
-        drawBall(ex, ey, ez, hr * 0.3, hr * 0.32, hr * 0.28, 0.99, 0.99, 0.97, 0.95, 1, 0.004);
-        drawBall(
-          ex + lookX * hr * 0.32,
-          ey - hr * 0.02,
-          ez + hr * 0.24,
-          hr * 0.16,
-          hr * 0.18,
-          hr * 0.15,
-          0.06,
-          0.03,
-          0.05,
-          0.95,
-          1,
-          0,
-        );
-      }
-      const chomp = 0.55 + 0.45 * Math.abs(Math.sin(time * 5.2 + w.phase));
-      drawBall(
-        headX + lookX * hr,
-        headY - 0.28 * hr,
-        headZ + 0.86 * hr,
-        hr * 0.24,
-        hr * 0.17 * chomp,
-        hr * 0.16,
-        0.24,
-        0.04,
-        0.09,
-        0.3,
-        1,
-        0,
-      );
-    }
-
-    // 2 mosquinhas 3D sutis orbitando acima da capinha
+    // Passe 1: 3 mosquinhas 3D orbitando ao redor da capinha (com contorno escuro e olhinhos vermelhos)
     const flies = [
-      { cx: -0.24, cy: 0.9, cz: 0.42, ax: 0.2, ay: 0.09, az: 0.18, speed: 2.2, phase: 0.2 },
-      { cx: 0.26, cy: 0.86, cz: 0.44, ax: 0.18, ay: 0.1, az: 0.18, speed: 2.6, phase: 2.2 },
+      { cx: -0.28, cy: 0.88, cz: 0.44, ax: 0.22, ay: 0.09, az: 0.2, speed: 2.2, phase: 0.2 },
+      { cx: 0.3, cy: 0.82, cz: 0.48, ax: 0.2, ay: 0.1, az: 0.2, speed: 2.6, phase: 2.2 },
+      { cx: 0.02, cy: 0.54, cz: 0.54, ax: 0.34, ay: 0.14, az: 0.24, speed: 1.9, phase: 4.3 },
     ];
     for (const f of flies) {
       const a = time * f.speed + f.phase;
       const fx = f.cx + Math.sin(a) * f.ax;
       const fy = f.cy + Math.sin(a * 2) * f.ay;
       const fz = f.cz + Math.cos(a) * f.az;
-      drawBall(fx, fy, fz, 0.036, 0.026, 0.032, 0.11, 0.14, 0.09, 0.9, 1, 0.005);
-      drawBall(fx + 0.025, fy + 0.005, fz + 0.012, 0.015, 0.015, 0.015, 0.9, 0.14, 0.14, 0.95, 1, 0);
+      drawBall(fx, fy, fz, 0.04, 0.029, 0.035, 0.11, 0.14, 0.09, 0.9, 1, 0.005);
+      drawBall(fx + 0.028, fy + 0.006, fz + 0.014, 0.017, 0.017, 0.017, 0.9, 0.14, 0.14, 0.95, 1, 0);
     }
 
-    // Passe 2: Translúcidos 3D (asas batendo + nuvens verdes sutis de cheiro ruim)
+    // Passe 2: Translúcidos 3D (asas batendo das 3 mosquinhas + nuvens verdes sutis de cheiro ruim)
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
@@ -423,9 +283,9 @@ export function startRottenWorms3D(
       const fx = f.cx + Math.sin(a) * f.ax;
       const fy = f.cy + Math.sin(a * 2) * f.ay;
       const fz = f.cz + Math.cos(a) * f.az;
-      const flap = Math.sin(time * 38 + f.phase) * 0.018;
-      drawBall(fx - 0.024, fy + 0.024 + flap, fz, 0.032, 0.012, 0.02, 0.92, 1.0, 0.88, 0.95, 0.68, 0);
-      drawBall(fx + 0.012, fy + 0.024 - flap, fz, 0.032, 0.012, 0.02, 0.92, 1.0, 0.88, 0.95, 0.68, 0);
+      const flap = Math.sin(time * 38 + f.phase) * 0.02;
+      drawBall(fx - 0.026, fy + 0.026 + flap, fz, 0.036, 0.013, 0.022, 0.92, 1.0, 0.88, 0.95, 0.72, 0);
+      drawBall(fx + 0.014, fy + 0.026 - flap, fz, 0.036, 0.013, 0.022, 0.92, 1.0, 0.88, 0.95, 0.72, 0);
     }
 
     for (const c of STINK_CLOUDS) {

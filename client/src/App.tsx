@@ -828,29 +828,10 @@ const ONE_STAR_PUFFS: Array<{
   { top: "24%", left: "78%", size: 16, delay: "2.1s" },
 ];
 
-const ONE_STAR_WORMS: Array<{
-  top: string;
-  left: string;
-  width: number;
-  rot: string;
-  delay: string;
-  flip?: boolean;
-}> = [
-  // Verme 1: saindo da borda superior direita da capinha
-  { top: "16%", left: "66%", width: 42, rot: "-18deg", delay: "0s" },
-  // Verme 2: saindo da lateral esquerda / lombada
-  { top: "44%", left: "6%", width: 38, rot: "16deg", delay: "0.65s", flip: true },
-  // Verme 3: roendo o canto inferior direito
-  { top: "72%", left: "62%", width: 40, rot: "22deg", delay: "1.25s" },
-  // Verme 4: espiando no canto superior esquerdo
-  { top: "26%", left: "12%", width: 34, rot: "-24deg", delay: "1.8s", flip: true },
-];
-
 /**
- * Sobreposição WebGL 3D de vermes articulados roendo a capinha, bolhas de
- * cheiro ruim e mosquinhas orbitando (exclusiva de jogos 1 estrela).
- * Se o WebGL não estiver disponível (ou houver muitos cards 1 estrela ao
- * mesmo tempo), volta automaticamente pro SVG estilizado.
+ * Sobreposição WebGL 3D de 3 mosquinhas orbitando e nuvens de cheiro ruim
+ * (exclusiva de jogos 1 estrela). Se o WebGL não estiver disponível, volta
+ * automaticamente pras 3 mosquinhas em SVG.
  */
 function RottenWorms3D({ gameId }: { gameId: number }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -883,44 +864,10 @@ function RottenWorms3D({ gameId }: { gameId: number }) {
   if (fallback) {
     return (
       <>
-        {ONE_STAR_WORMS.map((worm, idx) => (
-          <svg
-            key={`worm-${idx}`}
-            aria-hidden
-            viewBox="0 0 64 38"
-            width={worm.width}
-            className="rotten-worm"
-            style={{
-              top: worm.top,
-              left: worm.left,
-              animationDelay: worm.delay,
-              ["--worm-rot" as string]: worm.rot,
-            }}
-          >
-            <defs>
-              <radialGradient id={`wormSeg-${gameId}-${idx}`} cx="35%" cy="30%" r="70%">
-                <stop offset="0%" stopColor="#ffd6e0" />
-                <stop offset="48%" stopColor="#e88aa0" />
-                <stop offset="100%" stopColor="#9c3f58" />
-              </radialGradient>
-            </defs>
-            <g transform={worm.flip ? "translate(64 0) scale(-1 1)" : undefined}>
-              <ellipse cx="11" cy="24" rx="7.5" ry="5.5" fill="#181f0c" opacity="0.88" />
-              <ellipse cx="11" cy="24" rx="5.2" ry="3.6" fill="#090c05" />
-              <ellipse cx="15" cy="22" rx="6.2" ry="5.4" fill={`url(#wormSeg-${gameId}-${idx})`} />
-              <ellipse cx="23" cy="18" rx="6.6" ry="5.8" fill={`url(#wormSeg-${gameId}-${idx})`} />
-              <ellipse cx="32" cy="14" rx="6.8" ry="6.0" fill={`url(#wormSeg-${gameId}-${idx})`} />
-              <ellipse cx="41" cy="15" rx="6.5" ry="5.7" fill={`url(#wormSeg-${gameId}-${idx})`} />
-              <ellipse cx="49" cy="19" rx="6.2" ry="5.6" fill={`url(#wormSeg-${gameId}-${idx})`} />
-              <circle cx="55" cy="21" r="5.6" fill={`url(#wormSeg-${gameId}-${idx})`} />
-              <circle cx="57" cy="19.5" r="1.25" fill="#1f1116" />
-              <circle cx="57.4" cy="19.1" r="0.4" fill="#ffffff" />
-            </g>
-          </svg>
-        ))}
         {[
-          { top: "6%", left: "38%", delay: "0s" },
+          { top: "6%", left: "32%", delay: "0s" },
           { top: "13%", left: "72%", delay: "1.1s" },
+          { top: "28%", left: "50%", delay: "2.0s" },
         ].map((fly, idx) => (
           <svg
             key={`fly-${idx}`}
