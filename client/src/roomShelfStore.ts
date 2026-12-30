@@ -336,6 +336,8 @@ export interface ActionFigureItem {
   name: string;
   plaqueText: string;
   preset?: "agumon" | "custom";
+  /** Imagem recortada (data URL PNG transparente ou URL/asset) renderizada em extrusão 3D real no pedestal! */
+  imageUrl?: string | null;
   baseColor: string;
   accentColor: string;
   /** Coordenadas 3D mundiais da base da estatueta (apoiada na mesa do PC, prateleira, criado-mudo ou topo da estante!). */
@@ -353,6 +355,7 @@ export function createDefaultAgumonFigure(): ActionFigureItem {
     name: "Agumon (Digimon)",
     plaqueText: "AGUMON",
     preset: "agumon",
+    imageUrl: null,
     baseColor: "#141720",
     accentColor: "#f59e0b",
     // Em cima da mesa do PC gamer (superfície em y = 0.725), ao lado esquerdo do monitor, virado pro quarto!

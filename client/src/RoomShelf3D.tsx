@@ -46,8 +46,10 @@ import { api } from "./api";
 import {
   downloadArtImage,
   fileToArtJpeg,
+  fileToReferenceJpeg,
   isPublicHttpUrl,
   searchArtClient,
+  urlToReferenceJpeg,
 } from "./artClient";
 import { BOX_FORMATS, boxFormatSpec, detectBoxFormat } from "./boxFormats";
 import {
@@ -278,21 +280,25 @@ export function RoomShelf3D({
   const [posterError, setPosterError] = useState<string | null>(null);
   const posterFileRef = useRef<HTMLInputElement | null>(null);
 
-  // Diálogo interativo de Action Figures 3D (Agumon na mesa do PC + criar qualquer personagem!)
+  // Diálogo interativo de Action Figures 3D (busca imagem na internet, recorta fundo e cria estatueta 3D no pedestal!)
   const [figureDialog, setFigureDialog] = useState<{
     tab: "create" | "edit";
     editingFigureId?: string;
   } | null>(null);
   const [figurePrompt, setFigurePrompt] = useState("");
-  const [figureRefB64, setFigureRefB64] = useState<string | null>(null);
-  const [figureRefMime, setFigureRefMime] = useState<string | null>(null);
-  const [figureRefPreview, setFigureRefPreview] = useState<string | null>(null);
-  const [figureGenerating, setFigureGenerating] = useState(false);
+  const [figurePlaqueInput, setFigurePlaqueInput] = useState("");
+  const [figureAccentColor, setFigureAccentColor] = useState("#f59e0b");
+  const [figureLinkInput, setFigureLinkInput] = useState("");
+  const [figureCutoutUrl, setFigureCutoutUrl] = useState<string | null>(null);
+  const [figureWebResults, setFigureWebResults] = useState<Array<{ label: string; url: string }>>([]);
+  const [figureSearching, setFigureSearching] = useState(false);
+  const [figureProcessingImg, setFigureProcessingImg] = useState(false);
   const [figureError, setFigureError] = useState<string | null>(null);
   const figureFileRef = useRef<HTMLInputElement | null>(null);
   const [pendingFigure, setPendingFigure] = useState<PendingFigureState | null>(null);
   const pendingFigureRef = useRef<PendingFigureState | null>(null);
   pendingFigureRef.current = pendingFigure;
+  const [inspectingFigureId, setInspectingFigureId] = useState<string | null>(null);
 
   // Diálogo interativo ao clicar na tela do PC gamer (papel de parede + brilho de tela!)
   const [pcDialogOpen, setPcDialogOpen] = useState(false);
@@ -552,8 +558,8 @@ export function RoomShelf3D({
           setShelfDialog(null);
           setPosterDialog(null);
           setPcDialogOpen(false);
-          setFigureError(null);
-          setFigureDialog({ tab: "edit", editingFigureId: figureId });
+          setInspectingUid(null);
+          setInspectingFigureId(figureId);
         },
         onActionFigureMove: (figureId, nextPos) => {
           setRoom((prev) => ({
@@ -755,6 +761,11 @@ export function RoomShelf3D({
   useEffect(() => {
     controllerRef.current?.setPlacingFigure(Boolean(pendingFigure));
   }, [pendingFigure]);
+
+  // Sincroniza modo "Action Figure na mão em 360°"
+  useEffect(() => {
+    controllerRef.current?.setFigureInspection(inspectingFigureId);
+  }, [inspectingFigureId]);
 
   // Sincroniza itens 3D na cena Three.js
   useEffect(() => {
@@ -1219,65 +1230,111 @@ export function RoomShelf3D({
     }
   }
 
-  async function handleFigureRefUpload(file: File | null) {
-    if (!file) return;
+  async function handleSearchFigureImages() {
+    const q = figurePrompt.trim();
+    if (q.length < 2) {
+      setFigureError("Digita o nome do personagem ou objeto que você quer procurar (ex.: Agumon, Cloud Strife, Kratos, Pikachu...).");
+      return;
+    }
+    setFigureSearching(true);
+    setFigureError(null);
+    setFigureWebResults([]);
     try {
-      const res = await fileToArtJpeg(file, 720);
-      setFigureRefB64(res.base64);
-      setFigureRefMime("image/jpeg");
-      setFigureRefPreview(res.previewUrl);
-      setFigureError(null);
+      const [mascotRes, googleRes] = await Promise.all([
+        api.buscarImagensMascote({ query: q }).catch(() => ({ results: [], subjectName: null, message: null })),
+        api.buscarImagensGoogle(q, true).catch(() => ({ results: [], message: null })),
+      ]);
+      const seen = new Set<string>();
+      const merged: Array<{ label: string; url: string }> = [];
+      for (const r of [...mascotRes.results, ...googleRes.results]) {
+        const u = r.url;
+        if (!u || seen.has(u)) continue;
+        seen.add(u);
+        merged.push({ label: r.label, url: u });
+      }
+      setFigureWebResults(merged.slice(0, 18));
+      if (!figurePlaqueInput.trim()) {
+        setFigurePlaqueInput((mascotRes.subjectName || q).toUpperCase().slice(0, 18));
+      }
+      if (merged.length === 0) {
+        setFigureError("Não achei fotos prontas agora. Você pode subir uma foto do PC/celular ou colar o link de uma imagem abaixo!");
+      }
     } catch {
-      setFigureError("Não consegui ler essa foto de referência.");
+      setFigureError("Erro ao buscar imagens na internet. Sobe uma foto ou cola um link direto!");
+    } finally {
+      setFigureSearching(false);
     }
   }
 
-  async function handleGenerateActionFigureAI() {
-    const prompt = figurePrompt.trim();
-    if (prompt.length < 2 && !figureRefB64) {
-      setFigureError(
-        "Escreve qual personagem você quer virar Action Figure 3D (ex.: Goku, Cloud Strife, Kratos, Pikachu...) ou envia uma foto!",
-      );
-      return;
-    }
-    setFigureGenerating(true);
+  async function handlePickFigureWebImage(url: string) {
+    setFigureProcessingImg(true);
     setFigureError(null);
     try {
-      const out = await api.gerarActionFigureIA({
-        prompt,
-        referenceImageBase64: figureRefB64,
-        referenceImageMime: figureRefMime,
-      });
-      if (out.figure) {
-        const createdBase: Omit<ActionFigureItem, "x" | "y" | "z" | "rotY"> = {
-          id: createUid("fig"),
-          name: out.figure.name,
-          plaqueText: out.figure.plaqueText,
-          preset: "custom",
-          baseColor: out.figure.baseColor,
-          accentColor: out.figure.accentColor,
-          scale: 1.0,
-          parts: out.figure.parts,
-        };
-        setFigureDialog(null);
-        setFigurePrompt("");
-        setFigureRefB64(null);
-        setFigureRefMime(null);
-        setFigureRefPreview(null);
-        setPendingFigure({ mode: "new", figure: createdBase });
-        setRoomToast(
-          `Action Figure 3D “${createdBase.name}” criado! Clique na mesa, prateleira, criado-mudo ou topo da estante pra colocar!`,
-        );
-      } else {
-        setFigureError(
-          out.message || "Não consegui esculpir esse Action Figure agora. Tenta novamente!",
-        );
+      const prepared = await urlToReferenceJpeg(url, api.baixarImagemExterna, 640);
+      setFigureCutoutUrl(prepared.cutoutDataUrl);
+      setFigureLinkInput("");
+    } catch {
+      // Fallback: usa a URL direta se CORS/proxy falhar (Three.js ainda tenta recortar ao montar)
+      setFigureCutoutUrl(url);
+    } finally {
+      setFigureProcessingImg(false);
+    }
+  }
+
+  async function handleFigureRefUpload(file: File | null) {
+    if (!file) return;
+    setFigureProcessingImg(true);
+    setFigureError(null);
+    try {
+      const prepared = await fileToReferenceJpeg(file, 640);
+      setFigureCutoutUrl(prepared.cutoutDataUrl);
+      if (!figurePrompt.trim()) {
+        const cleanName = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+        if (cleanName) {
+          setFigurePrompt(cleanName.slice(0, 40));
+          if (!figurePlaqueInput.trim()) setFigurePlaqueInput(cleanName.toUpperCase().slice(0, 18));
+        }
       }
     } catch {
-      setFigureError("Erro ao falar com a Gemini IA. Tenta novamente!");
+      setFigureError("Não consegui ler essa imagem.");
     } finally {
-      setFigureGenerating(false);
+      setFigureProcessingImg(false);
     }
+  }
+
+  async function handleFigureUrlImport() {
+    const url = figureLinkInput.trim();
+    if (!url) return;
+    await handlePickFigureWebImage(url);
+  }
+
+  function handleConfirmCreateFigure() {
+    if (!figureCutoutUrl) {
+      setFigureError("Primeiro escolhe uma foto da busca na internet, envia do PC/celular ou cola um link!");
+      return;
+    }
+    const name = figurePrompt.trim() || "Action Figure";
+    const plaqueText = (figurePlaqueInput.trim() || name).toUpperCase().slice(0, 18);
+    const createdBase: Omit<ActionFigureItem, "x" | "y" | "z" | "rotY"> = {
+      id: createUid("fig"),
+      name: name.slice(0, 48),
+      plaqueText,
+      preset: "custom",
+      imageUrl: figureCutoutUrl,
+      baseColor: "#141720",
+      accentColor: figureAccentColor,
+      scale: 1.0,
+    };
+    setFigureDialog(null);
+    setFigurePrompt("");
+    setFigurePlaqueInput("");
+    setFigureLinkInput("");
+    setFigureCutoutUrl(null);
+    setFigureWebResults([]);
+    setPendingFigure({ mode: "new", figure: createdBase });
+    setRoomToast(
+      `Action Figure 3D “${createdBase.name}” pronto! Clique na mesa do PC, prateleira, criado-mudo ou topo da estante pra colocar!`,
+    );
   }
 
   function handleUpdateBookcase(
@@ -1865,6 +1922,13 @@ export function RoomShelf3D({
         : null,
     [room.actionFigures, figureDialog],
   );
+  const inspectingFigure = useMemo(
+    () =>
+      inspectingFigureId
+        ? room.actionFigures.find((f) => f.id === inspectingFigureId) ?? null
+        : null,
+    [room.actionFigures, inspectingFigureId],
+  );
   const shelfDialogBookcase = useMemo(
     () =>
       shelfDialog
@@ -2273,7 +2337,7 @@ export function RoomShelf3D({
         )}
 
         {/* HUD topo esquerdo */}
-        {!inspectingItem && (
+        {!inspectingItem && !inspectingFigure && (
           <div className="pointer-events-none absolute top-3 left-3 z-20 flex max-w-[68%] items-center gap-1.5 rounded-full bg-black/65 px-3 py-1.5 text-[11px] font-bold text-white/90 ring-1 ring-white/15 backdrop-blur-sm">
             <Compass size={13} className="shrink-0" style={{ color: ledSpec.color }} />
             <span className="truncate">
@@ -2285,7 +2349,7 @@ export function RoomShelf3D({
         )}
 
         {/* Controles rápidos topo direito (sempre acessíveis, inclusive em Tela Cheia!) */}
-        {!inspectingItem && (
+        {!inspectingItem && !inspectingFigure && (
           <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
             <span className="pointer-events-none hidden rounded-full bg-black/60 px-3 py-1.5 text-[11px] font-bold text-white/85 ring-1 ring-white/15 backdrop-blur-sm sm:inline-block">
               {sceneItems.length} {sceneItems.length === 1 ? "jogo" : "jogos"}
@@ -2531,6 +2595,7 @@ export function RoomShelf3D({
         {editableHover &&
           !hoverInfo &&
           !inspectingItem &&
+          !inspectingFigure &&
           !pendingNew &&
           !placingBookcase &&
           !pendingFigure &&
@@ -2573,6 +2638,122 @@ export function RoomShelf3D({
               · arraste pra mover · clique pra pegar
             </span>
           </div>
+        )}
+
+        {/* HUD FLUTUANTE DO ACTION FIGURE 3D NA MÃO (gira 360° pra ver todos os detalhes!) */}
+        {inspectingFigure && (
+          <>
+            <div className="absolute top-3 right-3 left-3 z-30 flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2 rounded-2xl bg-[#120c09]/88 px-3.5 py-2 text-white ring-1 ring-amber-400/35 backdrop-blur-md">
+                <span className="shrink-0 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-[#141a38] uppercase">
+                  Action Figure 3D
+                </span>
+                <div className="min-w-0">
+                  <p className="font-[family-name:var(--font-display)] truncate text-sm font-extrabold">
+                    {inspectingFigure.name}
+                  </p>
+                  <p className="truncate text-[11px] text-white/70">
+                    {inspectingFigure.preset === "agumon"
+                      ? "Arrasta pra girar 360° · Exemplo: clique em + Criar Action Figure pra criar o personagem que quiser!"
+                      : "Arrasta pra girar 360° e inspecionar todos os detalhes no pedestal"}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingFigureId(null)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-extrabold text-[#141a38] shadow-lg"
+              >
+                <X size={14} /> Devolver pro quarto
+              </button>
+            </div>
+
+            <div className="absolute inset-x-3 bottom-3 z-30 mx-auto max-w-2xl space-y-2 rounded-2xl bg-[#120c09]/90 p-3 text-white shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectingFigureId(null);
+                    setFigureError(null);
+                    setFigureCutoutUrl(null);
+                    setFigureWebResults([]);
+                    setFigureDialog({ tab: "create" });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#ffb627] px-4 py-2 text-xs font-extrabold text-[#141a38] shadow"
+                >
+                  <Sparkles size={14} /> + Criar outro Action Figure 3D
+                </button>
+                <button
+                  type="button"
+                  onClick={() => controllerRef.current?.resetFigureHandRotation()}
+                  className="inline-flex items-center gap-1 rounded-full bg-white/12 px-3 py-2 text-xs font-bold text-white/90 ring-1 ring-white/20 hover:bg-white/20"
+                >
+                  <RotateCcw size={13} /> Centralizar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { x: _x, y: _y, z: _z, rotY: _r, ...rest } = inspectingFigure;
+                    setInspectingFigureId(null);
+                    setPendingFigure({
+                      mode: "move",
+                      movingId: inspectingFigure.id,
+                      figure: rest,
+                    });
+                    setRoomToast(
+                      "Clique na mesa do PC, prateleira, criado-mudo ou topo da estante pra mover o Action Figure!",
+                    );
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-3 py-2 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/30"
+                >
+                  <Move size={13} /> Colocar em outro lugar
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
+                <label className="flex items-center gap-2 text-[11px] font-bold text-white/75">
+                  <span>Tamanho no quarto:</span>
+                  <input
+                    type="range"
+                    min={0.65}
+                    max={1.85}
+                    step={0.05}
+                    value={inspectingFigure.scale || 1}
+                    onChange={(e) => {
+                      const sc = Number(e.target.value);
+                      setRoom((prev) => ({
+                        ...prev,
+                        actionFigures: prev.actionFigures.map((f) =>
+                          f.id === inspectingFigure.id ? { ...f, scale: sc } : f,
+                        ),
+                      }));
+                    }}
+                    className="h-1.5 w-28 cursor-pointer accent-[#ffb627]"
+                  />
+                  <span className="text-[#ffd166]">
+                    {Math.round((inspectingFigure.scale || 1) * 100)}%
+                  </span>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = inspectingFigure.id;
+                    const name = inspectingFigure.name;
+                    setInspectingFigureId(null);
+                    setRoom((prev) => ({
+                      ...prev,
+                      actionFigures: prev.actionFigures.filter((f) => f.id !== id),
+                    }));
+                    setRoomToast(`Action Figure “${name}” removido do quarto.`);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-200 ring-1 ring-rose-400/30 hover:bg-rose-500/35"
+                >
+                  <Trash2 size={12} /> Remover
+                </button>
+              </div>
+            </div>
+          </>
         )}
 
         {/* HUD FLUTUANTE DO MODO "NA MÃO EM PRIMEIRA PESSOA" (sobre a própria cena Three.js!) */}
@@ -2780,6 +2961,7 @@ export function RoomShelf3D({
         {/* CONTROLES MOBILE TWIN-STICK (somente celular/touch!): Alavanca Esq. Anda + Alavanca Dir. Gira/Olha + Altura */}
         {isTouchMobile &&
           !inspectingItem &&
+          !inspectingFigure &&
           !shelfDialog &&
           !posterDialog &&
           !figureDialog &&
@@ -3932,16 +4114,58 @@ export function RoomShelf3D({
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  <textarea
-                    rows={3}
-                    autoFocus
-                    value={figurePrompt}
-                    onChange={(e) => setFigurePrompt(e.target.value)}
-                    placeholder="Qual Action Figure 3D você quer criar? Ex.: Cloud Strife com Buster Sword, Goku Super Saiyajin, Kratos com machado, Sonic, Pikachu..."
-                    className="w-full resize-none rounded-xl border border-amber-400/30 bg-black/35 px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
-                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={figurePrompt}
+                      onChange={(e) => setFigurePrompt(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void handleSearchFigureImages();
+                      }}
+                      placeholder="Ex.: Agumon, Cloud Strife, Kratos, Goku, Sonic, Pikachu..."
+                      className="min-w-0 flex-1 rounded-xl border border-amber-400/30 bg-black/35 px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
+                    />
+                    <button
+                      type="button"
+                      disabled={figureSearching}
+                      onClick={() => void handleSearchFigureImages()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-sky-400 px-3 py-2 text-xs font-extrabold text-[#0b1326] disabled:opacity-60"
+                    >
+                      <Globe size={13} />
+                      {figureSearching ? "Buscando..." : "Procurar"}
+                    </button>
+                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  {/* Resultados de imagens encontradas na internet pra virar Action Figure 3D recortado! */}
+                  {figureWebResults.length > 0 && (
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-bold text-white/65">
+                        Escolha a imagem (fundo recortado automaticamente pro 3D!):
+                      </p>
+                      <div className="grid max-h-44 grid-cols-4 gap-1.5 overflow-y-auto pr-1">
+                        {figureWebResults.map((r) => (
+                          <button
+                            key={r.url}
+                            type="button"
+                            disabled={figureProcessingImg}
+                            onClick={() => void handlePickFigureWebImage(r.url)}
+                            className="aspect-square overflow-hidden rounded-lg bg-white/10 p-0.5 ring-2 ring-transparent transition hover:ring-amber-400"
+                          >
+                            <img
+                              src={r.url}
+                              alt={r.label}
+                              className="h-full w-full rounded object-contain"
+                              referrerPolicy="no-referrer"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Upload do PC/celular ou link direto da imagem */}
+                  <div className="space-y-1.5 rounded-xl bg-white/5 p-2.5">
                     <input
                       ref={figureFileRef}
                       type="file"
@@ -3951,32 +4175,76 @@ export function RoomShelf3D({
                     />
                     <button
                       type="button"
+                      disabled={figureProcessingImg}
                       onClick={() => figureFileRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold text-white/90 hover:bg-white/18"
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-white/25 bg-black/25 py-2 text-xs font-bold text-white/90 hover:border-amber-400"
                     >
-                      <ImagePlus size={13} /> Enviar foto de referência (opcional)
+                      <ImagePlus size={14} /> Enviar foto do PC ou celular
                     </button>
-                    {figureRefPreview && (
-                      <div className="flex items-center gap-1.5">
-                        <img
-                          src={figureRefPreview}
-                          alt="Referência"
-                          className="h-8 w-8 rounded-lg object-cover ring-1 ring-amber-400/60"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFigureRefB64(null);
-                            setFigureRefMime(null);
-                            setFigureRefPreview(null);
-                          }}
-                          className="text-[11px] font-bold text-rose-300 hover:underline"
-                        >
-                          Limpar
-                        </button>
-                      </div>
-                    )}
+                    <div className="flex gap-1.5">
+                      <input
+                        type="url"
+                        value={figureLinkInput}
+                        onChange={(e) => setFigureLinkInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") void handleFigureUrlImport();
+                        }}
+                        placeholder="Ou cola o link (URL) da imagem aqui..."
+                        className="min-w-0 flex-1 rounded-xl border border-white/15 bg-black/35 px-2.5 py-1.5 text-xs text-white outline-none focus:border-amber-400"
+                      />
+                      <button
+                        type="button"
+                        disabled={!figureLinkInput.trim() || figureProcessingImg}
+                        onClick={() => void handleFigureUrlImport()}
+                        className="shrink-0 rounded-xl bg-white/12 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-white/20 disabled:opacity-45"
+                      >
+                        Usar link
+                      </button>
+                    </div>
                   </div>
+
+                  {/* Prévia do recorte 3D + Plaquinha do pedestal + Cor da base */}
+                  {figureProcessingImg && (
+                    <p className="text-center text-xs font-bold text-amber-300">
+                      Recortando fundo e preparando efeito 3D...
+                    </p>
+                  )}
+
+                  {figureCutoutUrl && !figureProcessingImg && (
+                    <div className="flex items-center gap-3 rounded-2xl bg-amber-500/12 p-2.5 ring-1 ring-amber-400/40">
+                      <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-[#0e1018] p-1 ring-1 ring-white/15">
+                        <img
+                          src={figureCutoutUrl}
+                          alt="Prévia do Action Figure 3D"
+                          className="h-full w-full object-contain"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <input
+                          type="text"
+                          maxLength={18}
+                          value={figurePlaqueInput}
+                          onChange={(e) => setFigurePlaqueInput(e.target.value)}
+                          placeholder="Nome na plaquinha do pedestal"
+                          className="w-full rounded-lg border border-white/15 bg-black/40 px-2 py-1 text-xs font-bold text-amber-200 uppercase outline-none focus:border-amber-400"
+                        />
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] text-white/65">Aro base:</span>
+                          {ROOM_LEDS.map((led) => (
+                            <button
+                              key={led.key}
+                              type="button"
+                              onClick={() => setFigureAccentColor(led.color)}
+                              className={`h-4 w-4 rounded-full ${
+                                figureAccentColor === led.color ? "scale-115 ring-2 ring-white" : "opacity-70"
+                              }`}
+                              style={{ backgroundColor: led.color }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {figureError && (
                     <p className="text-[11px] font-semibold text-amber-300">{figureError}</p>
@@ -3984,14 +4252,12 @@ export function RoomShelf3D({
 
                   <button
                     type="button"
-                    disabled={figureGenerating}
-                    onClick={() => void handleGenerateActionFigureAI()}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ffb627] py-2.5 text-xs font-extrabold text-[#141a38] shadow-lg disabled:opacity-60"
+                    disabled={!figureCutoutUrl || figureProcessingImg}
+                    onClick={handleConfirmCreateFigure}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ffb627] py-2.5 text-xs font-extrabold text-[#141a38] shadow-lg disabled:opacity-45"
                   >
                     <Sparkles size={14} />
-                    {figureGenerating
-                      ? "Gemini IA esculpindo seu Action Figure 3D..."
-                      : "Criar Action Figure 3D e escolher onde colocar"}
+                    Criar Action Figure 3D e escolher onde colocar
                   </button>
 
                   {!room.actionFigures.some((f) => f.preset === "agumon") && (

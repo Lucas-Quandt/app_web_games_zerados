@@ -1,5 +1,224 @@
 import * as THREE from "three";
-import type { ActionFigureItem, ActionFigurePart3D } from "./roomShelfStore";
+import agumonSourceImg from "./assets/agumon-figure.webp";
+import type { ActionFigureItem } from "./roomShelfStore";
+
+/**
+ * Remove fundo sólido (branco, preto ou cor uniforme nas bordas) via flood-fill,
+ * alinha os pés exatamente na base inferior do canvas (pra encostar firme no pedestal!)
+ * e devolve um canvas transparente em alta definição (512×512) pronto pra extrusão 3D!
+ */
+export function createAlignedCutoutCanvas(
+  img: HTMLImageElement,
+  targetSize = 512,
+): { canvas: HTMLCanvasElement; aspect: number } {
+  const workMax = 256;
+  const srcW = Math.max(1, img.naturalWidth || img.width);
+  const srcH = Math.max(1, img.naturalHeight || img.height);
+  const sc = Math.min(1, workMax / Math.max(srcW, srcH));
+  const w = Math.max(24, Math.round(srcW * sc));
+  const h = Math.max(24, Math.round(srcH * sc));
+
+  const work = document.createElement("canvas");
+  work.width = w;
+  work.height = h;
+  const wctx = work.getContext("2d", { willReadFrequently: true })!;
+  wctx.clearRect(0, 0, w, h);
+  wctx.drawImage(img, 0, 0, w, h);
+
+  const imgData = wctx.getImageData(0, 0, w, h);
+  const data = imgData.data;
+
+  // Verifica transparência ou cor uniforme nas bordas
+  let borderTrans = 0;
+  let borderTotal = 0;
+  let bgR = 0;
+  let bgG = 0;
+  let bgB = 0;
+  let bgCount = 0;
+
+  const sampleBorder = (x: number, y: number) => {
+    const idx = (y * w + x) * 4;
+    borderTotal++;
+    if ((data[idx + 3] ?? 255) < 180) {
+      borderTrans++;
+    } else {
+      bgR += data[idx] ?? 0;
+      bgG += data[idx + 1] ?? 0;
+      bgB += data[idx + 2] ?? 0;
+      bgCount++;
+    }
+  };
+
+  for (let x = 0; x < w; x++) {
+    sampleBorder(x, 0);
+    sampleBorder(x, h - 1);
+  }
+  for (let y = 1; y < h - 1; y++) {
+    sampleBorder(0, y);
+    sampleBorder(w - 1, y);
+  }
+
+  const alreadyTransparent = borderTrans / Math.max(1, borderTotal) > 0.25;
+  if (!alreadyTransparent && bgCount > 0) {
+    const avgR = bgR / bgCount;
+    const avgG = bgG / bgCount;
+    const avgB = bgB / bgCount;
+    let uniform = 0;
+    const checkU = (x: number, y: number) => {
+      const idx = (y * w + x) * 4;
+      const d =
+        Math.abs((data[idx] ?? 0) - avgR) +
+        Math.abs((data[idx + 1] ?? 0) - avgG) +
+        Math.abs((data[idx + 2] ?? 0) - avgB);
+      if (d < 95) uniform++;
+    };
+    for (let x = 0; x < w; x++) {
+      checkU(x, 0);
+      checkU(x, h - 1);
+    }
+    for (let y = 1; y < h - 1; y++) {
+      checkU(0, y);
+      checkU(w - 1, y);
+    }
+
+    if (uniform / Math.max(1, borderTotal) > 0.5) {
+      const visited = new Uint8Array(w * h);
+      const queue = new Int32Array(w * h);
+      let qHead = 0;
+      let qTail = 0;
+
+      const isBg = (p: number) => {
+        const idx = p * 4;
+        if ((data[idx + 3] ?? 255) < 40) return true;
+        const dr = (data[idx] ?? 0) - avgR;
+        const dg = (data[idx + 1] ?? 0) - avgG;
+        const db = (data[idx + 2] ?? 0) - avgB;
+        return dr * dr + dg * dg + db * db <= 44 * 44 * 3;
+      };
+
+      const enqueue = (x: number, y: number) => {
+        const p = y * w + x;
+        if (visited[p] || !isBg(p)) return;
+        visited[p] = 1;
+        queue[qTail++] = p;
+      };
+
+      for (let x = 0; x < w; x++) {
+        enqueue(x, 0);
+        enqueue(x, h - 1);
+      }
+      for (let y = 1; y < h - 1; y++) {
+        enqueue(0, y);
+        enqueue(w - 1, y);
+      }
+
+      while (qHead < qTail) {
+        const p = queue[qHead++]!;
+        const x = p % w;
+        const y = (p - x) / w;
+        data[p * 4 + 3] = 0;
+        if (x > 0) enqueue(x - 1, y);
+        if (x + 1 < w) enqueue(x + 1, y);
+        if (y > 0) enqueue(x, y - 1);
+        if (y + 1 < h) enqueue(x, y + 1);
+      }
+
+      // Remove halo branco/suave de 1px ao redor do recorte pra bordas super limpas
+      const alphaCopy = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) alphaCopy[i] = data[i * 4 + 3] ?? 0;
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const p = y * w + x;
+          if ((alphaCopy[p] ?? 0) === 0) continue;
+          const touchesTrans =
+            (alphaCopy[p - 1] ?? 255) === 0 ||
+            (alphaCopy[p + 1] ?? 255) === 0 ||
+            (alphaCopy[p - w] ?? 255) === 0 ||
+            (alphaCopy[p + w] ?? 255) === 0;
+          if (touchesTrans) {
+            const idx = p * 4;
+            const dr = (data[idx] ?? 0) - avgR;
+            const dg = (data[idx + 1] ?? 0) - avgG;
+            const db = (data[idx + 2] ?? 0) - avgB;
+            if (dr * dr + dg * dg + db * db <= 68 * 68 * 3) {
+              data[idx + 3] = 0;
+            }
+          }
+        }
+      }
+
+      wctx.putImageData(imgData, 0, 0);
+    }
+  }
+
+  // Encontra o bounding box da figura recortada
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if ((data[(y * w + x) * 4 + 3] ?? 0) > 60) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) {
+    minX = 0;
+    minY = 0;
+    maxX = w - 1;
+    maxY = h - 1;
+  }
+
+  const cropW = maxX - minX + 1;
+  const cropH = maxY - minY + 1;
+  const aspect = Math.max(0.45, Math.min(1.65, cropW / cropH));
+
+  // Desenha em alta definição (512px) mantendo os pés alinhados no rodapé!
+  const out = document.createElement("canvas");
+  out.width = targetSize;
+  out.height = targetSize;
+  const octx = out.getContext("2d")!;
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = "high";
+  octx.clearRect(0, 0, targetSize, targetSize);
+
+  // Recorta com pequena folga lateral/topo, mas encostado na base (bottom = targetSize - 4)
+  const padX = Math.round(targetSize * 0.04);
+  const padTop = Math.round(targetSize * 0.04);
+  const innerW = targetSize - padX * 2;
+  const innerH = targetSize - padTop - 4;
+  const fit = Math.min(innerW / cropW, innerH / cropH);
+  const drawW = Math.max(1, Math.round(cropW * fit));
+  const drawH = Math.max(1, Math.round(cropH * fit));
+  const dx = Math.round((targetSize - drawW) / 2);
+  const dy = targetSize - 4 - drawH;
+
+  // Se a imagem original tinha resolução maior, usa ela mascarada pelo recorte pra máxima nitidez!
+  const maskCanvas = document.createElement("canvas");
+  maskCanvas.width = targetSize;
+  maskCanvas.height = targetSize;
+  const mctx = maskCanvas.getContext("2d")!;
+  mctx.imageSmoothingEnabled = true;
+  mctx.imageSmoothingQuality = "high";
+  mctx.drawImage(work, minX, minY, cropW, cropH, dx, dy, drawW, drawH);
+
+  // Desenha a imagem original nítida na mesma posição e aplica o recorte como máscara
+  const srcMinX = (minX / w) * srcW;
+  const srcMinY = (minY / h) * srcH;
+  const srcCropW = (cropW / w) * srcW;
+  const srcCropH = (cropH / h) * srcH;
+
+  octx.drawImage(img, srcMinX, srcMinY, srcCropW, srcCropH, dx, dy, drawW, drawH);
+  octx.globalCompositeOperation = "destination-in";
+  octx.drawImage(maskCanvas, 0, 0);
+  octx.globalCompositeOperation = "source-over";
+
+  return { canvas: out, aspect };
+}
 
 function createPlaqueTexture(text: string, accentHex: string): THREE.CanvasTexture {
   const c = document.createElement("canvas");
@@ -13,7 +232,6 @@ function createPlaqueTexture(text: string, accentHex: string): THREE.CanvasTextu
   ctx.lineWidth = 8;
   ctx.strokeRect(8, 8, 496, 112);
 
-  // Parafusinhos metálicos nos cantos
   ctx.fillStyle = accentHex || "#f59e0b";
   for (const sx of [28, 484]) {
     ctx.beginPath();
@@ -43,14 +261,14 @@ function addCollectorBase(
   figure: ActionFigureItem,
   disposables: Array<{ dispose: () => void }>,
 ): number {
-  const baseH = 0.018;
-  const baseR = 0.088;
+  const baseH = 0.022;
+  const baseR = 0.1;
 
-  const baseGeo = new THREE.CylinderGeometry(baseR * 0.94, baseR, baseH, 32);
+  const baseGeo = new THREE.CylinderGeometry(baseR * 0.92, baseR, baseH, 36);
   const baseMat = new THREE.MeshStandardMaterial({
     color: figure.baseColor || "#141720",
-    roughness: 0.32,
-    metalness: 0.35,
+    roughness: 0.28,
+    metalness: 0.42,
   });
   const baseMesh = new THREE.Mesh(baseGeo, baseMat);
   baseMesh.position.y = baseH / 2;
@@ -58,26 +276,38 @@ function addCollectorBase(
   baseMesh.receiveShadow = true;
   root.add(baseMesh);
 
-  // Aro de destaque metálico/luminoso na base
-  const ringGeo = new THREE.TorusGeometry(baseR * 0.95, 0.0032, 10, 36);
+  // Degrau superior sutil estilo estatueta Bandai / First 4 Figures
+  const stepGeo = new THREE.CylinderGeometry(baseR * 0.78, baseR * 0.84, 0.008, 36);
+  const stepMat = new THREE.MeshStandardMaterial({
+    color: 0x1e2230,
+    roughness: 0.22,
+    metalness: 0.5,
+  });
+  const stepMesh = new THREE.Mesh(stepGeo, stepMat);
+  stepMesh.position.y = baseH + 0.004;
+  stepMesh.receiveShadow = true;
+  root.add(stepMesh);
+
+  // Aro metálico luminoso na borda do pedestal
+  const ringGeo = new THREE.TorusGeometry(baseR * 0.93, 0.0034, 10, 40);
   ringGeo.rotateX(Math.PI / 2);
   const ringMat = new THREE.MeshStandardMaterial({
     color: figure.accentColor || "#f59e0b",
     emissive: new THREE.Color(figure.accentColor || "#f59e0b"),
-    emissiveIntensity: 0.35,
-    roughness: 0.25,
-    metalness: 0.7,
+    emissiveIntensity: 0.42,
+    roughness: 0.24,
+    metalness: 0.72,
   });
   const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-  ringMesh.position.y = baseH - 0.002;
+  ringMesh.position.y = baseH - 0.001;
   root.add(ringMesh);
 
   // Plaquinha frontal de colecionador
   const plaqueTex = createPlaqueTexture(figure.plaqueText || figure.name, figure.accentColor);
-  const plaqueGeo = new THREE.BoxGeometry(0.086, 0.018, 0.005);
+  const plaqueGeo = new THREE.BoxGeometry(0.096, 0.02, 0.005);
   const plaqueFrontMat = new THREE.MeshStandardMaterial({
     map: plaqueTex,
-    roughness: 0.3,
+    roughness: 0.28,
     metalness: 0.45,
   });
   const plaqueSideMat = new THREE.MeshStandardMaterial({
@@ -97,391 +327,189 @@ function addCollectorBase(
   plaque.rotation.x = -0.22;
   root.add(plaque);
 
-  disposables.push(baseGeo, baseMat, ringGeo, ringMat, plaqueTex, plaqueGeo, plaqueFrontMat, plaqueSideMat);
-  return baseH;
+  disposables.push(
+    baseGeo,
+    baseMat,
+    stepGeo,
+    stepMat,
+    ringGeo,
+    ringMat,
+    plaqueTex,
+    plaqueGeo,
+    plaqueFrontMat,
+    plaqueSideMat,
+  );
+  return baseH + 0.008;
 }
 
 /**
- * Escultura 3D realista de colecionador do Agumon (Digimon) em PVC/resina acetinada,
- * com focinho T-Rex, olhos verdes expressivos com brilho, garras brancas afiadas,
- * cauda segmentada e base colecionável com plaquinha "AGUMON"!
+ * Extrusão 3D real da silhueta da imagem (exatamente no estilo dos bonequinhos 3D dos cards!):
+ * - Gera as paredes laterais 3D seguindo cada contorno colorido da imagem (profundidade sólida!)
+ * - Aplica a arte HD na frente e no verso espelhado com iluminação PBR real e sombra!
  */
-function buildAgumonSculpt(
+function populateExtrudedCutout3D(
+  holder: THREE.Group,
+  cutoutCanvas: HTMLCanvasElement,
+  figureId: string,
   baseTopY: number,
+  maxAniso: number,
   disposables: Array<{ dispose: () => void }>,
-): THREE.Group {
-  const g = new THREE.Group();
-  g.position.y = baseTopY;
+) {
+  while (holder.children.length > 0) {
+    holder.remove(holder.children[0]!);
+  }
 
-  const skinMat = new THREE.MeshStandardMaterial({
-    color: 0xf79b1e,
-    roughness: 0.38,
-    metalness: 0.05,
-  });
-  const skinDarkMat = new THREE.MeshStandardMaterial({
-    color: 0xe07e0e,
-    roughness: 0.42,
-    metalness: 0.05,
-  });
-  const bellyMat = new THREE.MeshStandardMaterial({
-    color: 0xffbc49,
-    roughness: 0.42,
-    metalness: 0.03,
-  });
-  const clawMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fafc,
-    roughness: 0.18,
-    metalness: 0.12,
-  });
-  const scleraMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.15,
-    metalness: 0.05,
-  });
-  const irisMat = new THREE.MeshStandardMaterial({
-    color: 0x16a34a,
-    emissive: 0x0b5e28,
-    emissiveIntensity: 0.32,
-    roughness: 0.12,
-    metalness: 0.1,
-  });
-  const pupilMat = new THREE.MeshStandardMaterial({
-    color: 0x080a0d,
-    roughness: 0.1,
-  });
-  const nostrilMat = new THREE.MeshStandardMaterial({
-    color: 0x5c2a06,
-    roughness: 0.7,
-  });
-  disposables.push(
-    skinMat,
-    skinDarkMat,
-    bellyMat,
-    clawMat,
-    scleraMat,
-    irisMat,
-    pupilMat,
-    nostrilMat,
-  );
+  const figSize = 0.245; // Altura total ~24.5cm virtuais em cima do pedestal!
+  const halfSpan = figSize / 2;
+  const halfZ = 0.011; // Espessura 3D real (~2.2cm de relevo colecionável suave e nítido!)
 
-  const addMesh = (
-    geo: THREE.BufferGeometry,
-    mat: THREE.Material,
-    pos: [number, number, number],
-    scale: [number, number, number] = [1, 1, 1],
-    rot: [number, number, number] = [0, 0, 0],
-    parent: THREE.Object3D = g,
+  // 1. Amostra a grade fina (112×112) pra extrudar as paredes laterais 3D super lisas seguindo a silhueta!
+  const grid = 112;
+  const sampleCanvas = document.createElement("canvas");
+  sampleCanvas.width = grid;
+  sampleCanvas.height = grid;
+  const sctx = sampleCanvas.getContext("2d", { willReadFrequently: true })!;
+  sctx.clearRect(0, 0, grid, grid);
+  sctx.drawImage(cutoutCanvas, 0, 0, grid, grid);
+  const px = sctx.getImageData(0, 0, grid, grid).data;
+
+  const opaque = (x: number, y: number) =>
+    x >= 0 && y >= 0 && x < grid && y < grid && (px[(y * grid + x) * 4 + 3] ?? 0) > 135;
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+
+  const pushQuad = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+    d: [number, number, number],
+    n: [number, number, number],
+    col: [number, number, number],
   ) => {
-    disposables.push(geo);
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(pos[0], pos[1], pos[2]);
-    m.scale.set(scale[0], scale[1], scale[2]);
-    m.rotation.set(rot[0], rot[1], rot[2]);
-    m.castShadow = true;
-    m.receiveShadow = true;
-    parent.add(m);
-    return m;
+    const verts = [a, b, c, a, c, d];
+    for (const v of verts) {
+      positions.push(v[0], v[1], v[2]);
+      normals.push(n[0], n[1], n[2]);
+      colors.push(col[0], col[1], col[2]);
+    }
   };
 
-  // --- PERNAS MUSCULOSAS E PÉS COM 3 GARRAS CADA ---
-  for (const side of [-1, 1]) {
-    // Coxa robusta inclinada
-    addMesh(
-      new THREE.SphereGeometry(0.032, 20, 16),
-      skinMat,
-      [side * 0.036, 0.068, -0.002],
-      [0.88, 1.15, 1.05],
-      [0.14, 0, side * -0.1],
-    );
-    // Canela / tornozelo
-    addMesh(
-      new THREE.CylinderGeometry(0.017, 0.02, 0.044, 16),
-      skinMat,
-      [side * 0.039, 0.034, 0.006],
-      [1, 1, 1],
-      [0.08, 0, 0],
-    );
-    // Pé firme na base
-    addMesh(
-      new THREE.SphereGeometry(0.025, 18, 14),
-      skinMat,
-      [side * 0.04, 0.014, 0.022],
-      [1.08, 0.56, 1.38],
-      [0, side * 0.14, 0],
-    );
-    // 3 garras brancas afiadas no pé
-    for (const cIdx of [-1, 0, 1]) {
-      addMesh(
-        new THREE.ConeGeometry(0.0062, 0.022, 10),
-        clawMat,
-        [side * 0.04 + cIdx * 0.013, 0.01, 0.052 - Math.abs(cIdx) * 0.005],
-        [1, 1, 1],
-        [Math.PI / 2.25, 0, -cIdx * 0.16],
-      );
-    }
-  }
+  const cell = figSize / grid;
+  const centerY = baseTopY + halfSpan - 0.002;
 
-  // --- TRONCO & BARRIGA DE DINOSSAURO ---
-  addMesh(
-    new THREE.SphereGeometry(0.054, 24, 20),
-    skinMat,
-    [0, 0.108, -0.004],
-    [0.98, 1.18, 0.94],
-    [0.1, 0, 0],
-  );
-  // Peito/barriga levemente mais clara
-  addMesh(
-    new THREE.SphereGeometry(0.044, 20, 16),
-    bellyMat,
-    [0, 0.102, 0.022],
-    [0.88, 1.08, 0.72],
-    [0.08, 0, 0],
-  );
-  // Pescoço curto musculoso
-  addMesh(
-    new THREE.CylinderGeometry(0.026, 0.032, 0.034, 18),
-    skinMat,
-    [0, 0.162, 0.008],
-    [1, 1, 1],
-    [0.16, 0, 0],
-  );
+  const sampleInwardColor = (x: number, y: number, ix: number, iy: number): [number, number, number] => {
+    const sx = opaque(x + ix, y + iy) ? x + ix : x;
+    const sy = opaque(x + ix, y + iy) ? y + iy : y;
+    const idx = (sy * grid + sx) * 4;
+    // Escurece sutilmente a lateral pro relevo 3D ter volume limpo sem manchas brancas de borda
+    return [
+      Math.pow(((px[idx] ?? 180) / 255) * 0.72, 2.2),
+      Math.pow(((px[idx + 1] ?? 180) / 255) * 0.72, 2.2),
+      Math.pow(((px[idx + 2] ?? 180) / 255) * 0.72, 2.2),
+    ];
+  };
 
-  // --- CAUDA CÔNICA SEGMENTADA (silhueta clássica do Agumon!) ---
-  addMesh(
-    new THREE.SphereGeometry(0.032, 18, 14),
-    skinMat,
-    [0, 0.068, -0.048],
-    [0.88, 0.85, 1.25],
-    [-0.22, 0, 0],
-  );
-  addMesh(
-    new THREE.SphereGeometry(0.024, 16, 12),
-    skinMat,
-    [0, 0.058, -0.082],
-    [0.85, 0.82, 1.3],
-    [-0.12, 0, 0],
-  );
-  addMesh(
-    new THREE.ConeGeometry(0.019, 0.062, 16),
-    skinDarkMat,
-    [0, 0.056, -0.122],
-    [0.92, 1, 0.92],
-    [-Math.PI / 2 + 0.16, 0, 0],
-  );
+  for (let y = 0; y < grid; y++) {
+    for (let x = 0; x < grid; x++) {
+      if (!opaque(x, y)) continue;
+      const x0 = -halfSpan + x * cell;
+      const x1 = x0 + cell;
+      const y1 = centerY + halfSpan - y * cell;
+      const y0 = y1 - cell;
 
-  // --- BRAÇOS FORTES EM POSE DE AÇÃO + 3 GARRAS LONGAS POR MÃO ---
-  for (const side of [-1, 1]) {
-    const arm = new THREE.Group();
-    arm.position.set(side * 0.047, 0.138, 0.008);
-    arm.rotation.set(-0.22, side * 0.16, side * -0.34);
-    g.add(arm);
-
-    // Ombro integrado
-    addMesh(new THREE.SphereGeometry(0.017, 14, 12), skinMat, [0, 0, 0], [0.95, 1.05, 0.95], [0, 0, 0], arm);
-    // Antebraço musculoso de dinossauro (mais comprido, estilo Agumon!)
-    addMesh(
-      new THREE.CapsuleGeometry(0.013, 0.036, 8, 14),
-      skinMat,
-      [side * 0.008, -0.025, 0.022],
-      [1, 1, 1],
-      [0.78, 0, side * -0.18],
-      arm,
-    );
-    // Mão grande de Agumon
-    addMesh(
-      new THREE.SphereGeometry(0.0185, 16, 14),
-      skinMat,
-      [side * 0.013, -0.039, 0.044],
-      [1.05, 0.85, 1.15],
-      [0, 0, 0],
-      arm,
-    );
-    // 3 garras brancas bem definidas e afiadas por mão
-    for (const cIdx of [-1, 0, 1]) {
-      addMesh(
-        new THREE.ConeGeometry(0.0048, 0.024, 10),
-        clawMat,
-        [side * 0.013 + cIdx * 0.01, -0.041 + (cIdx === 0 ? 0.003 : 0), 0.064],
-        [1, 1, 1],
-        [Math.PI / 2.08, 0, -cIdx * 0.22],
-        arm,
-      );
-    }
-  }
-
-  // --- CABEÇA ICÔNICA T-REX DO AGUMON (OLHOS VERDES BEM VISÍVEIS DE FRENTE E 3/4!) ---
-  const head = new THREE.Group();
-  head.position.set(0, 0.206, 0.015);
-  head.rotation.set(0.05, 0.04, 0);
-  g.add(head);
-
-  // Crânio principal arredondado
-  addMesh(
-    new THREE.SphereGeometry(0.043, 24, 20),
-    skinMat,
-    [0, 0.008, -0.004],
-    [1.02, 1.0, 1.04],
-    [0, 0, 0],
-    head,
-  );
-  // Focinho T-Rex mais alongado e levemente mais estreito pra deixar os olhos brilhando acima!
-  addMesh(
-    new THREE.SphereGeometry(0.033, 24, 18),
-    skinMat,
-    [0, -0.005, 0.038],
-    [1.04, 0.68, 1.24],
-    [0.05, 0, 0],
-    head,
-  );
-  // Mandíbula inferior encaixada sob o focinho
-  addMesh(
-    new THREE.SphereGeometry(0.028, 20, 14),
-    skinDarkMat,
-    [0, -0.022, 0.032],
-    [0.98, 0.44, 1.12],
-    [0.04, 0, 0],
-    head,
-  );
-  // 2 narinas discretas na ponta superior do focinho + presinhas laterais
-  for (const side of [-1, 1]) {
-    addMesh(
-      new THREE.SphereGeometry(0.0034, 10, 8),
-      nostrilMat,
-      [side * 0.011, 0.007, 0.074],
-      [0.85, 0.6, 0.45],
-      [0, side * 0.25, 0],
-      head,
-    );
-    addMesh(
-      new THREE.ConeGeometry(0.0028, 0.0085, 8),
-      clawMat,
-      [side * 0.02, -0.017, 0.054],
-      [1, 1, 1],
-      [Math.PI, 0, 0],
-      head,
-    );
-  }
-
-  // OLHOS VERDE-ESMERALDA GRANDES, EXPRESSIVOS E VOLTADOS PRA FRENTE (+Z)!
-  for (const side of [-1, 1]) {
-    // Arcada supraorbital (acima dos olhos, dando o olhar corajoso e determinado do Agumon!)
-    addMesh(
-      new THREE.SphereGeometry(0.0155, 16, 12),
-      skinMat,
-      [side * 0.022, 0.036, 0.023],
-      [1.05, 0.46, 1.05],
-      [0.2, side * 0.22, side * 0.26],
-      head,
-    );
-    // Esclera branca bem visível de frente
-    addMesh(
-      new THREE.SphereGeometry(0.0155, 20, 16),
-      scleraMat,
-      [side * 0.0235, 0.02, 0.027],
-      [0.78, 1.08, 0.72],
-      [0, side * 0.24, 0],
-      head,
-    );
-    // Íris verde-esmeralda vibrante estilo anime Digimon!
-    addMesh(
-      new THREE.SphereGeometry(0.0115, 18, 14),
-      irisMat,
-      [side * 0.025, 0.0195, 0.0335],
-      [0.72, 0.98, 0.55],
-      [0, side * 0.24, 0],
-      head,
-    );
-    // Pupila preta nítida
-    addMesh(
-      new THREE.SphereGeometry(0.0068, 14, 12),
-      pupilMat,
-      [side * 0.0258, 0.0195, 0.0372],
-      [0.62, 0.92, 0.42],
-      [0, side * 0.24, 0],
-      head,
-    );
-    // Brilho especular duplo (catchlight de estatueta colecionável!)
-    addMesh(
-      new THREE.SphereGeometry(0.0032, 10, 8),
-      scleraMat,
-      [side * 0.023, 0.0245, 0.0392],
-      [0.8, 0.85, 0.5],
-      [0, 0, 0],
-      head,
-    );
-  }
-
-  return g;
-}
-
-/** Constrói qualquer Action Figure 3D personalizado a partir das peças esculpidas pela Gemini IA! */
-function buildCustomPartsSculpt(
-  parts: ActionFigurePart3D[],
-  baseTopY: number,
-  disposables: Array<{ dispose: () => void }>,
-): THREE.Group {
-  const g = new THREE.Group();
-  g.position.y = baseTopY;
-  const UNIT_H = 0.245;
-
-  for (const part of parts) {
-    const [sx, sy, sz] = part.s;
-    let geo: THREE.BufferGeometry;
-    switch (part.shape) {
-      case "box":
-        geo = new THREE.BoxGeometry(sx * UNIT_H, sy * UNIT_H, sz * UNIT_H);
-        break;
-      case "cylinder":
-        geo = new THREE.CylinderGeometry(
-          (sx * UNIT_H) / 2,
-          (sz * UNIT_H) / 2,
-          sy * UNIT_H,
-          18,
-        );
-        break;
-      case "cone":
-        geo = new THREE.ConeGeometry((sx * UNIT_H) / 2, sy * UNIT_H, 16);
-        break;
-      case "torus":
-        geo = new THREE.TorusGeometry((sx * UNIT_H) / 2, Math.max(0.003, (sy * UNIT_H) / 4), 10, 24);
-        break;
-      case "capsule": {
-        const r = Math.max(0.004, (Math.min(sx, sz) * UNIT_H) / 2);
-        const len = Math.max(0.004, sy * UNIT_H - r * 2);
-        geo = new THREE.CapsuleGeometry(r, len, 8, 14);
-        break;
+      if (!opaque(x - 1, y)) {
+        pushQuad([x0, y0, -halfZ], [x0, y0, halfZ], [x0, y1, halfZ], [x0, y1, -halfZ], [-1, 0, 0], sampleInwardColor(x, y, 1, 0));
       }
-      case "sphere":
-      default:
-        geo = new THREE.SphereGeometry(0.5 * UNIT_H, 18, 14);
-        geo.scale(sx, sy, sz);
-        break;
+      if (!opaque(x + 1, y)) {
+        pushQuad([x1, y0, halfZ], [x1, y0, -halfZ], [x1, y1, -halfZ], [x1, y1, halfZ], [1, 0, 0], sampleInwardColor(x, y, -1, 0));
+      }
+      if (!opaque(x, y - 1)) {
+        pushQuad([x0, y1, halfZ], [x1, y1, halfZ], [x1, y1, -halfZ], [x0, y1, -halfZ], [0, 1, 0], sampleInwardColor(x, y, 0, 1));
+      }
+      if (!opaque(x, y + 1)) {
+        pushQuad([x0, y0, -halfZ], [x1, y0, -halfZ], [x1, y0, halfZ], [x0, y0, halfZ], [0, -1, 0], sampleInwardColor(x, y, 0, -1));
+      }
     }
-
-    const mat = new THREE.MeshStandardMaterial({
-      color: part.color || "#f59e0b",
-      roughness: part.roughness ?? 0.38,
-      metalness: part.metalness ?? 0.12,
-      emissive: part.emissive ? new THREE.Color(part.emissive) : new THREE.Color(0x000000),
-      emissiveIntensity: part.emissive ? 0.65 : 0,
-    });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(part.p[0] * UNIT_H, part.p[1] * UNIT_H, part.p[2] * UNIT_H);
-    if (part.r) {
-      mesh.rotation.set(part.r[0], part.r[1], part.r[2]);
-    }
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    g.add(mesh);
-    disposables.push(geo, mat);
   }
 
-  return g;
+  if (positions.length > 0) {
+    const sideGeo = new THREE.BufferGeometry();
+    sideGeo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    sideGeo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+    sideGeo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    const sideMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.34,
+      metalness: 0.08,
+    });
+    const sideMesh = new THREE.Mesh(sideGeo, sideMat);
+    sideMesh.castShadow = true;
+    sideMesh.receiveShadow = true;
+    sideMesh.userData.actionFigureId = figureId;
+    holder.add(sideMesh);
+    disposables.push(sideGeo, sideMat);
+  }
+
+  // 2. Textura HD da frente + verso espelhado (com alphaTest limpo!)
+  const frontTex = new THREE.CanvasTexture(cutoutCanvas);
+  frontTex.colorSpace = THREE.SRGBColorSpace;
+  frontTex.anisotropy = Math.max(1, Math.min(16, maxAniso));
+  frontTex.minFilter = THREE.LinearMipmapLinearFilter;
+  frontTex.magFilter = THREE.LinearFilter;
+
+  const frontGeo = new THREE.PlaneGeometry(figSize, figSize);
+  const frontMat = new THREE.MeshStandardMaterial({
+    map: frontTex,
+    alphaTest: 0.45,
+    transparent: false,
+    roughness: 0.3,
+    metalness: 0.04,
+  });
+  const frontMesh = new THREE.Mesh(frontGeo, frontMat);
+  frontMesh.position.set(0, centerY, halfZ + 0.0005);
+  frontMesh.castShadow = true;
+  frontMesh.receiveShadow = true;
+  frontMesh.userData.actionFigureId = figureId;
+  holder.add(frontMesh);
+
+  // Verso com a mesma imagem espelhada horizontalmente pra fechar o volume 3D perfeito!
+  const backCanvas = document.createElement("canvas");
+  backCanvas.width = cutoutCanvas.width;
+  backCanvas.height = cutoutCanvas.height;
+  const bctx = backCanvas.getContext("2d")!;
+  bctx.translate(backCanvas.width, 0);
+  bctx.scale(-1, 1);
+  bctx.drawImage(cutoutCanvas, 0, 0);
+  const backTex = new THREE.CanvasTexture(backCanvas);
+  backTex.colorSpace = THREE.SRGBColorSpace;
+  backTex.anisotropy = Math.max(1, Math.min(16, maxAniso));
+
+  const backGeo = new THREE.PlaneGeometry(figSize, figSize);
+  const backMat = new THREE.MeshStandardMaterial({
+    map: backTex,
+    alphaTest: 0.45,
+    transparent: false,
+    roughness: 0.36,
+    metalness: 0.04,
+  });
+  const backMesh = new THREE.Mesh(backGeo, backMat);
+  backMesh.position.set(0, centerY, -halfZ - 0.0005);
+  backMesh.rotation.y = Math.PI;
+  backMesh.castShadow = true;
+  backMesh.receiveShadow = true;
+  backMesh.userData.actionFigureId = figureId;
+  holder.add(backMesh);
+
+  disposables.push(frontTex, frontGeo, frontMat, backTex, backGeo, backMat);
 }
 
+/** Constrói um Action Figure 3D em extrusão real a partir da imagem (Agumon oficial ou qualquer imagem escolhida!). */
 export function buildActionFigureGroup(
   figure: ActionFigureItem,
   disposables: Array<{ dispose: () => void }>,
+  maxAniso = 8,
 ): THREE.Group {
   const root = new THREE.Group();
   root.position.set(figure.x, figure.y, figure.z);
@@ -491,16 +519,54 @@ export function buildActionFigureGroup(
 
   const baseTopY = addCollectorBase(root, figure, disposables);
 
-  if (figure.preset === "agumon" || !figure.parts || figure.parts.length === 0) {
-    root.add(buildAgumonSculpt(baseTopY, disposables));
-  } else {
-    root.add(buildCustomPartsSculpt(figure.parts, baseTopY, disposables));
-  }
+  const cutoutHolder = new THREE.Group();
+  root.add(cutoutHolder);
 
-  // Marca todos os meshes filhos com o ID do action figure pra raycast / hover verde / drag!
+  // Placeholder discreto enquanto a imagem carrega (evita piscar vazio)
+  const placeholderGeo = new THREE.BoxGeometry(0.11, 0.2, 0.024);
+  const placeholderMat = new THREE.MeshStandardMaterial({
+    color: figure.accentColor || "#f59e0b",
+    roughness: 0.4,
+    transparent: true,
+    opacity: 0.45,
+  });
+  const placeholder = new THREE.Mesh(placeholderGeo, placeholderMat);
+  placeholder.position.y = baseTopY + 0.1;
+  placeholder.userData.actionFigureId = figure.id;
+  cutoutHolder.add(placeholder);
+  disposables.push(placeholderGeo, placeholderMat);
+
+  const src =
+    figure.imageUrl && figure.imageUrl.trim()
+      ? figure.imageUrl.trim()
+      : agumonSourceImg;
+
+  const img = new Image();
+  if (!src.startsWith("data:") && !src.startsWith("/") && !src.startsWith(".")) {
+    img.crossOrigin = "anonymous";
+  }
+  img.onload = () => {
+    try {
+      const { canvas } = createAlignedCutoutCanvas(img, 512);
+      populateExtrudedCutout3D(
+        cutoutHolder,
+        canvas,
+        figure.id,
+        baseTopY,
+        maxAniso,
+        disposables,
+      );
+    } catch {
+      // mantém placeholder se falhar CORS
+    }
+  };
+  img.src = src;
+
   root.traverse((obj) => {
     obj.userData.actionFigureId = figure.id;
   });
 
   return root;
 }
+
+export { agumonSourceImg };

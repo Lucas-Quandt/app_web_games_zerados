@@ -1903,8 +1903,11 @@ export class RoomThreeController {
     stackLevel: number;
   } | null = null;
 
-  // Modo "Na mão em primeira pessoa"
+  // Modo "Na mão em primeira pessoa" (caixinhas e Action Figures 3D!)
   private inspectingUid: string | null = null;
+  private inspectingFigureId: string | null = null;
+  private figureHandRotX = 0.08;
+  private figureHandRotY = 0.28;
   private handOpen = false;
   private handMediaPulled = false;
   private handPulledDiscIndex = 0;
@@ -1924,6 +1927,7 @@ export class RoomThreeController {
       | "camera"
       | "hand-box"
       | "hand-media"
+      | "hand-figure"
       | "drag-shelf"
       | "drag-divider"
       | "drag-poster"
@@ -3383,7 +3387,7 @@ export class RoomThreeController {
     this.figureRoots.clear();
 
     for (const fig of this.activeFigures) {
-      const grp = buildActionFigureGroup(fig, this.figuresDisposables);
+      const grp = buildActionFigureGroup(fig, this.figuresDisposables, this.maxAniso);
       this.figuresGroup.add(grp);
       this.figureRoots.set(fig.id, grp);
     }
@@ -3820,6 +3824,21 @@ export class RoomThreeController {
     this.handRotY = 0.34;
   }
 
+  public setFigureInspection(figureId: string | null) {
+    this.inspectingFigureId = figureId;
+    this.figureHandRotX = 0.08;
+    this.figureHandRotY = 0.28;
+    if (figureId) {
+      this.inspectingUid = null;
+      this.clearEditableHighlights();
+    }
+  }
+
+  public resetFigureHandRotation() {
+    this.figureHandRotX = 0.08;
+    this.figureHandRotY = 0.28;
+  }
+
   /* ---------------- Raycast e colisão real na prateleira ---------------- */
 
   private updatePointerNdc(clientX: number, clientY: number) {
@@ -4180,6 +4199,18 @@ export class RoomThreeController {
         }
       }
 
+      if (this.inspectingFigureId) {
+        this.camDrag = {
+          pointerId: e.pointerId,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          moved: 0,
+          button: e.button,
+          mode: "hand-figure",
+        };
+        return;
+      }
+
       if (this.inspectingUid) {
         const hit = this.raycastCase();
         if (
@@ -4427,6 +4458,9 @@ export class RoomThreeController {
           const pitchSens = this.isMobile ? 0.0048 : 0.004;
           this.desiredYaw -= dx * yawSens;
           this.desiredPitch = Math.max(-1.22, Math.min(1.22, this.desiredPitch - dy * pitchSens));
+        } else if (this.camDrag.mode === "hand-figure") {
+          this.figureHandRotY += dx * 0.012;
+          this.figureHandRotX = Math.max(-0.95, Math.min(0.95, this.figureHandRotX + dy * 0.009));
         } else if (this.camDrag.mode === "hand-box") {
           this.handRotY += dx * 0.011;
           this.handRotX = Math.max(-1.05, Math.min(1.05, this.handRotX + dy * 0.009));
@@ -4532,7 +4566,7 @@ export class RoomThreeController {
         return;
       }
 
-      if (this.inspectingUid) {
+      if (this.inspectingUid || this.inspectingFigureId) {
         this.hoveredUid = null;
         this.callbacks.onHover?.(null);
         this.clearEditableHighlights();
@@ -4708,7 +4742,7 @@ export class RoomThreeController {
     };
 
     const onWheel = (e: WheelEvent) => {
-      if (this.inspectingUid) return;
+      if (this.inspectingUid || this.inspectingFigureId) return;
       e.preventDefault();
       // Scroll caminha suavemente na direção que o jogador está olhando!
       const step = e.deltaY * 0.0024;
@@ -4862,7 +4896,7 @@ export class RoomThreeController {
     }
 
     // Caminhada livre em primeira pessoa pelo quarto todo (WASD / Setas + Subir/Descer altura!)
-    if (!this.inspectingUid) {
+    if (!this.inspectingUid && !this.inspectingFigureId) {
       const walkSpeed = (this.isMobile ? 2.75 : 2.35) * dt;
       const turnYawSpeed = 2.2 * dt;
       const turnPitchSpeed = 1.55 * dt;
@@ -5072,6 +5106,40 @@ export class RoomThreeController {
         }
         obj.root.position.lerp(pos, damp);
         obj.root.quaternion.slerp(obj.targetQuat, damp);
+      }
+    }
+
+    // Animação suave dos Action Figures 3D (pegar na mão pra girar 360° e devolver pro lugar!)
+    const figDamp = 1 - Math.exp(-dt * 14);
+    for (const fig of this.activeFigures) {
+      const grp = this.figureRoots.get(fig.id);
+      if (!grp || this.draggingFigureId === fig.id) continue;
+      if (this.inspectingFigureId === fig.id) {
+        const handPos = this.camera.position
+          .clone()
+          .addScaledVector(camForward, 0.56)
+          .addScaledVector(camUp, -0.115);
+        const handQuat = this.camera.quaternion
+          .clone()
+          .multiply(
+            new THREE.Quaternion().setFromEuler(
+              new THREE.Euler(this.figureHandRotX, this.figureHandRotY, 0, "YXZ"),
+            ),
+          );
+        grp.position.lerp(handPos, figDamp);
+        grp.quaternion.slerp(handQuat, figDamp);
+        const targetSc = 1.08;
+        grp.scale.lerp(new THREE.Vector3(targetSc, targetSc, targetSc), figDamp);
+      } else {
+        const restPos = new THREE.Vector3(fig.x, fig.y, fig.z);
+        const restQuat = new THREE.Quaternion().setFromAxisAngle(
+          new THREE.Vector3(0, 1, 0),
+          fig.rotY,
+        );
+        const restSc = Math.max(0.55, Math.min(2.2, fig.scale || 1));
+        grp.position.lerp(restPos, figDamp);
+        grp.quaternion.slerp(restQuat, figDamp);
+        grp.scale.lerp(new THREE.Vector3(restSc, restSc, restSc), figDamp);
       }
     }
 

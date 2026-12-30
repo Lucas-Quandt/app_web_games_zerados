@@ -787,7 +787,10 @@ export const supabaseApi = {
     return data;
   },
 
-  async buscarImagensGoogle(query: string): Promise<{
+  async buscarImagensGoogle(
+    query: string,
+    transparentBias = false,
+  ): Promise<{
     results: Array<{ label: string; url: string; source: string }>;
     message: string | null;
   }> {
@@ -795,7 +798,7 @@ export const supabaseApi = {
       results: Array<{ label: string; url: string; source: string }>;
       message: string | null;
     }>("room-ai", {
-      body: { op: "search_google_images", query },
+      body: { op: "search_google_images", query, transparentBias },
     });
     if (error || !data) {
       return {
