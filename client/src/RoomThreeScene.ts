@@ -67,8 +67,16 @@ export interface RoomHoverInfo {
   screenY: number;
 }
 
+export interface RoomEditableHover {
+  kind: "shelf-front" | "shelf-top" | "wall" | "pc" | "label" | "divider" | "poster";
+  label: string;
+  screenX: number;
+  screenY: number;
+}
+
 export interface RoomSceneCallbacks {
   onHover?: (info: RoomHoverInfo | null) => void;
+  onEditableHover?: (info: RoomEditableHover | null) => void;
   onInspectStart?: (uid: string) => void;
   onPlacementCommit?: (
     uid: string,
@@ -1733,6 +1741,12 @@ export class RoomThreeController {
   private dragFrontPlanes: Array<{ bookcase: number; mesh: THREE.Mesh }> = [];
   private placementCursor: THREE.Mesh;
 
+  // Destaques verdes 3D nos locais editáveis (parede, borda da prateleira, topo da prateleira e PC!)
+  private wallHighlightGroup!: THREE.Group;
+  private shelfFrontHighlight!: THREE.Mesh;
+  private shelfTopHighlight!: THREE.Mesh;
+  private pcHighlightGroup!: THREE.Group;
+
   // Arraste de divisória na prateleira e de pôster na parede
   private draggingDividerId: string | null = null;
   private draggingDividerX = 0;
@@ -1781,9 +1795,11 @@ export class RoomThreeController {
     mode: "camera" | "hand-box" | "hand-media" | "drag-shelf" | "drag-divider" | "drag-poster";
   } | null = null;
   private keysPressed = new Set<string>();
-  // Controles móveis (joystick virtual: giro 360° no próprio eixo + andar frente/trás!)
-  private virtualTurn = 0;
+  // Controles móveis Twin-Stick (Alavanca Esquerda: andar 360° · Alavanca Direita: girar 360° + olhar cima/baixo!)
+  private virtualStrafe = 0;
   private virtualForward = 0;
+  private virtualLookYaw = 0;
+  private virtualLookPitch = 0;
   private virtualVertical = 0;
   private activeTouches = new Map<number, { x: number; y: number }>();
   private lastPinchDist: number | null = null;
@@ -1898,6 +1914,9 @@ export class RoomThreeController {
     this.placementCursor = new THREE.Mesh(cursorGeo, cursorMat);
     this.placementCursor.visible = false;
     this.scene.add(this.placementCursor);
+
+    // Constrói os destaques verdes 3D de áreas editáveis
+    this.buildEditableHighlights();
 
     // Constrói o quarto fechado 360° e as estantes dinâmicas
     this.buildEnclosedBedroom();
@@ -2354,6 +2373,234 @@ export class RoomThreeController {
     handleBar.position.set(-0.32, 1.05, 0.09);
     doorGroup.add(handleBar);
     this.scene.add(doorGroup);
+  }
+
+  /** Destaques verdes 3D (quadro na parede, plaquinha na borda, divisória no topo e moldura no PC). */
+  private buildEditableHighlights() {
+    const borderMat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+    });
+    const fillMat = new THREE.MeshBasicMaterial({
+      color: 0x22c55e,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    // 1. Destaque em formato de quadro na parede (0.84 × 1.16m)
+    const buildFrameOutline = (w: number, h: number, thick: number) => {
+      const grp = new THREE.Group();
+      const fill = new THREE.Mesh(new THREE.PlaneGeometry(w, h), fillMat);
+      grp.add(fill);
+      const topBar = new THREE.Mesh(new THREE.PlaneGeometry(w + thick, thick), borderMat);
+      topBar.position.set(0, h / 2, 0.002);
+      grp.add(topBar);
+      const botBar = topBar.clone();
+      botBar.position.y = -h / 2;
+      grp.add(botBar);
+      const leftBar = new THREE.Mesh(new THREE.PlaneGeometry(thick, h + thick), borderMat);
+      leftBar.position.set(-w / 2, 0, 0.002);
+      grp.add(leftBar);
+      const rightBar = leftBar.clone();
+      rightBar.position.x = w / 2;
+      grp.add(rightBar);
+      grp.visible = false;
+      return grp;
+    };
+
+    this.wallHighlightGroup = buildFrameOutline(0.84, 1.16, 0.032);
+    this.scene.add(this.wallHighlightGroup);
+
+    // 2. Destaque verde na borda frontal da prateleira (escrever plaquinha)
+    this.shelfFrontHighlight = new THREE.Mesh(
+      new THREE.BoxGeometry(0.48, PLANK_THICK * 0.95, 0.012),
+      new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        transparent: true,
+        opacity: 0.62,
+      }),
+    );
+    this.shelfFrontHighlight.visible = false;
+    this.scene.add(this.shelfFrontHighlight);
+
+    // 3. Destaque verde fantasma de divisória vertical em cima da prateleira
+    this.shelfTopHighlight = new THREE.Mesh(
+      new THREE.BoxGeometry(0.02, 0.42, BOOKCASE_D - 0.055),
+      new THREE.MeshBasicMaterial({
+        color: 0x22c55e,
+        transparent: true,
+        opacity: 0.44,
+        depthWrite: false,
+      }),
+    );
+    this.shelfTopHighlight.visible = false;
+    this.scene.add(this.shelfTopHighlight);
+
+    // 4. Destaque verde em volta da tela do PC gamer
+    this.pcHighlightGroup = buildFrameOutline(1.09, 0.51, 0.026);
+    this.pcHighlightGroup.position.set(ROOM_HALF_W - 0.54 + 0.165, FLOOR_Y + 1.16, 3.35 - 0.14);
+    this.pcHighlightGroup.rotation.y = -Math.PI / 2;
+    this.scene.add(this.pcHighlightGroup);
+  }
+
+  private clearEditableHighlights() {
+    this.wallHighlightGroup.visible = false;
+    this.shelfFrontHighlight.visible = false;
+    this.shelfTopHighlight.visible = false;
+    this.pcHighlightGroup.visible = false;
+    this.callbacks.onEditableHover?.(null);
+  }
+
+  private updateEditableHighlight(clientX: number, clientY: number) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const screenX = clientX - rect.left;
+    const screenY = clientY - rect.top;
+
+    this.wallHighlightGroup.visible = false;
+    this.shelfFrontHighlight.visible = false;
+    this.shelfTopHighlight.visible = false;
+    this.pcHighlightGroup.visible = false;
+
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+
+    // 1. Plaquinha existente
+    if (this.labelsGroup.children.length > 0) {
+      const lHits = this.raycaster.intersectObjects(this.labelsGroup.children, false);
+      if (lHits.length > 0) {
+        this.renderer.domElement.style.cursor = "pointer";
+        this.callbacks.onEditableHover?.({
+          kind: "label",
+          label: "Local editável · Editar/remover plaquinha",
+          screenX,
+          screenY,
+        });
+        return;
+      }
+    }
+
+    // 2. Divisória existente
+    if (this.dividersGroup.children.length > 0) {
+      const dHits = this.raycaster.intersectObjects(this.dividersGroup.children, false);
+      if (dHits.length > 0) {
+        this.renderer.domElement.style.cursor = "ew-resize";
+        this.callbacks.onEditableHover?.({
+          kind: "divider",
+          label: "Divisória editável · Arraste ou clique",
+          screenX,
+          screenY,
+        });
+        return;
+      }
+    }
+
+    // 3. Pôster já pendurado
+    if (this.postersGroup.children.length > 0) {
+      const pHits = this.raycaster.intersectObjects(this.postersGroup.children, true);
+      if (pHits.length > 0) {
+        this.renderer.domElement.style.cursor = "grab";
+        this.callbacks.onEditableHover?.({
+          kind: "poster",
+          label: "Quadro editável · Arraste ou clique",
+          screenX,
+          screenY,
+        });
+        return;
+      }
+    }
+
+    // 4. Tela do PC gamer
+    if (this.pcScreenMesh) {
+      const pcHits = this.raycaster.intersectObject(this.pcScreenMesh, false);
+      if (pcHits.length > 0) {
+        this.pcHighlightGroup.visible = true;
+        this.renderer.domElement.style.cursor = "pointer";
+        this.callbacks.onEditableHover?.({
+          kind: "pc",
+          label: "PC editável · Trocar papel de parede",
+          screenX,
+          screenY,
+        });
+        return;
+      }
+    }
+
+    // 5. Tábua da prateleira (borda frontal = plaquinha · parte de cima = divisória!)
+    if (this.plankMeshes.length > 0) {
+      const plankHits = this.raycaster.intersectObjects(this.plankMeshes, false);
+      if (plankHits.length > 0) {
+        const hit = plankHits[0]!;
+        const bookcase = Number(hit.object.userData.bookcaseIndex ?? 0);
+        const shelf = Number(hit.object.userData.shelfIndex ?? 0);
+        const topY = this.shelfTopYs[shelf] ?? 0.04;
+        const cx = getBookcaseCenterX(bookcase);
+        const localX = Math.max(
+          -SHELF_INNER_HALF_W + 0.06,
+          Math.min(SHELF_INNER_HALF_W - 0.06, hit.point.x - cx),
+        );
+        const isTop = (hit.face?.normal.y ?? 0) > 0.6;
+        this.renderer.domElement.style.cursor = "pointer";
+
+        if (isTop) {
+          const bookcaseH = getBookcaseHeight(this.shelfCount);
+          const ceilY =
+            shelf === 0
+              ? bookcaseH - 0.1
+              : (this.shelfTopYs[shelf - 1] ?? bookcaseH) - PLANK_THICK - 0.006;
+          const bayH = Math.max(0.24, ceilY - topY);
+          this.shelfTopHighlight.scale.y = bayH / 0.42;
+          this.shelfTopHighlight.position.set(cx + localX, topY + bayH / 2, 0.005);
+          this.shelfTopHighlight.visible = true;
+          this.callbacks.onEditableHover?.({
+            kind: "shelf-top",
+            label: "Prateleira editável · Colocar divisória aqui",
+            screenX,
+            screenY,
+          });
+        } else {
+          const clampedLabelX = Math.max(
+            -SHELF_INNER_HALF_W + 0.26,
+            Math.min(SHELF_INNER_HALF_W - 0.26, localX),
+          );
+          this.shelfFrontHighlight.position.set(
+            cx + clampedLabelX,
+            topY - PLANK_THICK / 2,
+            BOOKCASE_D / 2 - 0.006,
+          );
+          this.shelfFrontHighlight.visible = true;
+          this.callbacks.onEditableHover?.({
+            kind: "shelf-front",
+            label: "Prateleira editável · Escrever texto aqui",
+            screenX,
+            screenY,
+          });
+        }
+        return;
+      }
+    }
+
+    // 6. Qualquer uma das 4 paredes (destaque verde no formato de um quadro!)
+    const wallHit = this.raycastWallPoint();
+    if (wallHit) {
+      const { pos, rotY } = wallCoordsToWorld(wallHit.wall, wallHit.u, wallHit.y, 0.018);
+      this.wallHighlightGroup.position.copy(pos);
+      this.wallHighlightGroup.rotation.y = rotY;
+      this.wallHighlightGroup.visible = true;
+      this.renderer.domElement.style.cursor = "pointer";
+      this.callbacks.onEditableHover?.({
+        kind: "wall",
+        label: "Parede editável · Pendurar pôster/quadro aqui",
+        screenX,
+        screenY,
+      });
+      return;
+    }
+
+    this.renderer.domElement.style.cursor = "move";
+    this.callbacks.onEditableHover?.(null);
   }
 
   /** Reconstrói dinamicamente 1..3 estantes de madeira escura com 4..6 prateleiras cada! */
@@ -3084,10 +3331,16 @@ export class RoomThreeController {
     this.clampCameraPosition(this.desiredPos);
   }
 
-  /** Joystick analógico virtual do celular (turn: -1..+1 gira 360° no eixo, forward: -1..+1 anda). */
-  public setVirtualMove(turn: number, forward: number) {
-    this.virtualTurn = Math.max(-1, Math.min(1, turn));
+  /** Alavanca ESQUERDA (celular): caminha em todas as direções (strafe: -1..+1, forward: -1..+1). */
+  public setVirtualMove(strafe: number, forward: number) {
+    this.virtualStrafe = Math.max(-1, Math.min(1, strafe));
     this.virtualForward = Math.max(-1, Math.min(1, forward));
+  }
+
+  /** Alavanca DIREITA (celular): gira 360° e olha pra cima/baixo (yaw: -1..+1, pitch: -1..+1). */
+  public setVirtualLook(yaw: number, pitch: number) {
+    this.virtualLookYaw = Math.max(-1, Math.min(1, yaw));
+    this.virtualLookPitch = Math.max(-1, Math.min(1, pitch));
   }
 
   /** Botões de segurar Subir (+1) / Descer (-1) altura no celular. */
@@ -3592,6 +3845,10 @@ export class RoomThreeController {
       }
 
       // Arrastar no fundo vazio do quarto olha livremente 360° e pra cima/baixo!
+      // No celular, tocar numa área editável já acende o destaque verde imediatamente!
+      if (e.pointerType === "touch" && !this.placingNewMode) {
+        this.updateEditableHighlight(e.clientX, e.clientY);
+      }
       this.camDrag = {
         pointerId: e.pointerId,
         lastX: e.clientX,
@@ -3634,6 +3891,7 @@ export class RoomThreeController {
         this.camDrag.moved += Math.abs(dx) + Math.abs(dy);
 
         if (this.camDrag.mode === "camera") {
+          if (this.camDrag.moved >= 6) this.clearEditableHighlights();
           // Liberdade total: 360° horizontal (sem trava) + olhar bem pra cima e pra baixo!
           const yawSens = this.isMobile ? 0.0058 : 0.0046;
           const pitchSens = this.isMobile ? 0.0048 : 0.004;
@@ -3717,10 +3975,12 @@ export class RoomThreeController {
       if (this.inspectingUid) {
         this.hoveredUid = null;
         this.callbacks.onHover?.(null);
+        this.clearEditableHighlights();
         return;
       }
 
       if (this.placingNewMode) {
+        this.clearEditableHighlights();
         const shelfHit = this.raycastShelfDragPoint();
         if (shelfHit) {
           this.placementCursor.position.set(
@@ -3737,6 +3997,7 @@ export class RoomThreeController {
 
       const hit = this.raycastCase();
       if (hit) {
+        this.clearEditableHighlights();
         this.hoveredUid = hit.uid;
         el.style.cursor = "grab";
         const obj = this.cases.get(hit.uid);
@@ -3756,8 +4017,8 @@ export class RoomThreeController {
         }
       } else {
         this.hoveredUid = null;
-        el.style.cursor = "move";
         this.callbacks.onHover?.(null);
+        this.updateEditableHighlight(e.clientX, e.clientY);
       }
     };
 
@@ -3815,6 +4076,7 @@ export class RoomThreeController {
       }
 
       // Clique curto no fundo (sem arrastar a câmera) -> interage com prateleira, plaquinha, pôster ou parede!
+      this.clearEditableHighlights();
       if (
         drag.mode === "camera" &&
         drag.button === 0 &&
@@ -3970,12 +4232,19 @@ export class RoomThreeController {
     // Caminhada livre em primeira pessoa pelo quarto todo (WASD / Setas + Subir/Descer altura!)
     if (!this.inspectingUid) {
       const walkSpeed = (this.isMobile ? 2.75 : 2.35) * dt;
-      const turnSpeed = 2.15 * dt;
+      const turnYawSpeed = 2.2 * dt;
+      const turnPitchSpeed = 1.55 * dt;
       const verticalSpeed = 1.45 * dt;
 
-      // Alavanquinha esquerda/direita no celular faz giro suave 360° no próprio eixo!
-      if (Math.abs(this.virtualTurn) > 0.06) {
-        this.desiredYaw -= this.virtualTurn * turnSpeed;
+      // Alavanca DIREITA (celular): gira 360° e olha pra cima/baixo!
+      if (Math.abs(this.virtualLookYaw) > 0.06) {
+        this.desiredYaw -= this.virtualLookYaw * turnYawSpeed;
+      }
+      if (Math.abs(this.virtualLookPitch) > 0.06) {
+        this.desiredPitch = Math.max(
+          -1.22,
+          Math.min(1.22, this.desiredPitch + this.virtualLookPitch * turnPitchSpeed),
+        );
       }
 
       const fwdX = -Math.sin(this.desiredYaw);
@@ -4024,10 +4293,10 @@ export class RoomThreeController {
         moved = true;
       }
 
-      // Alavanquinha pra frente / pra trás no celular caminha na direção pra onde está virado!
-      if (Math.abs(this.virtualForward) > 0.06) {
-        this.desiredPos.x += fwdX * this.virtualForward * walkSpeed;
-        this.desiredPos.z += fwdZ * this.virtualForward * walkSpeed;
+      // Alavanca ESQUERDA (celular): anda livremente em todas as direções (frente/trás/lados)!
+      if (Math.abs(this.virtualForward) > 0.06 || Math.abs(this.virtualStrafe) > 0.06) {
+        this.desiredPos.x += (fwdX * this.virtualForward + rightX * this.virtualStrafe) * walkSpeed;
+        this.desiredPos.z += (fwdZ * this.virtualForward + rightZ * this.virtualStrafe) * walkSpeed;
         moved = true;
       }
       if (Math.abs(this.virtualVertical) > 0.04) {

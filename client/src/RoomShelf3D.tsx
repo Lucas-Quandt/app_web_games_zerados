@@ -15,6 +15,7 @@ import {
   Frame,
   Gamepad2,
   Hand,
+  HelpCircle,
   ImagePlus,
   Layers,
   Lightbulb,
@@ -89,6 +90,7 @@ import {
 } from "./roomShelfStore";
 import {
   RoomThreeController,
+  type RoomEditableHover,
   type RoomHoverInfo,
   type SceneItemData,
 } from "./RoomThreeScene";
@@ -189,6 +191,17 @@ export function RoomShelf3D({
   const [liveMobileTier, setLiveMobileTier] = useState<"low" | "medium" | "high">("medium");
   const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const joyOriginRef = useRef<{ pointerId: number; cx: number; cy: number } | null>(null);
+  const [lookJoyKnob, setLookJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const lookJoyOriginRef = useRef<{ pointerId: number; cx: number; cy: number } | null>(null);
+  const [editableHover, setEditableHover] = useState<RoomEditableHover | null>(null);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [tutorialTab, setTutorialTab] = useState<"pc" | "mobile">(() =>
+    typeof window !== "undefined" &&
+    ((window.matchMedia?.("(pointer: coarse)")?.matches ?? false) ||
+      (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024))
+      ? "mobile"
+      : "pc",
+  );
   const [webglError, setWebglError] = useState<string | null>(null);
   const [activeBookcase, setActiveBookcase] = useState<number>(0);
   const [activeFocus, setActiveFocus] = useState<"all" | number>("all");
@@ -386,6 +399,7 @@ export function RoomShelf3D({
     try {
       ctrl = new RoomThreeController(mount, {
         onHover: (info) => setHoverInfo(info),
+        onEditableHover: (info) => setEditableHover(info),
         onInspectStart: (uid) => {
           setInspectingUid(uid);
           setHandCaseOpen(false);
@@ -684,6 +698,45 @@ export function RoomShelf3D({
     }
     setJoyKnob({ x: dx, y: dy });
     controllerRef.current?.setVirtualMove(dx / maxR, -dy / maxR);
+  }
+
+  function handleLookJoystickDown(e: React.PointerEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    lookJoyOriginRef.current = { pointerId: e.pointerId, cx, cy };
+    updateLookJoystickFromPoint(e.clientX, e.clientY, cx, cy);
+  }
+
+  function handleLookJoystickMove(e: React.PointerEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    const origin = lookJoyOriginRef.current;
+    if (!origin || origin.pointerId !== e.pointerId) return;
+    updateLookJoystickFromPoint(e.clientX, e.clientY, origin.cx, origin.cy);
+  }
+
+  function handleLookJoystickUp(e: React.PointerEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    if (lookJoyOriginRef.current && lookJoyOriginRef.current.pointerId === e.pointerId) {
+      lookJoyOriginRef.current = null;
+      setLookJoyKnob({ x: 0, y: 0 });
+      controllerRef.current?.setVirtualLook(0, 0);
+    }
+  }
+
+  function updateLookJoystickFromPoint(px: number, py: number, cx: number, cy: number) {
+    const maxR = 34;
+    let dx = px - cx;
+    let dy = py - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxR) {
+      dx = (dx / dist) * maxR;
+      dy = (dy / dist) * maxR;
+    }
+    setLookJoyKnob({ x: dx, y: dy });
+    controllerRef.current?.setVirtualLook(dx / maxR, -dy / maxR);
   }
 
   function handleSaveShelfLabel() {
@@ -1462,6 +1515,17 @@ export function RoomShelf3D({
 
           <button
             type="button"
+            onClick={() => {
+              setTutorialTab(isTouchMobile ? "mobile" : "pc");
+              setTutorialOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3.5 py-2 text-xs font-extrabold text-emerald-300 ring-1 ring-emerald-400/40 transition hover:bg-emerald-500/25 sm:text-sm"
+          >
+            <HelpCircle size={15} /> Tutorial
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleToggleFullscreen()}
             className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3.5 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)] sm:text-sm"
           >
@@ -1783,8 +1847,8 @@ export function RoomShelf3D({
             <Compass size={13} className="shrink-0" style={{ color: ledSpec.color }} />
             <span className="truncate">
               {isTouchMobile
-                ? "Alavanca anda e gira 360° · Arraste fundo olha cima/baixo · Pinça 2 dedos aproxima · Toque prateleira/parede/PC"
-                : "WASD anda · Arraste fundo olha 360° · Clique prateleira (texto/divisória), parede (pôster arrastável) ou tela do PC"}
+                ? "Alavanca esq. anda · Alavanca dir. gira 360° e olha · Áreas verdes são editáveis!"
+                : "WASD anda · Arraste fundo olha 360° · Passe o mouse nos locais com destaque verde pra editar"}
             </span>
           </div>
         )}
@@ -1797,6 +1861,17 @@ export function RoomShelf3D({
             </span>
             {isFullscreen && (
               <>
+                <button
+                  type="button"
+                  title="Ver tutorial completo de controles e edição"
+                  onClick={() => {
+                    setTutorialTab(isTouchMobile ? "mobile" : "pc");
+                    setTutorialOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/25 px-2.5 py-1.5 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/40 backdrop-blur-sm hover:bg-emerald-500/35"
+                >
+                  <HelpCircle size={13} /> Tutorial
+                </button>
                 <button
                   type="button"
                   title="Ajustar iluminação do quarto"
@@ -1933,6 +2008,28 @@ export function RoomShelf3D({
             )}
           </div>
         )}
+
+        {/* Tooltip verde seguindo o mouse/toque nos locais editáveis (parede, prateleira, PC...) */}
+        {editableHover &&
+          !hoverInfo &&
+          !inspectingItem &&
+          !pendingNew &&
+          !shelfDialog &&
+          !posterDialog &&
+          !pcDialogOpen &&
+          !tutorialOpen &&
+          !drawerOpen && (
+            <div
+              className="pointer-events-none absolute z-30 flex items-center gap-1.5 rounded-full bg-emerald-950/92 px-3 py-1 text-xs font-bold whitespace-nowrap text-emerald-200 shadow-xl ring-1 ring-emerald-400/60 backdrop-blur-sm"
+              style={{
+                left: Math.min(Math.max(12, editableHover.screenX + 14), 680),
+                top: Math.max(46, editableHover.screenY - 34),
+              }}
+            >
+              <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+              <span>{editableHover.label}</span>
+            </div>
+          )}
 
         {/* Tooltip flutuante seguindo o mouse ao mirar numa caixinha */}
         {hoverInfo && !inspectingItem && !pendingNew && (
@@ -2159,48 +2256,54 @@ export function RoomShelf3D({
           </div>
         )}
 
-        {/* CONTROLES MOBILE DISCRETOS (somente celular/touch!): Joystick analógico + Subir/Descer */}
+        {/* CONTROLES MOBILE TWIN-STICK (somente celular/touch!): Alavanca Esq. Anda + Alavanca Dir. Gira/Olha + Altura */}
         {isTouchMobile &&
           !inspectingItem &&
           !shelfDialog &&
           !posterDialog &&
           !pcDialogOpen &&
+          !tutorialOpen &&
           !drawerOpen && (
             <>
-              {/* Joystick virtual analógico no canto inferior esquerdo (anda frente/trás + gira 360° no próprio eixo!) */}
-              <div
-                onPointerDown={handleJoystickDown}
-                onPointerMove={handleJoystickMove}
-                onPointerUp={handleJoystickUp}
-                onPointerCancel={handleJoystickUp}
-                aria-label="Alavanca para andar e girar 360 graus no quarto"
-                className="absolute bottom-4 left-4 z-25 flex h-26 w-26 touch-none items-center justify-center rounded-full bg-black/40 ring-1 ring-white/25 backdrop-blur-xs select-none"
-              >
-                <div className="pointer-events-none absolute inset-2 rounded-full border border-dashed border-white/15" />
-                <span className="pointer-events-none absolute top-1.5 text-[9px] font-bold text-white/45">
-                  ▲
-                </span>
-                <span className="pointer-events-none absolute bottom-1.5 text-[9px] font-bold text-white/45">
-                  ▼
-                </span>
-                <span className="pointer-events-none absolute left-1.5 text-[10px] font-bold text-white/50">
-                  ⟲
-                </span>
-                <span className="pointer-events-none absolute right-1.5 text-[10px] font-bold text-white/50">
-                  ⟳
-                </span>
+              {/* Alavanca ESQUERDA: andar frente, trás e lados */}
+              <div className="absolute bottom-4 left-4 z-25 flex flex-col items-center gap-1 select-none">
                 <div
-                  className="pointer-events-none h-10 w-10 rounded-full bg-white/30 shadow-lg ring-2 ring-white/55 backdrop-blur-sm"
-                  style={{
-                    transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
-                  }}
-                />
+                  onPointerDown={handleJoystickDown}
+                  onPointerMove={handleJoystickMove}
+                  onPointerUp={handleJoystickUp}
+                  onPointerCancel={handleJoystickUp}
+                  aria-label="Alavanca esquerda para andar pelo quarto"
+                  className="relative flex h-24 w-24 touch-none items-center justify-center rounded-full bg-black/40 ring-1 ring-white/25 backdrop-blur-xs"
+                >
+                  <div className="pointer-events-none absolute inset-2 rounded-full border border-dashed border-white/15" />
+                  <span className="pointer-events-none absolute top-1 text-[8px] font-bold text-white/45">
+                    ▲
+                  </span>
+                  <span className="pointer-events-none absolute bottom-1 text-[8px] font-bold text-white/45">
+                    ▼
+                  </span>
+                  <span className="pointer-events-none absolute left-1.5 text-[8px] font-bold text-white/45">
+                    ◀
+                  </span>
+                  <span className="pointer-events-none absolute right-1.5 text-[8px] font-bold text-white/45">
+                    ▶
+                  </span>
+                  <div
+                    className="pointer-events-none h-9 w-9 rounded-full bg-white/30 shadow-lg ring-2 ring-white/55 backdrop-blur-sm"
+                    style={{
+                      transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
+                    }}
+                  />
+                </div>
+                <span className="pointer-events-none rounded-full bg-black/55 px-2 py-0.5 text-[9px] font-extrabold tracking-wider text-white/75 uppercase">
+                  Andar
+                </span>
               </div>
 
-              {/* Botões discretos de segurar pra subir/descer altura no canto inferior direito */}
+              {/* Botões discretos de subir/descer altura acima da alavanca direita */}
               <div
                 onPointerDown={(e) => e.stopPropagation()}
-                className="absolute right-4 bottom-4 z-25 flex flex-col gap-2 select-none"
+                className="absolute right-6 bottom-34 z-25 flex items-center gap-2 select-none"
               >
                 <button
                   type="button"
@@ -2215,9 +2318,9 @@ export function RoomShelf3D({
                   }}
                   onPointerLeave={() => controllerRef.current?.setVirtualVertical(0)}
                   onPointerCancel={() => controllerRef.current?.setVirtualVertical(0)}
-                  className="flex h-11 w-11 touch-none items-center justify-center rounded-full bg-black/45 text-white/90 ring-1 ring-white/25 backdrop-blur-xs active:bg-[#ffb627] active:text-[#141a38]"
+                  className="flex h-9 w-9 touch-none items-center justify-center rounded-full bg-black/45 text-white/90 ring-1 ring-white/25 backdrop-blur-xs active:bg-[#ffb627] active:text-[#141a38]"
                 >
-                  <ArrowUp size={18} />
+                  <ArrowUp size={16} />
                 </button>
                 <button
                   type="button"
@@ -2232,13 +2335,182 @@ export function RoomShelf3D({
                   }}
                   onPointerLeave={() => controllerRef.current?.setVirtualVertical(0)}
                   onPointerCancel={() => controllerRef.current?.setVirtualVertical(0)}
-                  className="flex h-11 w-11 touch-none items-center justify-center rounded-full bg-black/45 text-white/90 ring-1 ring-white/25 backdrop-blur-xs active:bg-[#ffb627] active:text-[#141a38]"
+                  className="flex h-9 w-9 touch-none items-center justify-center rounded-full bg-black/45 text-white/90 ring-1 ring-white/25 backdrop-blur-xs active:bg-[#ffb627] active:text-[#141a38]"
                 >
-                  <ArrowDown size={18} />
+                  <ArrowDown size={16} />
                 </button>
+              </div>
+
+              {/* Alavanca DIREITA: girar 360° e olhar pra cima e pra baixo */}
+              <div className="absolute right-4 bottom-4 z-25 flex flex-col items-center gap-1 select-none">
+                <div
+                  onPointerDown={handleLookJoystickDown}
+                  onPointerMove={handleLookJoystickMove}
+                  onPointerUp={handleLookJoystickUp}
+                  onPointerCancel={handleLookJoystickUp}
+                  aria-label="Alavanca direita para girar 360 graus e olhar"
+                  className="relative flex h-24 w-24 touch-none items-center justify-center rounded-full bg-black/40 ring-1 ring-[#ffb627]/35 backdrop-blur-xs"
+                >
+                  <div className="pointer-events-none absolute inset-2 rounded-full border border-dashed border-[#ffb627]/25" />
+                  <span className="pointer-events-none absolute top-1 text-[8px] font-bold text-[#ffd166]/60">
+                    ▲
+                  </span>
+                  <span className="pointer-events-none absolute bottom-1 text-[8px] font-bold text-[#ffd166]/60">
+                    ▼
+                  </span>
+                  <span className="pointer-events-none absolute left-1.5 text-[9px] font-bold text-[#ffd166]/70">
+                    ⟲
+                  </span>
+                  <span className="pointer-events-none absolute right-1.5 text-[9px] font-bold text-[#ffd166]/70">
+                    ⟳
+                  </span>
+                  <div
+                    className="pointer-events-none h-9 w-9 rounded-full bg-[#ffb627]/40 shadow-lg ring-2 ring-[#ffd166]/70 backdrop-blur-sm"
+                    style={{
+                      transform: `translate(${lookJoyKnob.x}px, ${lookJoyKnob.y}px)`,
+                    }}
+                  />
+                </div>
+                <span className="pointer-events-none rounded-full bg-black/55 px-2 py-0.5 text-[9px] font-extrabold tracking-wider text-[#ffd166]/85 uppercase">
+                  Olhar / Girar
+                </span>
               </div>
             </>
           )}
+
+        {/* MODAL TUTORIAL COMPLETO DO QUARTO 3D (funciona normal e em Tela Cheia!) */}
+        {tutorialOpen && (
+          <div
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-5"
+            onClick={() => setTutorialOpen(false)}
+          >
+            <div
+              className="flex max-h-[92%] w-full max-w-lg flex-col overflow-hidden rounded-3xl bg-[#15131f] text-white shadow-2xl ring-1 ring-white/15"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
+                <div className="flex items-center gap-2">
+                  <HelpCircle size={20} className="text-emerald-400" />
+                  <div>
+                    <h3 className="font-[family-name:var(--font-display)] text-base font-extrabold">
+                      Tutorial do Meu Quarto 3D
+                    </h3>
+                    <p className="text-[11px] text-white/60">
+                      Tudo o que você pode explorar, organizar e personalizar no seu quarto!
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTutorialOpen(false)}
+                  className="rounded-full bg-white/10 p-1.5 text-white/75 hover:text-white"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 px-5 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setTutorialTab("pc")}
+                  className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                    tutorialTab === "pc"
+                      ? "bg-[#ffb627] text-[#141a38]"
+                      : "bg-white/10 text-white/75 hover:bg-white/15"
+                  }`}
+                >
+                  No Computador (PC)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTutorialTab("mobile")}
+                  className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                    tutorialTab === "mobile"
+                      ? "bg-[#ffb627] text-[#141a38]"
+                      : "bg-white/10 text-white/75 hover:bg-white/15"
+                  }`}
+                >
+                  No Celular (Touch)
+                </button>
+              </div>
+
+              <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4 text-xs leading-relaxed text-white/85">
+                {tutorialTab === "pc" ? (
+                  <div className="space-y-2 rounded-2xl bg-white/6 p-3.5 ring-1 ring-white/10">
+                    <p className="text-xs font-extrabold text-[#ffd166]">
+                      1. Andar e olhar pelo quarto (PC)
+                    </p>
+                    <ul className="space-y-1 text-[11.5px] text-white/80">
+                      <li>• <b>WASD ou Setas:</b> anda livremente pelo quarto inteiro.</li>
+                      <li>• <b>Arrastar o fundo (ou botão direito):</b> olha 360° pros lados, pra cima e pra baixo.</li>
+                      <li>• <b>E / Espaço e Q / Shift:</b> sobe e desce a altura da câmera nas prateleiras.</li>
+                      <li>• <b>Scroll do mouse:</b> aproxima ou afasta na direção do olhar.</li>
+                    </ul>
+                  </div>
+                ) : (
+                  <div className="space-y-2 rounded-2xl bg-white/6 p-3.5 ring-1 ring-white/10">
+                    <p className="text-xs font-extrabold text-[#ffd166]">
+                      1. Controles no Celular (Duas alavancas)
+                    </p>
+                    <ul className="space-y-1 text-[11.5px] text-white/80">
+                      <li>• <b>Alavanca esquerda (Andar):</b> anda pra frente, pra trás e pros lados.</li>
+                      <li>• <b>Alavanca direita (Olhar / Girar):</b> gira 360° no próprio eixo e olha pra cima/baixo (pode usar as duas juntas!).</li>
+                      <li>• <b>Botões ▲ / ▼:</b> segure pra subir ou descer a altura da visão.</li>
+                      <li>• <b>Pinça com 2 dedos:</b> aproxima ou afasta suavemente.</li>
+                      <li>• <b>Tela cheia:</b> vire o celular na horizontal pra melhor visão. A qualidade se adapta sozinha à potência do aparelho!</li>
+                    </ul>
+                  </div>
+                )}
+
+                <div className="space-y-2 rounded-2xl bg-emerald-500/10 p-3.5 ring-1 ring-emerald-400/30">
+                  <p className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-300">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                    2. Locais editáveis (Destaque Verde!)
+                  </p>
+                  <p className="text-[11.5px] text-white/80">
+                    Sempre que passar o mouse (ou tocar no celular) num lugar personalizável, aparece um <b>destaque verde</b> avisando o que dá pra fazer ali:
+                  </p>
+                  <ul className="space-y-1 text-[11.5px] text-white/80">
+                    <li>• <b>Borda da frente da prateleira:</b> escreva plaquinhas (ex.: <i>“Jogos de PS2”</i>) com vários estilos.</li>
+                    <li>• <b>Parte de cima da prateleira:</b> coloque <b>divisórias 3D</b> (madeira, acrílico ou metal) que podem ser arrastadas depois.</li>
+                    <li>• <b>Qualquer parede (moldura verde):</b> pendure <b>pôsteres ou quadros iluminados em HD</b> pesquisados pela IA ou enviados do seu dispositivo — e depois arraste pela parede pra onde quiser!</li>
+                    <li>• <b>Tela do PC gamer:</b> clique na tela do monitor pra trocar o <b>papel de parede</b> e a cor do brilho!</li>
+                  </ul>
+                </div>
+
+                <div className="space-y-2 rounded-2xl bg-white/6 p-3.5 ring-1 ring-white/10">
+                  <p className="text-xs font-extrabold text-[#ffd166]">
+                    3. Caixinhas de jogos 3D, discos e "Quero zerar"
+                  </p>
+                  <ul className="space-y-1 text-[11.5px] text-white/80">
+                    <li>• <b>Arrastar uma caixinha:</b> mova livremente, encoste rente na lateral da estante ou na divisória, ou leve pra outra prateleira/estante. (No PC, <b>Q/E</b> gira e <b>R</b> deita/empilha.)</li>
+                    <li>• <b>Clique / toque curto na caixinha:</b> pega na mão em 360°, <b>abre a caixinha</b> (PS1 1 CD e dupla, PS2 azul 1 e 2 DVDs com Memory Card!) e <b>tira o CD/DVD/cartucho</b> pra ver de perto!</li>
+                    <li>• <b>Guardar jogo / Quero zerar:</b> adicione jogos da sua coleção ou crie jogos que ainda quer zerar (com busca automática de capa, contracapa, nº de discos e arte do disco pela IA).</li>
+                  </ul>
+                </div>
+
+                <div className="space-y-1.5 rounded-2xl bg-white/6 p-3.5 ring-1 ring-white/10">
+                  <p className="text-xs font-extrabold text-[#ffd166]">
+                    4. Estantes, Iluminação e Tela Cheia
+                  </p>
+                  <p className="text-[11.5px] text-white/80">
+                    Na barra superior você pode adicionar até <b>3 estantes</b> e <b>6 prateleiras</b> por estante, trocar a cor e o brilho dos <b>LEDs</b>, regular a <b>Luz do quarto</b> (0% a 100%) e abrir em <b>Tela cheia</b>.
+                  </p>
+                </div>
+              </div>
+
+              <div className="border-t border-white/10 px-5 py-3 text-right">
+                <button
+                  type="button"
+                  onClick={() => setTutorialOpen(false)}
+                  className="rounded-full bg-[#ffb627] px-5 py-2 text-xs font-extrabold text-[#141a38]"
+                >
+                  Entendi, bora explorar!
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* MODAL INTERATIVO DA PRATELEIRA: Escrever texto / Colocar divisória */}
         {shelfDialog && (
