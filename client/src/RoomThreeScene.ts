@@ -41,6 +41,7 @@ import {
 import {
   buildBedsidePhone3D,
   buildGiftBox3D,
+  buildGoalsPlaque3D,
   buildInteractiveGuideBook3D,
   buildMirror3D,
   buildPlushPillow3D,
@@ -48,12 +49,15 @@ import {
   buildRiseGamingChair3D,
   buildRoundedDeskPeripherals3D,
   buildWardrobe3D,
+  createRoomFloorTexture,
   createRoomWallTexture,
   createStickerCanvasTexture,
   type BedsidePhone3DHandle,
+  type GoalsPlaque3DHandle,
   type GuideBook3DHandle,
   type PlushRug3DHandle,
 } from "./roomFurniture3d";
+import { createDefaultGoalsPlaque, type GoalsPlaqueTransform } from "./roomEconomy";
 import type { RemoteRoomPeer } from "./roomMultiplayer";
 import {
   BOOKCASE_D,
@@ -76,6 +80,7 @@ import {
   type MobileQualityMode,
   type MovableFurnitureId,
   type RoomFurnitureLayout,
+  type RoomFloorStyleKey,
   type RoomLedKey,
   type RoomPlacement,
   type RoomWallId,
@@ -223,6 +228,8 @@ export interface RoomSceneCallbacks {
   ) => void;
   onWardrobeClick?: () => void;
   onMirrorClick?: () => void;
+  onGoalsPlaqueClick?: () => void;
+  onGoalsPlaqueMove?: (next: GoalsPlaqueTransform) => void;
   onRemotePeerClick?: (userId: string) => void;
   onLocalPoseTick?: (pose: {
     x: number;
@@ -2416,6 +2423,8 @@ export class RoomThreeController {
   private activeFigures: ActionFigureItem[] = [];
   private figureRoots = new Map<string, THREE.Group>();
   private floorMesh!: THREE.Mesh;
+  private floorMat!: THREE.MeshStandardMaterial;
+  private activeFloorTex: THREE.Texture | null = null;
   private figureSurfaceMeshes: THREE.Mesh[] = [];
   private bookcaseTopMeshes: THREE.Mesh[] = [];
 
@@ -2521,6 +2530,9 @@ export class RoomThreeController {
   private wardrobeDisposables: THREE.Material[] = [];
   private plushRug!: PlushRug3DHandle;
   private bedsidePhone: BedsidePhone3DHandle | null = null;
+  private goalsPlaque: GoalsPlaque3DHandle | null = null;
+  private goalsPlaqueTransform: GoalsPlaqueTransform = createDefaultGoalsPlaque();
+  private draggingGoalsPlaqueNext: GoalsPlaqueTransform | null = null;
 
   // Corredor + Sala de Cinema 3D vizinha (telão gigante + 18 poltronas sentáveis!)
   private cinemaComplex: CinemaComplex3DHandle | null = null;
@@ -2642,7 +2654,8 @@ export class RoomThreeController {
       | "resize-poster"
       | "drag-figure"
       | "drag-wallshelf"
-      | "drag-sticker";
+      | "drag-sticker"
+      | "drag-goals-plaque";
   } | null = null;
   private keysPressed = new Set<string>();
   // Controles móveis Twin-Stick (Alavanca Esquerda: andar 360° · Alavanca Direita: girar 360° + olhar cima/baixo!)
@@ -2939,12 +2952,14 @@ export class RoomThreeController {
     this.ceilLight.position.set(0, ROOM_CEIL_Y - 0.22, 2.75);
     this.scene.add(this.ceilLight);
 
-    // Piso de madeira corrida
+    // Piso do quarto (personalizável 100% livre: pré-prontos, cor lisa ou foto do Google HD!)
     const floorMat = new THREE.MeshStandardMaterial({
       map: floorTex,
       roughness: 0.56,
       metalness: 0.08,
     });
+    this.floorMat = floorMat;
+    this.activeFloorTex = floorTex;
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(roomW, roomD), floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(0, FLOOR_Y, roomCenterZ);
@@ -3278,6 +3293,16 @@ export class RoomThreeController {
     nightstandGroup.add(this.bedsidePhone.root);
 
     this.scene.add(nightstandGroup);
+
+    // PLACA 3D ARRASTÁVEL DE METAS & MOEDINHAS (colável em qualquer parede ou móvel do quarto!)
+    this.goalsPlaque = buildGoalsPlaque3D(this.maxAniso);
+    this.placeStickerOnSurface(
+      this.goalsPlaque.root,
+      this.goalsPlaqueTransform.freePos,
+      this.goalsPlaqueTransform.freeNormal,
+      0,
+    );
+    this.scene.add(this.goalsPlaque.root);
 
     // GUARDA-ROUPAS 3D COMPACTO (clica pra escolher roupas e mudar estilo/cor do armário!)
     const wardrobeGroup = buildWardrobe3D(this.woodMatH, this.woodMatV);
@@ -3644,6 +3669,7 @@ export class RoomThreeController {
     this.bookHighlightMesh.visible = false;
     this.furnitureHighlightGroup.visible = false;
     if (this.bedsidePhone) this.bedsidePhone.highlightMesh.visible = false;
+    if (this.goalsPlaque) this.goalsPlaque.highlightMesh.visible = false;
     this.callbacks.onEditableHover?.(null);
   }
 
@@ -3682,6 +3708,7 @@ export class RoomThreeController {
     this.bookHighlightMesh.visible = false;
     this.furnitureHighlightGroup.visible = false;
     if (this.bedsidePhone) this.bedsidePhone.highlightMesh.visible = false;
+    if (this.goalsPlaque) this.goalsPlaque.highlightMesh.visible = false;
 
     this.raycaster.setFromCamera(this.pointer, this.camera);
 
@@ -3803,6 +3830,22 @@ export class RoomThreeController {
           });
           return;
         }
+      }
+    }
+
+    // 0a-goals. Placa 3D arrastável de Metas & Moedinhas (apenas pro dono do quarto!)
+    if (!this.readOnly && this.goalsPlaque && this.goalsPlaque.root.visible) {
+      const gHits = this.raycaster.intersectObject(this.goalsPlaque.hitMesh, false);
+      if (gHits.length > 0) {
+        this.goalsPlaque.highlightMesh.visible = true;
+        this.renderer.domElement.style.cursor = "grab";
+        this.callbacks.onEditableHover?.({
+          kind: "figure",
+          label: "🏆 Metas & Moedinhas · Clique pra abrir a Loja · Arraste pra mover pra qualquer lugar!",
+          screenX,
+          screenY,
+        });
+        return;
       }
     }
 
@@ -4037,7 +4080,7 @@ export class RoomThreeController {
             fid === "wardrobe"
               ? "👕 Guarda-roupas · Clique pra escolher/desenhar sua camisa ou mover"
               : fid === "mirror"
-                ? "🪞 Espelho 3D · Clique pra se olhar de perto ou mover o espelho"
+                ? "✨ Espelho 3D · Clique pra se olhar de perto ou mover o espelho"
                 : `${spec.label} · Clique pra mover ou girar`,
           screenX,
           screenY,
@@ -4951,6 +4994,50 @@ export class RoomThreeController {
     applyTex(tex);
   }
 
+  /** Atualiza o chão do Quarto 3D ao vivo (pré-prontos, cor lisa ou qualquer imagem HD do Google!). */
+  public setRoomFloorStyle(
+    style: RoomFloorStyleKey,
+    customUrl: string | null,
+    solidColor = "#2b1b11",
+  ) {
+    if (!this.floorMat) return;
+    const applyTex = (tex: THREE.Texture, roughness = 0.56) => {
+      const prev = this.activeFloorTex;
+      this.activeFloorTex = tex;
+      this.floorMat.map = tex;
+      this.floorMat.roughness = roughness;
+      this.floorMat.color.setHex(0xffffff);
+      this.floorMat.needsUpdate = true;
+      if (prev && prev !== tex) prev.dispose();
+    };
+
+    if (style === "custom" && customUrl) {
+      const img = new Image();
+      if (!customUrl.startsWith("data:")) img.crossOrigin = "anonymous";
+      img.onload = () => {
+        if (this.disposed) return;
+        const t = new THREE.Texture(img);
+        t.colorSpace = THREE.SRGBColorSpace;
+        t.wrapS = THREE.ClampToEdgeWrapping;
+        t.wrapT = THREE.ClampToEdgeWrapping;
+        t.minFilter = THREE.LinearMipmapLinearFilter;
+        t.magFilter = THREE.LinearFilter;
+        t.anisotropy = this.maxAniso;
+        t.needsUpdate = true;
+        applyTex(t, 0.5);
+      };
+      img.onerror = () => {
+        const { tex, roughness } = createRoomFloorTexture("wood-dark", this.maxAniso);
+        applyTex(tex, roughness);
+      };
+      img.src = customUrl;
+      return;
+    }
+
+    const { tex, roughness } = createRoomFloorTexture(style, this.maxAniso, solidColor);
+    applyTex(tex, roughness);
+  }
+
   /** Atualiza estilo de madeira/clean e cor personalizada do Guarda-Roupas 3D ao vivo! */
   public setWardrobeAppearance(style: BookcaseStyleKey, customColor: string | null) {
     if (!this.wardrobeGroup) return;
@@ -5439,9 +5526,27 @@ export class RoomThreeController {
     this.rebuildShelfStickers();
   }
 
-  /** Orienta um adesivo plano colado perfeitamente rente a QUALQUER superfície 3D (vertical ou horizontal)! */
+  public setGoalsPlaque(
+    transform: GoalsPlaqueTransform,
+    balance: number,
+    isCreator: boolean,
+    visible = true,
+  ) {
+    this.goalsPlaqueTransform = transform;
+    if (!this.goalsPlaque) return;
+    this.goalsPlaque.root.visible = visible;
+    this.goalsPlaque.updateCoins(balance, isCreator);
+    this.placeStickerOnSurface(
+      this.goalsPlaque.root,
+      transform.freePos,
+      transform.freeNormal,
+      0,
+    );
+  }
+
+  /** Orienta um objeto/adesivo plano colado perfeitamente rente a QUALQUER superfície 3D (vertical ou horizontal)! */
   private placeStickerOnSurface(
-    mesh: THREE.Mesh,
+    mesh: THREE.Object3D,
     pos: { x: number; y: number; z: number },
     normal: { x: number; y: number; z: number },
     rotZ: number,
@@ -7247,6 +7352,27 @@ export class RoomThreeController {
         }
 
         // Clique em adesivo -> arrasta pra qualquer parede/porta/estante ou clique curto pra remover!
+        // Placa 3D arrastável de Metas & Moedinhas -> clique curto abre Loja/Metas, arrastar cola em qualquer superfície!
+        if (!this.readOnly && this.goalsPlaque && this.goalsPlaque.root.visible) {
+          this.raycaster.setFromCamera(this.pointer, this.camera);
+          const gpHits = this.raycaster.intersectObject(this.goalsPlaque.hitMesh, false);
+          if (gpHits.length > 0) {
+            this.draggingGoalsPlaqueNext = {
+              freePos: { ...this.goalsPlaqueTransform.freePos },
+              freeNormal: { ...this.goalsPlaqueTransform.freeNormal },
+            };
+            this.camDrag = {
+              pointerId: e.pointerId,
+              lastX: e.clientX,
+              lastY: e.clientY,
+              moved: 0,
+              button: e.button,
+              mode: "drag-goals-plaque",
+            };
+            return;
+          }
+        }
+
         if (this.stickersGroup.children.length > 0) {
           this.raycaster.setFromCamera(this.pointer, this.camera);
           const sHits = this.raycaster.intersectObjects(this.stickersGroup.children, false);
@@ -7420,6 +7546,53 @@ export class RoomThreeController {
               grp.position.copy(pos);
               grp.rotation.y = rotY;
             }
+            el.style.cursor = "grabbing";
+          }
+        } else if (
+          this.camDrag.mode === "drag-goals-plaque" &&
+          this.goalsPlaque &&
+          this.draggingGoalsPlaqueNext &&
+          this.camDrag.moved >= 6
+        ) {
+          this.raycaster.setFromCamera(this.pointer, this.camera);
+          const surfaceRoots: THREE.Object3D[] = [
+            this.bookcasesGroup,
+            this.wallShelvesGroup,
+            this.furnitureGroups.desk,
+            this.furnitureGroups.chair,
+            this.furnitureGroups.wardrobe,
+            this.furnitureGroups.bed,
+            this.furnitureGroups.nightstand,
+            this.furnitureGroups.mirror,
+            ...this.wallMeshes.map((w) => w.mesh),
+          ];
+          const hits = this.raycaster.intersectObjects(surfaceRoots, true);
+          const validHit = hits.find((h) => {
+            const obj = h.object as THREE.Mesh;
+            if (!obj.visible || !h.face) return false;
+            if (obj.userData.mirrorGlass || obj.userData.pcMonitor) return false;
+            const mat = obj.material;
+            if (!Array.isArray(mat) && mat && mat.visible === false) return false;
+            return true;
+          });
+          if (validHit && validHit.face) {
+            const worldNormal = validHit.face.normal
+              .clone()
+              .transformDirection(validHit.object.matrixWorld)
+              .normalize();
+            const pt = validHit.point;
+            const fp = {
+              x: Number(pt.x.toFixed(4)),
+              y: Number(pt.y.toFixed(4)),
+              z: Number(pt.z.toFixed(4)),
+            };
+            const fn = {
+              x: Number(worldNormal.x.toFixed(4)),
+              y: Number(worldNormal.y.toFixed(4)),
+              z: Number(worldNormal.z.toFixed(4)),
+            };
+            this.draggingGoalsPlaqueNext = { freePos: fp, freeNormal: fn };
+            this.placeStickerOnSurface(this.goalsPlaque.root, fp, fn, 0);
             el.style.cursor = "grabbing";
           }
         } else if (
@@ -7875,6 +8048,19 @@ export class RoomThreeController {
           this.callbacks.onWallShelfClick?.(wsid);
         } else {
           this.callbacks.onWallShelfMove?.(wsid, nextPos);
+        }
+        return;
+      }
+
+      if (drag.mode === "drag-goals-plaque" && this.draggingGoalsPlaqueNext) {
+        const nextGp = { ...this.draggingGoalsPlaqueNext };
+        this.draggingGoalsPlaqueNext = null;
+        el.style.cursor = "move";
+        if (drag.moved < 7) {
+          this.callbacks.onGoalsPlaqueClick?.();
+        } else {
+          this.goalsPlaqueTransform = nextGp;
+          this.callbacks.onGoalsPlaqueMove?.(nextGp);
         }
         return;
       }
@@ -8742,6 +8928,7 @@ export class RoomThreeController {
     this.mirrorRenderTarget?.dispose();
     this.plushRug?.dispose();
     this.bedsidePhone?.dispose();
+    this.goalsPlaque?.dispose();
     this.cinemaComplex?.dispose();
     for (const m of this.wardrobeDisposables) m.dispose();
     this.wardrobeDisposables = [];
@@ -8751,6 +8938,7 @@ export class RoomThreeController {
     this.remoteAvatars.clear();
     this.guideBook?.dispose();
     this.activeWallTex?.dispose();
+    this.activeFloorTex?.dispose();
     for (const d of this.giftDisposables) d.dispose();
     for (const d of this.wallShelvesDisposables) d.dispose();
     for (const d of this.stickersDisposables) d.dispose();

@@ -111,6 +111,8 @@ export interface CinemaSyncPayload {
   currentTime: number;
   volume: number;
   updatedAt: number;
+  /** Quando definido na 1ª sessão de cinema do dono, premia +1 🪙 pra todos os amigos presentes na hora! */
+  grantFirstCinemaCoinHostId?: string;
 }
 
 export interface CasePlacementPatch {

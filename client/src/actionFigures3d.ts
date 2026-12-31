@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import agumonSourceImg from "./assets/agumon-figure.webp";
+import { buildGiftBox3D } from "./roomFurniture3d";
 import type { ActionFigureItem } from "./roomShelfStore";
 
 /**
@@ -686,6 +687,61 @@ export function buildActionFigureGroup(
   root.rotation.y = figure.rotY;
   const sc = Math.max(0.55, Math.min(2.2, figure.scale || 1));
   root.scale.setScalar(sc);
+
+  // Se foi criado com o Passe Mensal Exclusivo de Presente: nasce EMBRULHADO numa caixa de presente 3D!
+  // O criador NÃO consegue desembrulhar — precisa enviar pra um amigo!
+  if (figure.wrappedForGift) {
+    const gift = buildGiftBox3D(
+      figure.giftBoxColor || "#db2777",
+      figure.giftRibbonColor || "#fbbf24",
+    );
+    gift.root.scale.setScalar(0.76);
+    gift.glowRing.visible = false;
+    root.add(gift.root);
+
+    // Etiqueta frontal elegante na caixa ("🎁 PRESENTE — ENVIAR P/ AMIGO")
+    const tagCanvas = document.createElement("canvas");
+    tagCanvas.width = 512;
+    tagCanvas.height = 220;
+    const tctx = tagCanvas.getContext("2d")!;
+    tctx.fillStyle = "#141624";
+    tctx.beginPath();
+    tctx.roundRect(10, 10, 492, 200, 26);
+    tctx.fill();
+    tctx.strokeStyle = figure.giftRibbonColor || "#fbbf24";
+    tctx.lineWidth = 10;
+    tctx.stroke();
+    tctx.fillStyle = "#fde68a";
+    tctx.font = "900 44px 'Segoe UI', system-ui, sans-serif";
+    tctx.textAlign = "center";
+    tctx.fillText("🎁 PRESENTE", 256, 84);
+    tctx.fillStyle = "#f8fafc";
+    tctx.font = "800 32px 'Segoe UI', system-ui, sans-serif";
+    tctx.fillText((figure.plaqueText || figure.name || "FIGURE").slice(0, 18).toUpperCase(), 256, 134);
+    tctx.fillStyle = "#f472b6";
+    tctx.font = "700 24px 'Segoe UI', system-ui, sans-serif";
+    tctx.fillText("ENVIAR PARA UM AMIGO", 256, 178);
+
+    const tagTex = new THREE.CanvasTexture(tagCanvas);
+    tagTex.colorSpace = THREE.SRGBColorSpace;
+    tagTex.anisotropy = Math.min(4, maxAniso);
+    const tagGeo = new THREE.PlaneGeometry(0.165, 0.072);
+    const tagMat = new THREE.MeshBasicMaterial({ map: tagTex });
+    const tagMesh = new THREE.Mesh(tagGeo, tagMat);
+    tagMesh.position.set(0, 0.095, 0.112);
+    root.add(tagMesh);
+    disposables.push(tagTex, tagGeo, tagMat);
+
+    root.traverse((obj) => {
+      obj.userData.actionFigureId = figure.id;
+      if (obj instanceof THREE.Mesh) {
+        disposables.push(obj.geometry);
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => disposables.push(m));
+        else if (obj.material) disposables.push(obj.material);
+      }
+    });
+    return root;
+  }
 
   const baseTopY = addCollectorBase(root, figure, disposables);
 

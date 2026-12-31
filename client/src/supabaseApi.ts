@@ -2708,6 +2708,12 @@ export const supabaseApi = {
       }
       throw new Error(error.message);
     }
+    // Notifica por e-mail o usuário que recebeu a solicitação de amizade (não bloqueia a UI!)
+    void supabase.functions
+      .invoke("notify-friend-room", {
+        body: { type: "friend_request", targetUserId },
+      })
+      .catch(() => {});
     return { ok: true };
   },
 
@@ -2961,5 +2967,36 @@ export const supabaseApi = {
       .eq("id", giftId);
     if (error) throw new Error(error.message);
     return { ok: true };
+  },
+
+  /** Exclusivo da conta do Criador (lucasquandt10@gmail.com): envia moedinhas 🪙 pra qualquer usuário! */
+  async creatorGrantCoins(args: {
+    targetUserId: string;
+    amount: number;
+    note?: string;
+  }): Promise<{ ok: boolean; amount: number; totalGranted: number }> {
+    const { data, error } = await supabase.functions.invoke<{
+      ok?: boolean;
+      amount?: number;
+      totalGranted?: number;
+      error?: string;
+    }>("creator-coins", {
+      body: {
+        targetUserId: args.targetUserId,
+        amount: Math.floor(args.amount),
+        note: args.note?.trim() || undefined,
+      },
+    });
+    if (error) {
+      throw new Error(error.message || "Falha ao enviar moedinhas.");
+    }
+    if (!data?.ok) {
+      throw new Error(data?.error || "Não foi possível enviar moedinhas.");
+    }
+    return {
+      ok: true,
+      amount: data.amount ?? Math.floor(args.amount),
+      totalGranted: data.totalGranted ?? 0,
+    };
   },
 };

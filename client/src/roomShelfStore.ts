@@ -4,6 +4,11 @@
 // e Action Figures 3D colecionáveis (com Agumon na mesa do PC!).
 
 import { boxFormatSpec, detectBoxFormat, realCaseDimensions3D } from "./boxFormats";
+import {
+  createDefaultRoomEconomy,
+  normalizeRoomEconomy,
+  type RoomEconomyState,
+} from "./roomEconomy";
 import type { BoxFormatKey, Game } from "./supabaseApi";
 
 export const DEFAULT_SHELF_COUNT = 4;
@@ -485,6 +490,8 @@ export interface WallPoster {
   framed: boolean;
   lit: boolean;
   lightColor: string;
+  /** Se true, a imagem/título já foram criados e estão travados ("criou, travou" — só move, estica, luz ou exclui!). */
+  locked?: boolean;
 }
 
 export const POSTER_SIZES: Record<PosterSizeKey, { label: string; w: number; h: number }> = {
@@ -631,6 +638,10 @@ export interface ActionFigureItem {
   giftedBy?: string | null;
   giftedByName?: string | null;
   giftedAt?: string | null;
+  /** Se true, foi criado com o Passe Mensal Exclusivo de Presente: fica EMBRULHADO na caixa de presente e só pode ser enviado a um amigo! */
+  wrappedForGift?: boolean;
+  giftBoxColor?: string;
+  giftRibbonColor?: string;
   parts?: ActionFigurePart3D[];
 }
 
@@ -739,6 +750,38 @@ export const RUG_STYLES: RugStyleSpec[] = [
   { key: "galaxy-shag", label: "Galáxia estrelada", swatch: "#12102c", accent: "#ec4899" },
 ];
 
+export type RoomFloorStyleKey =
+  | "wood-dark"
+  | "wood-oak"
+  | "marble-black"
+  | "marble-white"
+  | "checker-retro"
+  | "carpet-gamer"
+  | "concrete-loft"
+  | "tatami-zen"
+  | "grass-pixel"
+  | "solid-color"
+  | "custom";
+
+export interface RoomFloorStyleSpec {
+  key: Exclude<RoomFloorStyleKey, "solid-color" | "custom">;
+  label: string;
+  swatch: string;
+  accent: string;
+}
+
+export const ROOM_FLOOR_STYLES: RoomFloorStyleSpec[] = [
+  { key: "wood-dark", label: "Madeira escura", swatch: "#2b1b11", accent: "#4f3320" },
+  { key: "wood-oak", label: "Carvalho claro", swatch: "#b08252", accent: "#d1a97a" },
+  { key: "marble-black", label: "Mármore preto", swatch: "#16171d", accent: "#d4af37" },
+  { key: "marble-white", label: "Mármore branco", swatch: "#e6e4df", accent: "#b6b1a6" },
+  { key: "checker-retro", label: "Xadrez arcade", swatch: "#1b1c26", accent: "#e2e8f0" },
+  { key: "carpet-gamer", label: "Carpete gamer", swatch: "#1c1630", accent: "#6d28d9" },
+  { key: "concrete-loft", label: "Cimento queimado", swatch: "#3c404b", accent: "#5a606f" },
+  { key: "tatami-zen", label: "Tatame japonês", swatch: "#b5a676", accent: "#3f4f35" },
+  { key: "grass-pixel", label: "Gramado 8-bit", swatch: "#2f6b2f", accent: "#4ea83b" },
+];
+
 export interface WallShelfItem {
   id: string;
   wall: Exclude<RoomWallId, "door">;
@@ -810,6 +853,10 @@ export interface RoomState {
   roomWallCustomUrl: string | null;
   /** Cor lisa normal das paredes quando roomWallStyle === "solid-color". */
   roomWallColor?: string;
+  /** Estilo, cor lisa ou imagem personalizada (Google HD / foto) do CHÃO do Quarto 3D (100% livre!). */
+  roomFloorStyle?: RoomFloorStyleKey;
+  roomFloorCustomUrl?: string | null;
+  roomFloorColor?: string;
   /** Prateleiras avulsas flutuantes presas direto nas paredes! */
   wallShelves: WallShelfItem[];
   /** Adesivos personalizados colados nas estantes! */
@@ -844,6 +891,8 @@ export interface RoomState {
   dismissedGameIds?: number[];
   /** Flag indicando que o quarto já passou pela primeira sincronização de empilhamento automático na mesa do PC. */
   deskAutoSyncReady?: boolean;
+  /** Economia de Moedinhas (🪙), limites de criação ("criou, travou"), passes mensais e placa 3D de Metas. */
+  economy?: RoomEconomyState;
   seeded: boolean;
 }
 
@@ -1040,6 +1089,19 @@ export function normalizeRoomState(
         typeof parsed.roomWallColor === "string" && /^#[0-9a-f]{3,8}$/i.test(parsed.roomWallColor)
           ? parsed.roomWallColor
           : "#1b1c26",
+      roomFloorStyle:
+        parsed.roomFloorStyle &&
+        (parsed.roomFloorStyle === "custom" ||
+          parsed.roomFloorStyle === "solid-color" ||
+          ROOM_FLOOR_STYLES.some((s) => s.key === parsed.roomFloorStyle))
+          ? parsed.roomFloorStyle
+          : "wood-dark",
+      roomFloorCustomUrl:
+        typeof parsed.roomFloorCustomUrl === "string" ? parsed.roomFloorCustomUrl : null,
+      roomFloorColor:
+        typeof parsed.roomFloorColor === "string" && /^#[0-9a-f]{3,8}$/i.test(parsed.roomFloorColor)
+          ? parsed.roomFloorColor
+          : "#2b1b11",
       wallShelves: Array.isArray(parsed.wallShelves) ? parsed.wallShelves : [],
       shelfStickers: Array.isArray(parsed.shelfStickers) ? parsed.shelfStickers : [],
       roomBrightness:
@@ -1101,6 +1163,7 @@ export function normalizeRoomState(
         ? parsed.dismissedGameIds.filter((n): n is number => typeof n === "number")
         : [],
       deskAutoSyncReady: Boolean(parsed.deskAutoSyncReady),
+      economy: normalizeRoomEconomy(parsed.economy),
       seeded: true,
     };
   }
@@ -1206,6 +1269,9 @@ function createSeededRoomState(collectionGames: Game[]): RoomState {
     roomWallStyle: "dark-slate",
     roomWallCustomUrl: null,
     roomWallColor: "#1b1c26",
+    roomFloorStyle: "wood-dark",
+    roomFloorCustomUrl: null,
+    roomFloorColor: "#2b1b11",
     wallShelves: [],
     shelfStickers: [],
     roomBrightness: 65,
@@ -1226,6 +1292,7 @@ function createSeededRoomState(collectionGames: Game[]): RoomState {
     mobileQuality: "auto",
     dismissedGameIds: [],
     deskAutoSyncReady: true,
+    economy: createDefaultRoomEconomy(),
     seeded: true,
   };
 }

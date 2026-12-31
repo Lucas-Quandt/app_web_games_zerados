@@ -7,6 +7,7 @@ import * as THREE from "three";
 import {
   STICKER_PRESETS,
   type BedsideMusicState,
+  type RoomFloorStyleKey,
   type RoomWallStyleKey,
   type RugStyleKey,
   type ShelfSticker,
@@ -3549,4 +3550,391 @@ export function buildBedsidePhone3D(maxAniso = 4): BedsidePhone3DHandle {
       for (const d of disposables) d.dispose();
     },
   };
+}
+
+/* ==========================================================================
+   11. PLACA / BOTÃO 3D ARRASTÁVEL DE METAS & MOEDINHAS (COLÁVEL EM QUALQUER SUPERFÍCIE!)
+   ========================================================================== */
+
+export interface GoalsPlaque3DHandle {
+  root: THREE.Group;
+  hitMesh: THREE.Mesh;
+  highlightMesh: THREE.Mesh;
+  updateCoins: (balance: number, isCreator: boolean) => void;
+  dispose: () => void;
+}
+
+export function buildGoalsPlaque3D(maxAniso = 4): GoalsPlaque3DHandle {
+  const disposables: Array<{ dispose: () => void }> = [];
+  const root = new THREE.Group();
+  root.userData.goalsPlaque = true;
+
+  const W = 0.38;
+  const H = 0.23;
+  const D = 0.018;
+
+  // Moldura dourada metálica 3D com fundo escuro elegante
+  const frameGeo = new THREE.BoxGeometry(W + 0.022, H + 0.022, D);
+  const frameMat = new THREE.MeshStandardMaterial({
+    color: 0xd4a017,
+    roughness: 0.26,
+    metalness: 0.78,
+    emissive: 0x784800,
+    emissiveIntensity: 0.22,
+  });
+  const frame = new THREE.Mesh(frameGeo, frameMat);
+  frame.position.z = D / 2;
+  frame.castShadow = true;
+  frame.receiveShadow = true;
+  frame.userData.goalsPlaque = true;
+  root.add(frame);
+
+  // Tela emissiva frontal com o saldo ao vivo de Moedinhas 🪙
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 310;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, maxAniso);
+
+  const faceGeo = new THREE.PlaneGeometry(W, H);
+  const faceMat = new THREE.MeshStandardMaterial({
+    map: tex,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: tex,
+    emissiveIntensity: 0.75,
+    roughness: 0.22,
+    metalness: 0.12,
+  });
+  const face = new THREE.Mesh(faceGeo, faceMat);
+  face.position.z = D + 0.0012;
+  face.userData.goalsPlaque = true;
+  root.add(face);
+
+  // Hitbox levemente maior pra facilitar clique e arraste em qualquer ângulo
+  const hitGeo = new THREE.BoxGeometry(W + 0.06, H + 0.06, D + 0.04);
+  const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+  const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+  hitMesh.position.z = D / 2 + 0.01;
+  hitMesh.userData.goalsPlaque = true;
+  root.add(hitMesh);
+
+  // Contorno de destaque verde ao passar o mouse
+  const hlGeo = new THREE.PlaneGeometry(W + 0.045, H + 0.045);
+  const hlMat = new THREE.MeshBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0.42,
+    side: THREE.DoubleSide,
+  });
+  const highlightMesh = new THREE.Mesh(hlGeo, hlMat);
+  highlightMesh.position.z = D + 0.003;
+  highlightMesh.visible = false;
+  root.add(highlightMesh);
+
+  disposables.push(
+    frameGeo,
+    frameMat,
+    tex,
+    faceGeo,
+    faceMat,
+    hitGeo,
+    hitMat,
+    hlGeo,
+    hlMat,
+  );
+
+  const updateCoins = (balance: number, isCreator: boolean) => {
+    const ctx = canvas.getContext("2d")!;
+    const cw = canvas.width;
+    const ch = canvas.height;
+    const grad = ctx.createLinearGradient(0, 0, cw, ch);
+    grad.addColorStop(0, "#121629");
+    grad.addColorStop(0.55, "#1b1633");
+    grad.addColorStop(1, "#0f172a");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, cw, ch);
+
+    // Borda interna dourada
+    ctx.strokeStyle = isCreator ? "#f59e0b" : "#fbbf24";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(12, 12, cw - 24, ch - 24);
+
+    // Faixa superior
+    ctx.fillStyle = isCreator ? "rgba(245,158,11,0.22)" : "rgba(251,191,36,0.16)";
+    ctx.fillRect(15, 15, cw - 30, 58);
+
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#fde68a";
+    ctx.font = "900 28px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText(isCreator ? "★ METAS & CRIADOR ★" : "★ METAS & LOJA ★", cw / 2, 54);
+
+    // Desenho vetorial dourado da Moedinha (nunca falha por falta de fonte emoji!)
+    const drawGoldenCoin = (cx: number, cy: number, r: number) => {
+      ctx.save();
+      const rimGrad = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+      rimGrad.addColorStop(0, "#fef08a");
+      rimGrad.addColorStop(0.5, "#f59e0b");
+      rimGrad.addColorStop(1, "#b45309");
+      ctx.fillStyle = rimGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#78350f";
+      ctx.stroke();
+
+      const faceGrad = ctx.createRadialGradient(cx - r * 0.25, cy - r * 0.25, 2, cx, cy, r * 0.8);
+      faceGrad.addColorStop(0, "#fef9c3");
+      faceGrad.addColorStop(0.6, "#fbbf24");
+      faceGrad.addColorStop(1, "#d97706");
+      ctx.fillStyle = faceGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.74, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Estrela central em alto relevo
+      ctx.fillStyle = "#fffbeb";
+      ctx.strokeStyle = "#b45309";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const ang = (i * Math.PI) / 5 - Math.PI / 2;
+        const rad = i % 2 === 0 ? r * 0.42 : r * 0.19;
+        const sx = cx + Math.cos(ang) * rad;
+        const sy = cy + Math.sin(ang) * rad;
+        if (i === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    // Saldo grande de moedinhas com a moedinha dourada desenhada ao lado
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "900 68px 'Segoe UI', system-ui, sans-serif";
+    if (isCreator) {
+      drawGoldenCoin(102, 146, 30);
+      ctx.fillText("LIVRE", cw / 2 + 28, 168);
+    } else {
+      const numStr = String(balance);
+      const textW = ctx.measureText(numStr).width;
+      const totalW = 64 + 16 + textW;
+      const startX = (cw - totalW) / 2;
+      drawGoldenCoin(startX + 32, 146, 30);
+      ctx.textAlign = "left";
+      ctx.fillText(numStr, startX + 76, 168);
+      ctx.textAlign = "center";
+    }
+
+    // Legenda de uso
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "700 22px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText(
+      isCreator
+        ? "Tudo desbloqueado · Enviar moedas"
+        : balance === 1
+          ? "1 moedinha disponível"
+          : `${balance} moedinhas disponíveis`,
+      cw / 2,
+      222,
+    );
+
+    // Dica inferior
+    ctx.fillStyle = "#34d399";
+    ctx.font = "800 19px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("Clique pra abrir · Arraste pra mover", cw / 2, 272);
+
+    tex.needsUpdate = true;
+  };
+
+  updateCoins(0, false);
+
+  return {
+    root,
+    hitMesh,
+    highlightMesh,
+    updateCoins,
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/* ==========================================================================
+   12. TEXTURAS PROCEDURAIS HD PARA O CHÃO DO QUARTO 3D (100% LIVRE!)
+   ========================================================================== */
+
+export function createRoomFloorTexture(
+  style: RoomFloorStyleKey,
+  aniso = 4,
+  solidColor = "#2b1b11",
+): { tex: THREE.CanvasTexture; roughness: number } {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext("2d")!;
+  let roughness = 0.56;
+
+  if (style === "solid-color") {
+    ctx.fillStyle = solidColor || "#2b1b11";
+    ctx.fillRect(0, 0, 512, 512);
+    // Textura sutil fosca pra não ficar chapado
+    for (let i = 0; i < 1600; i++) {
+      ctx.fillStyle = i % 2 === 0 ? "rgba(255,255,255,0.025)" : "rgba(0,0,0,0.035)";
+      ctx.fillRect((i * 73) % 512, (i * 137) % 512, 3, 3);
+    }
+    roughness = 0.65;
+  } else if (style === "wood-oak") {
+    ctx.fillStyle = "#b08252";
+    ctx.fillRect(0, 0, 512, 512);
+    const plankH = 64;
+    for (let row = 0; row < 8; row++) {
+      const y = row * plankH;
+      const shade = (row % 3) * 8 - 8;
+      ctx.fillStyle = `rgb(${176 + shade}, ${130 + shade}, ${82 + shade})`;
+      ctx.fillRect(0, y, 512, plankH - 2);
+      ctx.fillStyle = "rgba(60,34,12,0.28)";
+      ctx.fillRect(0, y + plankH - 2, 512, 2);
+      const jointX = ((row * 193) % 380) + 60;
+      ctx.fillRect(jointX, y, 2, plankH);
+      for (let g = 0; g < 18; g++) {
+        ctx.fillStyle = g % 2 === 0 ? "rgba(90,52,18,0.09)" : "rgba(255,236,200,0.08)";
+        ctx.fillRect(0, y + ((g * 19) % (plankH - 4)), 512, 2);
+      }
+    }
+    roughness = 0.52;
+  } else if (style === "marble-black" || style === "marble-white") {
+    const dark = style === "marble-black";
+    ctx.fillStyle = dark ? "#14161c" : "#eae8e3";
+    ctx.fillRect(0, 0, 512, 512);
+    // Rejunte sutil de porcelanato grande 2x2
+    ctx.strokeStyle = dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.1)";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(1.5, 1.5, 253, 253);
+    ctx.strokeRect(257.5, 1.5, 253, 253);
+    ctx.strokeRect(1.5, 257.5, 253, 253);
+    ctx.strokeRect(257.5, 257.5, 253, 253);
+    // Veios elegantes de mármore
+    for (let v = 0; v < 14; v++) {
+      ctx.strokeStyle = dark
+        ? v % 3 === 0
+          ? "rgba(212,175,55,0.22)"
+          : "rgba(255,255,255,0.08)"
+        : "rgba(110,108,104,0.16)";
+      ctx.lineWidth = 1.5 + (v % 3);
+      ctx.beginPath();
+      let vx = (v * 97) % 512;
+      let vy = (v * 53) % 512;
+      ctx.moveTo(vx, vy);
+      for (let s = 0; s < 6; s++) {
+        vx += 52 + ((v * 23 + s * 17) % 35);
+        vy += ((s % 2 === 0 ? 1 : -1) * (18 + ((v * 13) % 24)));
+        ctx.lineTo(vx % 512, (vy + 512) % 512);
+      }
+      ctx.stroke();
+    }
+    roughness = 0.24;
+  } else if (style === "checker-retro") {
+    const tile = 64;
+    for (let r = 0; r < 8; r++) {
+      for (let col = 0; col < 8; col++) {
+        ctx.fillStyle = (r + col) % 2 === 0 ? "#181a24" : "#e5e7eb";
+        ctx.fillRect(col * tile, r * tile, tile, tile);
+      }
+    }
+    roughness = 0.34;
+  } else if (style === "carpet-gamer") {
+    ctx.fillStyle = "#1a142e";
+    ctx.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 4000; i++) {
+      ctx.fillStyle =
+        i % 5 === 0
+          ? "rgba(139,92,246,0.18)"
+          : i % 2 === 0
+            ? "rgba(255,255,255,0.04)"
+            : "rgba(0,0,0,0.16)";
+      ctx.fillRect((i * 59) % 512, (i * 101) % 512, 3, 2);
+    }
+    // Linhas sutis geométricas cyber
+    ctx.strokeStyle = "rgba(124,58,237,0.22)";
+    ctx.lineWidth = 2;
+    for (let p = 0; p < 512; p += 128) {
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, 512);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, p);
+      ctx.lineTo(512, p);
+      ctx.stroke();
+    }
+    roughness = 0.88;
+  } else if (style === "concrete-loft") {
+    ctx.fillStyle = "#3f4450";
+    ctx.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 3200; i++) {
+      const a = (i % 7) * 0.015;
+      ctx.fillStyle = i % 2 === 0 ? `rgba(255,255,255,${a})` : `rgba(10,12,18,${a + 0.03})`;
+      ctx.fillRect((i * 83) % 512, (i * 149) % 512, 8, 8);
+    }
+    ctx.strokeStyle = "rgba(0,0,0,0.22)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, 510, 510);
+    roughness = 0.72;
+  } else if (style === "tatami-zen") {
+    ctx.fillStyle = "#b7a978";
+    ctx.fillRect(0, 0, 512, 512);
+    // Trama fina de junco do tatame
+    for (let y = 0; y < 512; y += 4) {
+      ctx.fillStyle = y % 8 === 0 ? "rgba(90,78,42,0.18)" : "rgba(255,248,210,0.12)";
+      ctx.fillRect(0, y, 512, 2);
+    }
+    // Bordas escuras tradicionais (heri)
+    ctx.fillStyle = "#2b3a29";
+    ctx.fillRect(0, 0, 512, 14);
+    ctx.fillRect(0, 250, 512, 14);
+    ctx.fillRect(0, 0, 14, 512);
+    ctx.fillRect(250, 0, 14, 250);
+    roughness = 0.78;
+  } else if (style === "grass-pixel") {
+    const px = 32;
+    const greens = ["#2e6f2e", "#388032", "#449438", "#276128", "#4fa63e"];
+    for (let r = 0; r < 16; r++) {
+      for (let col = 0; col < 16; col++) {
+        ctx.fillStyle = greens[(r * 7 + col * 13) % greens.length]!;
+        ctx.fillRect(col * px, r * px, px, px);
+      }
+    }
+    roughness = 0.85;
+  } else {
+    // wood-dark (Madeira escura corrida clássica)
+    ctx.fillStyle = "#2c1c12";
+    ctx.fillRect(0, 0, 512, 512);
+    const plankH = 64;
+    for (let row = 0; row < 8; row++) {
+      const y = row * plankH;
+      const shade = (row % 3) * 5 - 5;
+      ctx.fillStyle = `rgb(${46 + shade}, ${29 + shade}, ${19 + shade})`;
+      ctx.fillRect(0, y, 512, plankH - 2);
+      ctx.fillStyle = "rgba(8,4,2,0.55)";
+      ctx.fillRect(0, y + plankH - 2, 512, 2);
+      const jointX = ((row * 197) % 390) + 55;
+      ctx.fillRect(jointX, y, 2, plankH);
+      for (let g = 0; g < 16; g++) {
+        ctx.fillStyle = g % 2 === 0 ? "rgba(0,0,0,0.12)" : "rgba(180,120,70,0.06)";
+        ctx.fillRect(0, y + ((g * 21) % (plankH - 4)), 512, 2);
+      }
+    }
+    roughness = 0.56;
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(5.5, 4.2);
+  configureTex(tex, aniso);
+  return { tex, roughness };
 }

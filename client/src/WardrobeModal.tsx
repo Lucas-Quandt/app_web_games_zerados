@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { fileToArtJpeg } from "./artClient";
+import { CoinIcon } from "./CoinIcon";
 import { BOTTOM_DESIGNS, SHIRT_DESIGNS } from "./roomFurniture3d";
 import {
   BOOKCASE_COLOR_SWATCHES,
@@ -220,6 +221,13 @@ export function WardrobeModal({
   wardrobeStyle = "dark-walnut",
   wardrobeColor = null,
   onChangeWardrobeAppearance,
+  isUnlimited = true,
+  coinsBalance = 0,
+  shirtsRemaining = 999,
+  shortsRemaining = 999,
+  pantsRemaining = 999,
+  onConsumeGarmentSlot,
+  onBuyGarmentSlot,
   onClose,
   onSaved,
   onMoveWardrobe,
@@ -235,6 +243,13 @@ export function WardrobeModal({
     style: BookcaseStyleKey;
     color: string | null;
   }) => void;
+  isUnlimited?: boolean;
+  coinsBalance?: number;
+  shirtsRemaining?: number;
+  shortsRemaining?: number;
+  pantsRemaining?: number;
+  onConsumeGarmentSlot?: (kind: "shirt" | "shorts" | "pants") => void;
+  onBuyGarmentSlot?: (kind: "shirt" | "shorts" | "pants") => void;
   onClose: () => void;
   onSaved: (next: UserProfile, toastMsg?: string) => void;
   onMoveWardrobe?: () => void;
@@ -581,6 +596,20 @@ export function WardrobeModal({
   }
 
   async function handleSaveAndWear() {
+    const slotKind: "shirt" | "shorts" | "pants" =
+      garmentTab === "shirt" ? "shirt" : garmentTab === "bermuda" ? "shorts" : "pants";
+    const remainingForTab =
+      slotKind === "shirt"
+        ? shirtsRemaining
+        : slotKind === "shorts"
+          ? shortsRemaining
+          : pantsRemaining;
+    if (!isUnlimited && remainingForTab <= 0) {
+      setErr(
+        `Suas vagas grátis de ${slotKind === "shirt" ? "camisas" : slotKind === "shorts" ? "bermudas" : "calças"} acabaram! Compre +1 vaga por 3 moedinhas abaixo (saldo: ${coinsBalance}).`,
+      );
+      return;
+    }
     setSaving(true);
     setErr(null);
     try {
@@ -604,7 +633,8 @@ export function WardrobeModal({
           clearCustomDrawing: !useCustom,
           saveToRackName: autoName,
         });
-        onSaved(updated, "👕 Camisa salva e vestida! Já está aparecendo no Espelho 3D e pros amigos!");
+        onConsumeGarmentSlot?.("shirt");
+        onSaved(updated, "👕 Camisa criada, salva e vestida! (Depois de criada, fica travada contra edição!)");
         setShirtName("");
       } else {
         const style: PantsStyle = garmentTab === "bermuda" ? "bermuda" : "calca";
@@ -627,9 +657,10 @@ export function WardrobeModal({
           clearCustomDrawing: !useCustom,
           saveToRackName: autoName,
         });
+        onConsumeGarmentSlot?.(style === "bermuda" ? "shorts" : "pants");
         onSaved(
           updated,
-          `${style === "bermuda" ? "🩳 Bermuda" : "👖 Calça"} salva e vestida! Veja no Espelho 3D!`,
+          `${style === "bermuda" ? "🩳 Bermuda" : "👖 Calça"} criada, salva e vestida! Veja no Espelho 3D!`,
         );
         setBottomName("");
       }
@@ -707,6 +738,21 @@ export function WardrobeModal({
       }
 
       // Enviando uma peça recém-criada no editor (sem salvar cópia no seu guarda-roupas!)
+      const giftSlotKind: "shirt" | "shorts" | "pants" =
+        garmentTab === "shirt" ? "shirt" : garmentTab === "bermuda" ? "shorts" : "pants";
+      const remainingForGift =
+        giftSlotKind === "shirt"
+          ? shirtsRemaining
+          : giftSlotKind === "shorts"
+            ? shortsRemaining
+            : pantsRemaining;
+      if (!isUnlimited && remainingForGift <= 0) {
+        setErr(
+          `Você precisa de 1 vaga livre de ${giftSlotKind === "shirt" ? "camisa" : giftSlotKind === "shorts" ? "bermuda" : "calça"} pra fabricar uma peça nova (ou presenteie uma peça já salva do seu armário!).`,
+        );
+        setSendingGift(false);
+        return;
+      }
       const useCustom = activeMode !== "presets" && Boolean(activeCustomData);
       const kindLabel =
         garmentTab === "shirt" ? "Camisa" : garmentTab === "bermuda" ? "Bermuda" : "Calça";
@@ -727,6 +773,7 @@ export function WardrobeModal({
         ribbonColor: giftRibbonColor,
         note: giftNote,
       });
+      onConsumeGarmentSlot?.(giftSlotKind);
 
       setGiftPanelOpen(false);
       setGiftingSavedItem(null);
@@ -1114,6 +1161,47 @@ export function WardrobeModal({
             </div>
           )}
         </div>
+
+        {/* BARRA DE VAGAS DE CRIAÇÃO ("CRIOU, TRAVOU!" + COMPRAR +1 POR 3 🪙) */}
+        {!isUnlimited && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-amber-500/12 px-3 py-2 text-[11px] ring-1 ring-amber-400/35">
+            {(() => {
+              const kind =
+                garmentTab === "shirt" ? "shirt" : garmentTab === "bermuda" ? "shorts" : "pants";
+              const rem =
+                kind === "shirt" ? shirtsRemaining : kind === "shorts" ? shortsRemaining : pantsRemaining;
+              const label =
+                kind === "shirt" ? "camisas" : kind === "shorts" ? "bermudas" : "calças";
+              return (
+                <>
+                  <span className="inline-flex items-center gap-1 font-bold text-amber-100">
+                    {rem > 0 ? (
+                      <>✨ Vagas livres pra criar {label}: {rem} · Depois de criar, fica travada!</>
+                    ) : (
+                      <>
+                        🔒 Sem vagas grátis de {label} (Saldo: <CoinIcon size={13} /> {coinsBalance})
+                      </>
+                    )}
+                  </span>
+                  {onBuyGarmentSlot && (
+                    <button
+                      type="button"
+                      disabled={coinsBalance < 3}
+                      onClick={() => onBuyGarmentSlot(kind)}
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10.5px] font-extrabold transition ${
+                        coinsBalance >= 3
+                          ? "bg-[#ffb627] text-[#141a38] hover:bg-[#ffd166]"
+                          : "cursor-not-allowed bg-white/10 text-white/45"
+                      }`}
+                    >
+                      +1 vaga (<CoinIcon size={12} /> 3)
+                    </button>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        )}
 
         {/* PRÉVIA GRANDE DA PEÇA QUE VOCÊ ESTÁ CRIANDO */}
         <div className="flex items-center justify-around gap-3 rounded-2xl bg-black/35 px-4 py-2.5 ring-1 ring-white/10">
@@ -1567,7 +1655,7 @@ export function WardrobeModal({
                 }}
                 className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-2 text-[11px] font-bold text-sky-200 ring-1 ring-sky-400/40 hover:bg-sky-500/30"
               >
-                🪞 Espelho
+                <Sparkles size={12} /> Espelho
               </button>
             )}
             <button
@@ -1601,15 +1689,37 @@ export function WardrobeModal({
               <Gift size={12} /> Dar de presente
             </button>
           </div>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleSaveAndWear()}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#ffb627] px-4 py-2 text-xs font-extrabold text-[#141a38] shadow disabled:opacity-60"
-          >
-            {saving && <Loader2 size={13} className="animate-spin" />}
-            {isShirt ? "👕 Salvar & Vestir!" : garmentTab === "bermuda" ? "🩳 Salvar & Vestir!" : "👖 Salvar & Vestir!"}
-          </button>
+          {(() => {
+            const kind =
+              garmentTab === "shirt" ? "shirt" : garmentTab === "bermuda" ? "shorts" : "pants";
+            const rem =
+              kind === "shirt" ? shirtsRemaining : kind === "shorts" ? shortsRemaining : pantsRemaining;
+            const locked = !isUnlimited && rem <= 0;
+            return locked && onBuyGarmentSlot ? (
+              <button
+                type="button"
+                disabled={coinsBalance < 3}
+                onClick={() => onBuyGarmentSlot(kind)}
+                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-extrabold shadow ${
+                  coinsBalance >= 3
+                    ? "bg-[#ffb627] text-[#141a38]"
+                    : "cursor-not-allowed bg-white/12 text-white/45"
+                }`}
+              >
+                <Lock size={13} /> Comprar +1 vaga (<CoinIcon size={13} /> 3)
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSaveAndWear()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#ffb627] px-4 py-2 text-xs font-extrabold text-[#141a38] shadow disabled:opacity-60"
+              >
+                {saving && <Loader2 size={13} className="animate-spin" />}
+                {isShirt ? "👕 Criar & Vestir!" : garmentTab === "bermuda" ? "🩳 Criar & Vestir!" : "👖 Criar & Vestir!"}
+              </button>
+            );
+          })()}
         </div>
         </>
         )}

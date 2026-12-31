@@ -16,6 +16,7 @@ import {
   CloudOff,
   Columns2,
   Compass,
+  Crown,
   Disc3,
   DoorOpen,
   ExternalLink,
@@ -30,6 +31,7 @@ import {
   ImagePlus,
   Layers,
   Lightbulb,
+  Lock,
   Maximize2,
   MessageCircle,
   Mic,
@@ -55,6 +57,7 @@ import {
   Sticker,
   Sun,
   Trash2,
+  Trophy,
   Type,
   UserPlus,
   Users,
@@ -76,6 +79,7 @@ import {
   urlToHdFigureCutout,
 } from "./artClient";
 import { BOX_FORMATS, boxFormatSpec, detectBoxFormat } from "./boxFormats";
+import { CoinIcon } from "./CoinIcon";
 import {
   discCacheKey,
   enhanceImageToHD,
@@ -98,6 +102,20 @@ import {
 import { searchVisualMediaArt } from "./mediaSearchClient";
 import { importLabelFromUrl } from "./mediaConfig";
 import { RoomDoorScreen } from "./RoomDoorScreen";
+import {
+  claimFirstCinemaCoin,
+  computeEconomySummary,
+  currentMonthKey,
+  daysUntilNextMonth,
+  ECONOMY_PRICES,
+  isCreatorEmail,
+  normalizeRoomEconomy,
+  purchaseShopItem,
+  syncCollectionCoins,
+  syncFriendCoins,
+  type ShopItemKey,
+} from "./roomEconomy";
+import { RoomGoalsShopModal } from "./RoomGoalsShopModal";
 import type { CinemaSeatSpec } from "./roomCinema3d";
 import { GUIDE_BOOK_SPREAD_COUNT } from "./roomFurniture3d";
 import {
@@ -138,6 +156,7 @@ import {
   POSE_LABELS,
   POSTER_SIZES,
   presetToTransform,
+  ROOM_FLOOR_STYLES,
   ROOM_LEDS,
   ROOM_WALL_SOLID_COLORS,
   ROOM_WALL_STYLES,
@@ -223,6 +242,7 @@ interface PendingFigureState {
   mode: "new" | "move";
   movingId?: string;
   figure: Omit<ActionFigureItem, "x" | "y" | "z" | "rotY">;
+  consumeEconomyPass?: "personal" | "gift-monthly";
 }
 
 const WALL_NAMES: Record<RoomWallId, string> = {
@@ -294,6 +314,7 @@ export interface RoomShelf3DProps {
   roomOwnerUserId?: string | null;
   roomOwnerProfile?: UserProfile | null;
   myProfile?: UserProfile | null;
+  userEmail?: string | null;
   readOnly?: boolean;
   isFriend?: boolean;
   friendRequestPending?: boolean;
@@ -361,6 +382,7 @@ function RoomShelf3DInner({
   roomOwnerUserId,
   roomOwnerProfile,
   myProfile,
+  userEmail = null,
   readOnly = false,
   friends = [],
   unopenedGifts = [],
@@ -393,8 +415,9 @@ function RoomShelf3DInner({
   authorizedHelpersRef.current = authorizedHelpers;
   const [selectedPeerUserId, setSelectedPeerUserId] = useState<string | null>(null);
 
-  // Papel de parede do quarto (sem fundo embaçado!)
+  // Papel de parede e CHÃO do quarto (sem fundo embaçado! Chão é 100% livre!)
   const [wallStyleOpen, setWallStyleOpen] = useState(false);
+  const [wallPanelTarget, setWallPanelTarget] = useState<"walls" | "floor">("walls");
   const [wallTab, setWallTab] = useState<"presets" | "color" | "google">("presets");
   const [wallGoogleQuery, setWallGoogleQuery] = useState("");
   const [wallGoogleSearching, setWallGoogleSearching] = useState(false);
@@ -406,6 +429,17 @@ function RoomShelf3DInner({
   const [wallError, setWallError] = useState<string | null>(null);
   const wallPhotoRef = useRef<HTMLInputElement | null>(null);
 
+  const [floorTab, setFloorTab] = useState<"presets" | "color" | "google">("presets");
+  const [floorGoogleQuery, setFloorGoogleQuery] = useState("");
+  const [floorGoogleSearching, setFloorGoogleSearching] = useState(false);
+  const [floorGoogleResults, setFloorGoogleResults] = useState<
+    Array<{ label: string; url: string }>
+  >([]);
+  const [floorUrlInput, setFloorUrlInput] = useState("");
+  const [floorEnhancingHd, setFloorEnhancingHd] = useState(false);
+  const [floorError, setFloorError] = useState<string | null>(null);
+  const floorPhotoRef = useRef<HTMLInputElement | null>(null);
+
   // Presentes atrás da porta (Action Figures E Roupas!) + embrulhar Action Figure pra enviar pra amigo!
   const [openingGift, setOpeningGift] = useState<ActionFigureGift | null>(null);
   const [openingClothingGift, setOpeningClothingGift] = useState<ClothingGiftItem | null>(null);
@@ -416,7 +450,18 @@ function RoomShelf3DInner({
     imageUrl: string | null;
     accentColor: string;
     sourceFigureId?: string | null;
+    consumeMonthlyGiftPass?: boolean;
+    consumePersonalFigurePass?: boolean;
   } | null>(null);
+  // Economia de Moedinhas (🪙), Modo Criador (lucasquandt10@gmail.com) e Presentes Embrulhados
+  const isCreatorAccount = isCreatorEmail(userEmail);
+  const [simulateRegularUser, setSimulateRegularUser] = useState(false);
+  const isUnlimited = isCreatorAccount && !simulateRegularUser;
+  const isUnlimitedRef = useRef(isUnlimited);
+  isUnlimitedRef.current = isUnlimited;
+  const [goalsModalOpen, setGoalsModalOpen] = useState(false);
+  const [figureCreateMode, setFigureCreateMode] = useState<"personal" | "gift-monthly">("personal");
+  const [wrappedGiftFigureId, setWrappedGiftFigureId] = useState<string | null>(null);
   const [giftRecipientId, setGiftRecipientId] = useState<string>("");
   const [giftBoxColor, setGiftBoxColor] = useState<string>("#dc2626");
   const [giftRibbonColor, setGiftRibbonColor] = useState<string>("#fbbf24");
@@ -452,6 +497,78 @@ function RoomShelf3DInner({
   roomRef.current = room;
   const gamesRef = useRef(games);
   gamesRef.current = games;
+
+  // Economia do Quarto 3D (moedinhas, limites "criou travou", passes mensais de Action Figure e Criador)
+  const economy = useMemo(() => normalizeRoomEconomy(room.economy), [room.economy]);
+  const economySummary = useMemo(
+    () => computeEconomySummary(economy, isUnlimited),
+    [economy, isUnlimited],
+  );
+  const validCollectionIds = useMemo(
+    () =>
+      games
+        .filter((g) => g.title.trim().length > 0 && Boolean(coverOf(g)) && Boolean(backCoverOf(g)))
+        .map((g) => g.id),
+    [games, coverOf, backCoverOf],
+  );
+
+  function handleBuyShopItem(item: ShopItemKey) {
+    if (readOnly || isUnlimited) return;
+    const res = purchaseShopItem(normalizeRoomEconomy(roomRef.current.economy), item);
+    if (!res.ok) {
+      setRoomToast(res.reason);
+      return;
+    }
+    setRoom((prev) => ({ ...prev, economy: res.next }));
+    const labels: Record<ShopItemKey, string> = {
+      poster: "+1 vaga de Pôster / Quadro desbloqueada!",
+      shirt: "+1 vaga de Camisa desbloqueada no Guarda-Roupas!",
+      shorts: "+1 vaga de Bermuda desbloqueada no Guarda-Roupas!",
+      pants: "+1 vaga de Calça desbloqueada no Guarda-Roupas!",
+      stickersPack3: "+3 Adesivos desbloqueados!",
+      wallArt: "+1 troca de Papel de Parede HD desbloqueada!",
+      rugArt: "+1 troca de Arte do Tapete desbloqueada!",
+      wallShelf: "+1 Prateleira Avulsa desbloqueada!",
+      figure: "+1 Action Figure 3D extra desbloqueado!",
+      pcYoutube: "📺 YouTube no Monitor do PC liberado pra sempre!",
+      bedsideMusic: "📱 Celular 3D (Spotify & Deezer) liberado pra sempre!",
+      extraBookcase: "📚 +1 Estante Extra liberada pro quarto!",
+    };
+    setRoomToast(`Compra concluída: ${labels[item]}`);
+  }
+
+  function consumeGarmentSlot(kind: "shirt" | "shorts" | "pants") {
+    if (readOnly || isUnlimitedRef.current) return;
+    setRoom((prev) => {
+      const econ = normalizeRoomEconomy(prev.economy);
+      return {
+        ...prev,
+        economy: {
+          ...econ,
+          shirtsUsed: kind === "shirt" ? econ.shirtsUsed + 1 : econ.shirtsUsed,
+          shortsUsed: kind === "shorts" ? econ.shortsUsed + 1 : econ.shortsUsed,
+          pantsUsed: kind === "pants" ? econ.pantsUsed + 1 : econ.pantsUsed,
+        },
+      };
+    });
+  }
+
+  function triggerHostFirstCinemaCoin(): string | undefined {
+    if (readOnly) return undefined;
+    const hostId = myProfile?.userId || roomOwnerUserId || "me";
+    const econ = normalizeRoomEconomy(roomRef.current.economy);
+    const res = claimFirstCinemaCoin(econ, hostId);
+    if (!res.awarded) return undefined;
+    setRoom((prev) => {
+      const latest = normalizeRoomEconomy(prev.economy);
+      const r2 = claimFirstCinemaCoin(latest, hostId);
+      return r2.awarded ? { ...prev, economy: r2.next } : prev;
+    });
+    window.setTimeout(() => {
+      setRoomToast("🎬 +1 moedinha liberada pela 1ª sessão de Cinema! Amigos presentes também ganharam!");
+    }, 900);
+    return hostId;
+  }
   const [cloudSyncStatus, setCloudSyncStatus] = useState<
     "loading" | "synced" | "saving" | "error"
   >("loading");
@@ -915,6 +1032,22 @@ function RoomShelf3DInner({
         onCinemaSync: (incoming) => {
           setCinemaState(incoming);
           setCinemaDimmed(incoming.mode !== "idle" && incoming.playing);
+          if (readOnly && incoming.grantFirstCinemaCoinHostId && myProfile?.userId) {
+            const hostId = incoming.grantFirstCinemaCoinHostId;
+            void (async () => {
+              try {
+                const { state: rawMyRoom } = await api.loadUserRoom();
+                const normalized = normalizeRoomState(rawMyRoom, gamesRef.current);
+                const res = claimFirstCinemaCoin(normalizeRoomEconomy(normalized.economy), hostId);
+                if (res.awarded) {
+                  await api.saveUserRoom({ ...normalized, economy: res.next });
+                  setRoomToast("🎬 +1 moedinha ganha por assistir à 1ª sessão de cinema com seu amigo!");
+                }
+              } catch {
+                // ignora se offline
+              }
+            })();
+          }
           if (incoming.mode === "youtube" && incoming.url) {
             setRoomToast(`🎬 Cinema: “${incoming.title || "Sessão sincronizada"}” rodando no Telão!`);
           } else if (incoming.mode === "mp4" && incoming.url && cinemaVideoRef.current) {
@@ -1451,6 +1584,12 @@ function RoomShelf3DInner({
           setPosterDialog(null);
           setPcDialogOpen(false);
           setInspectingUid(null);
+          const found = roomRef.current.actionFigures.find((f) => f.id === figureId);
+          if (found?.wrappedForGift) {
+            setInspectingFigureId(null);
+            setWrappedGiftFigureId(figureId);
+            return;
+          }
           setInspectingFigureId(figureId);
         },
         onActionFigureMove: (figureId, nextPos) => {
@@ -1484,12 +1623,31 @@ function RoomShelf3DInner({
             z,
             rotY,
           };
-          setRoom((prev) => ({
-            ...prev,
-            actionFigures: [...prev.actionFigures, created],
-          }));
+          setRoom((prev) => {
+            const econ = normalizeRoomEconomy(prev.economy);
+            let nextEcon = econ;
+            if (!isUnlimitedRef.current && pend.consumeEconomyPass === "gift-monthly") {
+              nextEcon = { ...econ, giftFigureMonthUsed: currentMonthKey() };
+            } else if (!isUnlimitedRef.current && pend.consumeEconomyPass === "personal") {
+              const mk = currentMonthKey();
+              if (econ.personalFigureMonthUsed !== mk) {
+                nextEcon = { ...econ, personalFigureMonthUsed: mk };
+              } else {
+                nextEcon = { ...econ, figuresPurchasedUsed: econ.figuresPurchasedUsed + 1 };
+              }
+            }
+            return {
+              ...prev,
+              actionFigures: [...prev.actionFigures, created],
+              economy: nextEcon,
+            };
+          });
           setPendingFigure(null);
-          setRoomToast(`Action Figure “${created.name}” colocado no quarto! Arraste pra ajustar quando quiser.`);
+          setRoomToast(
+            created.wrappedForGift
+              ? `🎁 Presente embrulhado “${created.name}” colocado no quarto! Clique nele quando quiser enviar pra um amigo (você não pode desembrulhar!).`
+              : `Action Figure “${created.name}” colocado no quarto! (Depois de criado, não pode mais ser editado — apenas movido ou presenteado!)`,
+          );
         },
         onMediaPulledChange: (pulled, discIdx) => {
           setHandMediaPulled(pulled);
@@ -1788,6 +1946,25 @@ function RoomShelf3DInner({
           setMirrorBarOpen(true);
           ctrl?.focusMirror();
         },
+        onGoalsPlaqueClick: () => {
+          if (readOnly) return;
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setPosterDialog(null);
+          setFurnitureDialog(null);
+          setGoalsModalOpen(true);
+        },
+        onGoalsPlaqueMove: (nextGp) => {
+          if (readOnly) return;
+          setRoom((prev) => ({
+            ...prev,
+            economy: {
+              ...normalizeRoomEconomy(prev.economy),
+              goalsPlaque: nextGp,
+            },
+          }));
+          setRoomToast("🏆 Placa de Metas & Moedinhas movida pra nova superfície!");
+        },
         onRemotePeerClick: (peerUserId) => {
           if (readOnly) return;
           setHoverInfo(null);
@@ -1837,6 +2014,15 @@ function RoomShelf3DInner({
       room.roomWallColor ?? "#1b1c26",
     );
   }, [room.roomWallStyle, room.roomWallCustomUrl, room.roomWallColor]);
+
+  // Sincroniza piso/chão do quarto 3D (100% livre: pré-prontos, cor lisa ou foto do Google HD!)
+  useEffect(() => {
+    controllerRef.current?.setRoomFloorStyle(
+      room.roomFloorStyle ?? "wood-dark",
+      room.roomFloorCustomUrl ?? null,
+      room.roomFloorColor ?? "#2b1b11",
+    );
+  }, [room.roomFloorStyle, room.roomFloorCustomUrl, room.roomFloorColor]);
 
   // Sincroniza estilo e cor personalizada do Guarda-Roupas 3D!
   useEffect(() => {
@@ -1947,6 +2133,61 @@ function RoomShelf3DInner({
   useEffect(() => {
     controllerRef.current?.syncShelfStickers(room.shelfStickers);
   }, [room.shelfStickers]);
+
+  // Sincroniza a Placa 3D arrastável de Metas & Moedinhas no quarto!
+  useEffect(() => {
+    controllerRef.current?.setGoalsPlaque(
+      economy.goalsPlaque,
+      economySummary.coinsBalance,
+      isUnlimited,
+      !readOnly,
+    );
+  }, [economy.goalsPlaque, economySummary.coinsBalance, isUnlimited, readOnly]);
+
+  // Concede +1 🪙 automaticamente pra cada nova caixinha válida (Título + Capa + Contracapa)!
+  useEffect(() => {
+    if (readOnly || !cloudHydratedRef.current) return;
+    const econ = normalizeRoomEconomy(roomRef.current.economy);
+    const res = syncCollectionCoins(econ, validCollectionIds);
+    if (res.newlyAwarded > 0 || res.next !== econ) {
+      setRoom((prev) => {
+        const curr = normalizeRoomEconomy(prev.economy);
+        const r2 = syncCollectionCoins(curr, validCollectionIds);
+        return r2.next === curr ? prev : { ...prev, economy: r2.next };
+      });
+      if (res.newlyAwarded > 0) {
+        setRoomToast(
+          `+${res.newlyAwarded} ${res.newlyAwarded === 1 ? "moedinha ganha" : "moedinhas ganhas"} pelas suas caixinhas com capa e contracapa!`,
+        );
+      }
+    }
+  }, [validCollectionIds, readOnly, cloudSyncStatus]);
+
+  // Concede +1 moedinha automaticamente pra cada novo amigo aceito (os dois ganham!)
+  const acceptedFriendIdsKey = useMemo(
+    () =>
+      friends
+        .map((f) => f.profile.userId)
+        .sort()
+        .join(","),
+    [friends],
+  );
+  useEffect(() => {
+    if (readOnly || !cloudHydratedRef.current || !acceptedFriendIdsKey) return;
+    const ids = acceptedFriendIdsKey.split(",").filter(Boolean);
+    const econ = normalizeRoomEconomy(roomRef.current.economy);
+    const res = syncFriendCoins(econ, ids);
+    if (res.newlyAwarded > 0) {
+      setRoom((prev) => {
+        const curr = normalizeRoomEconomy(prev.economy);
+        const r2 = syncFriendCoins(curr, ids);
+        return r2.newlyAwarded > 0 ? { ...prev, economy: r2.next } : prev;
+      });
+      setRoomToast(
+        `🤝 +${res.newlyAwarded} ${res.newlyAwarded === 1 ? "moedinha por nova amizade!" : "moedinhas por novas amizades!"}`,
+      );
+    }
+  }, [acceptedFriendIdsKey, readOnly, cloudSyncStatus]);
 
   // Sincroniza caixa de presente 3D atrás da porta (Action Figures E Roupas — somente pro dono!)
   useEffect(() => {
@@ -2143,6 +2384,8 @@ function RoomShelf3DInner({
         posterDialog ||
         pcDialogOpen ||
         phoneDialogOpen ||
+        goalsModalOpen ||
+        wrappedGiftFigureId ||
         cinemaDialogOpen ||
         chatInputFocused ||
         furnitureDialog ||
@@ -2159,6 +2402,8 @@ function RoomShelf3DInner({
     posterDialog,
     pcDialogOpen,
     phoneDialogOpen,
+    goalsModalOpen,
+    wrappedGiftFigureId,
     cinemaDialogOpen,
     chatInputFocused,
     furnitureDialog,
@@ -2491,12 +2736,18 @@ function RoomShelf3DInner({
 
   async function handleSaveWallPoster() {
     if (!posterDialog) return;
+    if (!posterDialog.editingPosterId && !isUnlimited && economySummary.postersRemaining <= 0) {
+      setPosterError(
+        `Suas vagas de pôster acabaram! Compre +1 pôster por ${ECONOMY_PRICES.poster} moedinhas abaixo (saldo: ${economySummary.coinsBalance}).`,
+      );
+      return;
+    }
+    // Editar a imagem de um pôster que você JÁ colocou é 100% livre!
     const title = posterQuery.trim() || "Pôster Gamer";
     let finalImg: string | null = posterImageUrl.trim() || null;
     setPosterSavingHd(true);
     try {
       if (finalImg) {
-        // Trata e melhora a imagem selecionada em HD (upscale suave + filtro de nitidez!)
         finalImg = await enhanceImageToHD(finalImg, { targetMaxDim: 1440, sharpen: 0.52 });
       }
     } finally {
@@ -2539,13 +2790,28 @@ function RoomShelf3DInner({
         lit: posterLit,
         lightColor: posterLightColor,
       };
-      setRoom((prev) => ({ ...prev, wallPosters: [...prev.wallPosters, created] }));
-      setRoomToast(`Pôster “${title}” tratado em HD e pendurado! Arraste ele na parede ou puxe o canto pra esticar.`);
+      setRoom((prev) => {
+        const econ = normalizeRoomEconomy(prev.economy);
+        return {
+          ...prev,
+          wallPosters: [...prev.wallPosters, created],
+          economy: isUnlimited ? econ : { ...econ, postersUsed: econ.postersUsed + 1 },
+        };
+      });
+      setRoomToast(
+        `Pôster “${title}” pendurado em HD! Você pode trocar a imagem dele quando quiser, arrastar ou esticar!`,
+      );
     }
     setPosterDialog(null);
   }
 
   function handleApplyPcYoutube(urlOverride?: string, titleOverride?: string) {
+    if (!isUnlimited && !economySummary.pcYoutubeUnlocked) {
+      setPcError(
+        `YouTube no monitor está bloqueado! Desbloqueie por ${ECONOMY_PRICES.pcYoutube} moedinhas (saldo: ${economySummary.coinsBalance}).`,
+      );
+      return;
+    }
     const raw = (urlOverride ?? pcYtInput).trim();
     const vid = parseYouTubeVideoId(raw);
     if (!vid) {
@@ -2591,6 +2857,12 @@ function RoomShelf3DInner({
     urlOverride?: string,
     titleOverride?: string,
   ) {
+    if (!readOnly && !isUnlimited && !economySummary.bedsideMusicUnlocked) {
+      setPhoneError(
+        `Celular Spotify & Deezer está bloqueado! Desbloqueie por ${ECONOMY_PRICES.bedsideMusic} moedinhas (saldo: ${economySummary.coinsBalance}).`,
+      );
+      return;
+    }
     const prov = providerOverride ?? phoneProviderTab;
     const raw = (urlOverride ?? phoneLinkInput).trim();
     const parsed = prov === "spotify" ? parseSpotifyEmbedUrl(raw) : parseDeezerEmbedUrl(raw);
@@ -2767,6 +3039,7 @@ function RoomShelf3DInner({
       cinemaVideoRef.current.srcObject = null;
       controllerRef.current?.setCinemaVideoElement(null);
     }
+    const firstCinemaGrantHostId = triggerHostFirstCinemaCoin();
     const next: CinemaSyncPayload = {
       mode: "youtube",
       url: `https://www.youtube.com/watch?v=${vid}`,
@@ -2775,6 +3048,7 @@ function RoomShelf3DInner({
       currentTime: 0,
       volume: cinemaState.volume ?? 75,
       updatedAt: Date.now(),
+      grantFirstCinemaCoinHostId: firstCinemaGrantHostId,
     };
     setCinemaError(null);
     setCinemaState(next);
@@ -2798,6 +3072,7 @@ function RoomShelf3DInner({
       controllerRef.current?.setCinemaVideoElement(vid);
     }
     setLocalScreenSharing(true);
+    const firstCinemaGrantHostId = triggerHostFirstCinemaCoin();
     const next: CinemaSyncPayload = {
       mode: "screenshare",
       url: null,
@@ -2806,6 +3081,7 @@ function RoomShelf3DInner({
       currentTime: 0,
       volume: cinemaState.volume ?? 75,
       updatedAt: Date.now(),
+      grantFirstCinemaCoinHostId: firstCinemaGrantHostId,
     };
     setCinemaState(next);
     setCinemaDimmed(true);
@@ -2833,6 +3109,7 @@ function RoomShelf3DInner({
       void vid.play().catch(() => {});
       controllerRef.current?.setCinemaVideoElement(vid);
     }
+    const firstCinemaGrantHostId = triggerHostFirstCinemaCoin();
     const next: CinemaSyncPayload = {
       mode: "mp4",
       url: clean.startsWith("blob:") ? null : clean,
@@ -2841,6 +3118,7 @@ function RoomShelf3DInner({
       currentTime: 0,
       volume: cinemaState.volume ?? 75,
       updatedAt: Date.now(),
+      grantFirstCinemaCoinHostId: firstCinemaGrantHostId,
     };
     setCinemaError(null);
     setCinemaState(next);
@@ -3103,6 +3381,21 @@ function RoomShelf3DInner({
       setFigureError("Primeiro escolhe uma foto da busca na internet, envia do PC/celular ou cola um link!");
       return;
     }
+    const isGiftPass = figureCreateMode === "gift-monthly";
+    if (!isUnlimited) {
+      if (isGiftPass && !economySummary.monthlyGiftFigureAvailable) {
+        setFigureError(
+          `Seu Action Figure grátis de presente deste mês já foi usado! Renova em ${daysUntilNextMonth()} dias.`,
+        );
+        return;
+      }
+      if (!isGiftPass && economySummary.totalPersonalFiguresAvailable <= 0) {
+        setFigureError(
+          `Seu Action Figure pessoal grátis deste mês já foi usado! Renova em ${daysUntilNextMonth()} dias ou compre +1 extra por ${ECONOMY_PRICES.figure} moedinhas.`,
+        );
+        return;
+      }
+    }
     const name = figurePrompt.trim() || "Action Figure";
     const plaqueText = (figurePlaqueInput.trim() || name).toUpperCase().slice(0, 18);
     const createdBase: Omit<ActionFigureItem, "x" | "y" | "z" | "rotY"> = {
@@ -3114,6 +3407,9 @@ function RoomShelf3DInner({
       baseColor: "#141720",
       accentColor: figureAccentColor,
       scale: 1.0,
+      wrappedForGift: isGiftPass,
+      giftBoxColor: isGiftPass ? giftBoxColor : undefined,
+      giftRibbonColor: isGiftPass ? giftRibbonColor : undefined,
     };
     setFigureDialog(null);
     setFigurePrompt("");
@@ -3121,9 +3417,15 @@ function RoomShelf3DInner({
     setFigureLinkInput("");
     setFigureCutoutUrl(null);
     setFigureWebResults([]);
-    setPendingFigure({ mode: "new", figure: createdBase });
+    setPendingFigure({
+      mode: "new",
+      figure: createdBase,
+      consumeEconomyPass: isGiftPass ? "gift-monthly" : "personal",
+    });
     setRoomToast(
-      `Action Figure 3D “${createdBase.name}” pronto! Clique na mesa do PC, prateleira, criado-mudo ou topo da estante pra colocar!`,
+      isGiftPass
+        ? `🎁 Presente embrulhado “${createdBase.name}” pronto! Clique na mesa do PC ou prateleira pra deixar embrulhado — só poderá ser enviado pra um amigo!`
+        : `Action Figure 3D “${createdBase.name}” pronto! Clique na mesa do PC, prateleira, criado-mudo ou topo da estante pra colocar!`,
     );
   }
 
@@ -3166,6 +3468,12 @@ function RoomShelf3DInner({
     width: number = newBcWidth,
     shelfCount: number = newBcShelves,
   ) {
+    if (!isUnlimited && room.bookcases.length >= economySummary.maxBookcasesAllowed) {
+      setRoomToast(
+        `Limite atual: ${economySummary.maxBookcasesAllowed} ${economySummary.maxBookcasesAllowed === 1 ? "estante" : "estantes"}! Desbloqueie +1 Estante Extra por ${ECONOMY_PRICES.extraBookcase} moedinhas na Loja de Metas!`,
+      );
+      return;
+    }
     if (room.bookcases.length >= MAX_BOOKCASE_COUNT) {
       setRoomToast(`Limite de ${MAX_BOOKCASE_COUNT} estantes no quarto atingido!`);
       return;
@@ -4156,13 +4464,32 @@ function RoomShelf3DInner({
       });
       const rec = friends.find((f) => f.profile.userId === giftRecipientId);
       const shippedFigureId = giftWrapTarget.sourceFigureId;
+      const consumeGiftMonth = Boolean(giftWrapTarget.consumeMonthlyGiftPass);
+      const consumePersonalPass = Boolean(giftWrapTarget.consumePersonalFigurePass);
       // Ao presentear um Action Figure, ele sai do seu quarto (vai pro amigo — pra ter outro, precisa fabricar novamente!)
-      if (shippedFigureId) {
-        setRoom((prev) => ({
-          ...prev,
-          actionFigures: prev.actionFigures.filter((f) => f.id !== shippedFigureId),
-        }));
+      if (shippedFigureId || consumeGiftMonth || consumePersonalPass) {
+        setRoom((prev) => {
+          const econ = normalizeRoomEconomy(prev.economy);
+          let nextEcon = econ;
+          if (!isUnlimitedRef.current && consumeGiftMonth) {
+            nextEcon = { ...econ, giftFigureMonthUsed: currentMonthKey() };
+          } else if (!isUnlimitedRef.current && consumePersonalPass) {
+            const mk = currentMonthKey();
+            nextEcon =
+              econ.personalFigureMonthUsed !== mk
+                ? { ...econ, personalFigureMonthUsed: mk }
+                : { ...econ, figuresPurchasedUsed: econ.figuresPurchasedUsed + 1 };
+          }
+          return {
+            ...prev,
+            actionFigures: shippedFigureId
+              ? prev.actionFigures.filter((f) => f.id !== shippedFigureId)
+              : prev.actionFigures,
+            economy: nextEcon,
+          };
+        });
       }
+      setWrappedGiftFigureId(null);
       setGiftWrapTarget(null);
       setFigureDialog(null);
       setFigureCutoutUrl(null);
@@ -4267,6 +4594,12 @@ function RoomShelf3DInner({
   }
 
   async function handleApplyWallImageHd(rawUrl: string) {
+    if (!isUnlimited && economySummary.wallArtRemaining <= 0) {
+      setWallError(
+        `Sua troca grátis de papel de parede já foi usada! Compre +1 troca por ${ECONOMY_PRICES.wallArt} moedinhas acima (cor lisa continua sempre grátis!).`,
+      );
+      return;
+    }
     const clean = rawUrl.trim();
     if (!clean) {
       setWallError("Escolhe uma imagem ou cola o link dela primeiro.");
@@ -4279,18 +4612,26 @@ function RoomShelf3DInner({
         targetMaxDim: 1600,
         sharpen: 0.62,
       });
-      setRoom((prev) => ({
-        ...prev,
-        roomWallStyle: "custom",
-        roomWallCustomUrl: hdUrl,
-      }));
+      setRoom((prev) => {
+        const econ = normalizeRoomEconomy(prev.economy);
+        return {
+          ...prev,
+          roomWallStyle: "custom",
+          roomWallCustomUrl: hdUrl,
+          economy: isUnlimited ? econ : { ...econ, wallArtUsed: econ.wallArtUsed + 1 },
+        };
+      });
       setRoomToast("Papel de parede tratado em HD pela IA e aplicado nas paredes!");
     } catch {
-      setRoom((prev) => ({
-        ...prev,
-        roomWallStyle: "custom",
-        roomWallCustomUrl: clean,
-      }));
+      setRoom((prev) => {
+        const econ = normalizeRoomEconomy(prev.economy);
+        return {
+          ...prev,
+          roomWallStyle: "custom",
+          roomWallCustomUrl: clean,
+          economy: isUnlimited ? econ : { ...econ, wallArtUsed: econ.wallArtUsed + 1 },
+        };
+      });
       setRoomToast("Papel de parede aplicado nas paredes do quarto!");
     } finally {
       setWallEnhancingHd(false);
@@ -4299,6 +4640,12 @@ function RoomShelf3DInner({
 
   async function handleRoomWallPhotoUpload(file: File | null) {
     if (!file) return;
+    if (!isUnlimited && economySummary.wallArtRemaining <= 0) {
+      setWallError(
+        `Sua troca grátis de papel de parede já foi usada! Compre +1 troca por ${ECONOMY_PRICES.wallArt} moedinhas acima.`,
+      );
+      return;
+    }
     setWallEnhancingHd(true);
     setWallError(null);
     try {
@@ -4307,11 +4654,15 @@ function RoomShelf3DInner({
         targetMaxDim: 1600,
         sharpen: 0.56,
       });
-      setRoom((prev) => ({
-        ...prev,
-        roomWallStyle: "custom",
-        roomWallCustomUrl: hdUrl,
-      }));
+      setRoom((prev) => {
+        const econ = normalizeRoomEconomy(prev.economy);
+        return {
+          ...prev,
+          roomWallStyle: "custom",
+          roomWallCustomUrl: hdUrl,
+          economy: isUnlimited ? econ : { ...econ, wallArtUsed: econ.wallArtUsed + 1 },
+        };
+      });
       setRoomToast("Foto tratada em HD e aplicada nas paredes do quarto!");
     } catch {
       setRoomToast("Não consegui ler essa imagem pra parede.");
@@ -4320,8 +4671,94 @@ function RoomShelf3DInner({
     }
   }
 
+  async function handleSearchFloorGoogle() {
+    const q = floorGoogleQuery.trim();
+    if (q.length < 2) {
+      setFloorError("Digita o que você quer pro chão (ex.: madeira, mármore, gramado, galáxia, pokemon...).");
+      return;
+    }
+    setFloorGoogleSearching(true);
+    setFloorError(null);
+    try {
+      const [googleRes, archiveRes] = await Promise.all([
+        api.buscarImagensGoogle(q, false).catch(() => ({ results: [], message: null })),
+        searchPosterImagesMany(q, "wallpaper").catch(() => []),
+      ]);
+      const seen = new Set<string>();
+      const merged: Array<{ label: string; url: string }> = [];
+      for (const item of [...googleRes.results, ...archiveRes]) {
+        if (!item.url || seen.has(item.url)) continue;
+        seen.add(item.url);
+        merged.push({ label: item.label || q, url: item.url });
+        if (merged.length >= 24) break;
+      }
+      setFloorGoogleResults(merged);
+      if (merged.length === 0) {
+        setFloorError("Não achei imagens com esse termo agora. Usa 'Abrir Google Imagens' ou cola o link!");
+      }
+    } catch {
+      setFloorError("Erro ao buscar no Google agora. Tenta novamente ou cola o link da imagem!");
+    } finally {
+      setFloorGoogleSearching(false);
+    }
+  }
+
+  async function handleApplyFloorImageHd(rawUrl: string) {
+    const clean = rawUrl.trim();
+    if (!clean) {
+      setFloorError("Escolhe uma imagem ou cola o link dela primeiro.");
+      return;
+    }
+    setFloorEnhancingHd(true);
+    setFloorError(null);
+    try {
+      const hdUrl = await enhanceImageToHD(clean, { targetMaxDim: 1600, sharpen: 0.52 });
+      setRoom((prev) => ({
+        ...prev,
+        roomFloorStyle: "custom",
+        roomFloorCustomUrl: hdUrl,
+      }));
+      setRoomToast("Chão do quarto atualizado em HD!");
+    } catch {
+      setRoom((prev) => ({
+        ...prev,
+        roomFloorStyle: "custom",
+        roomFloorCustomUrl: clean,
+      }));
+      setRoomToast("Imagem aplicada no chão do quarto!");
+    } finally {
+      setFloorEnhancingHd(false);
+    }
+  }
+
+  async function handleRoomFloorPhotoUpload(file: File | null) {
+    if (!file) return;
+    setFloorEnhancingHd(true);
+    setFloorError(null);
+    try {
+      const res = await fileToArtJpeg(file, 1600);
+      const hdUrl = await enhanceImageToHD(res.previewUrl, { targetMaxDim: 1600, sharpen: 0.5 });
+      setRoom((prev) => ({
+        ...prev,
+        roomFloorStyle: "custom",
+        roomFloorCustomUrl: hdUrl,
+      }));
+      setRoomToast("Foto aplicada no chão do quarto em HD!");
+    } catch {
+      setFloorError("Não consegui ler essa imagem pro chão.");
+    } finally {
+      setFloorEnhancingHd(false);
+    }
+  }
+
   function handleAddWallShelfAtPosterDialog() {
     if (!posterDialog || posterDialog.wall === "door") return;
+    if (!isUnlimited && economySummary.wallShelvesRemaining <= 0) {
+      setRoomToast(
+        `Sua prateleira avulsa grátis já foi usada! Compre +1 por ${ECONOMY_PRICES.wallShelf} moedinhas!`,
+      );
+      return;
+    }
     const created: WallShelfItem = {
       id: createUid("ws"),
       wall: posterDialog.wall,
@@ -4331,12 +4768,16 @@ function RoomShelf3DInner({
       style: wallShelfStyle,
       lit: wallShelfLit,
     };
-    setRoom((prev) => ({
-      ...prev,
-      wallShelves: [...prev.wallShelves, created],
-    }));
+    setRoom((prev) => {
+      const econ = normalizeRoomEconomy(prev.economy);
+      return {
+        ...prev,
+        wallShelves: [...prev.wallShelves, created],
+        economy: isUnlimited ? econ : { ...econ, wallShelvesUsed: econ.wallShelvesUsed + 1 },
+      };
+    });
     setPosterDialog(null);
-    setRoomToast("Prateleira avulsa colocada na parede! Você pode apoiar Action Figures nela!");
+    setRoomToast("Prateleira avulsa colocada na parede! Você pode apoiar caixinhas e Action Figures nela!");
   }
 
   async function handleStickerPhotoUpload(file: File | null) {
@@ -4383,6 +4824,12 @@ function RoomShelf3DInner({
 
   function handleAddShelfSticker() {
     if (!shelfDialog) return;
+    if (!isUnlimited && economySummary.stickersRemaining <= 0) {
+      setRoomToast(
+        `Seus adesivos grátis acabaram! Compre +3 Adesivos por ${ECONOMY_PRICES.stickersPack3} moedinhas!`,
+      );
+      return;
+    }
     const presetObj = STICKER_PRESETS.find((p) => p.key === stickerPreset) ?? STICKER_PRESETS[0]!;
     const created: ShelfSticker = {
       id: createUid("stk"),
@@ -4396,13 +4843,17 @@ function RoomShelf3DInner({
       preset: stickerImageUrl ? null : stickerPreset,
       imageUrl: stickerImageUrl,
     };
-    setRoom((prev) => ({
-      ...prev,
-      shelfStickers: [...prev.shelfStickers, created],
-    }));
+    setRoom((prev) => {
+      const econ = normalizeRoomEconomy(prev.economy);
+      return {
+        ...prev,
+        shelfStickers: [...prev.shelfStickers, created],
+        economy: isUnlimited ? econ : { ...econ, stickersUsed: econ.stickersUsed + 1 },
+      };
+    });
     setStickerImageUrl(null);
     setStickerLabel("");
-    setRoomToast(`Adesivo “${created.label}” colado na estante! Clique nele se quiser remover.`);
+    setRoomToast(`Adesivo “${created.label}” colado! Arraste ele pra qualquer superfície do quarto.`);
   }
   const shelfDialogBookcase = useMemo(
     () =>
@@ -4525,10 +4976,25 @@ function RoomShelf3DInner({
 
               <button
                 type="button"
+                onClick={() => setGoalsModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-400/25 to-orange-500/25 px-3 py-2 text-xs font-extrabold text-[#fde68a] ring-1 ring-amber-400/55 transition hover:from-amber-400/35 hover:to-orange-500/35"
+              >
+                {isUnlimited ? <Crown size={14} /> : <Trophy size={14} />}
+                {isUnlimited ? (
+                  "Criador · ∞ Livre"
+                ) : (
+                  <span className="inline-flex items-center gap-1">
+                    Metas · <CoinIcon size={14} /> {economySummary.coinsBalance}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setWallStyleOpen((v) => !v)}
                 className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/18 px-3 py-2 text-xs font-extrabold text-sky-200 ring-1 ring-sky-400/40 transition hover:bg-sky-500/28"
               >
-                <Palette size={14} /> Parede
+                <Palette size={14} /> Parede & Chão
               </button>
 
               <button
@@ -4566,6 +5032,7 @@ function RoomShelf3DInner({
                       pcGlowColor: prev.pcGlowColor,
                       pcShowTaskbar: prev.pcShowTaskbar,
                       mobileQuality: prev.mobileQuality,
+                      economy: prev.economy,
                     };
                   });
                   setRoomToast("Estante reorganizada sem sobreposições!");
@@ -5320,6 +5787,15 @@ function RoomShelf3DInner({
               <>
                 <button
                   type="button"
+                  title="Abrir Metas, Moedinhas & Loja (ou clique na placa dourada 3D!)"
+                  onClick={() => setGoalsModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-400/25 px-2.5 py-1.5 text-[11px] font-extrabold text-[#fde68a] ring-1 ring-amber-400/55 backdrop-blur-sm hover:bg-amber-400/35"
+                >
+                  {isUnlimited ? <Crown size={13} /> : <CoinIcon size={14} />}
+                  {isUnlimited ? "Criador" : `${economySummary.coinsBalance}`}
+                </button>
+                <button
+                  type="button"
                   title="Criar novo Action Figure 3D"
                   onClick={() => {
                     setFigureError(null);
@@ -5339,11 +5815,11 @@ function RoomShelf3DInner({
                 </button>
                 <button
                   type="button"
-                  title="Mudar papel de parede ou cor das paredes do quarto"
+                  title="Mudar papel de parede, cor das paredes ou chão do quarto"
                   onClick={() => setWallStyleOpen((v) => !v)}
                   className="inline-flex items-center gap-1 rounded-full bg-sky-500/25 px-2.5 py-1.5 text-[11px] font-bold text-sky-200 ring-1 ring-sky-400/40 backdrop-blur-sm hover:bg-sky-500/35"
                 >
-                  <Palette size={13} /> Parede
+                  <Palette size={13} /> Parede/Chão
                 </button>
                 <button
                   type="button"
@@ -5524,17 +6000,17 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* PAINEL LATERAL DE PAPEL DE PAREDE DO QUARTO (SEM FUNDO EMBAÇADO pra ver a mudança ao vivo!) */}
+        {/* PAINEL LATERAL DE PAREDES & CHÃO DO QUARTO (SEM FUNDO EMBAÇADO pra ver a mudança ao vivo!) */}
         {!readOnly && wallStyleOpen && (
           <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-end p-3">
             <div className="pointer-events-auto max-h-[92%] w-full max-w-sm space-y-3 overflow-y-auto rounded-3xl bg-[#15131f]/95 p-4 text-white shadow-2xl ring-1 ring-sky-400/45">
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="font-[family-name:var(--font-display)] text-sm font-extrabold text-sky-300">
-                    Papel de Parede & Cor das Paredes
+                    Paredes & Chão do Quarto
                   </h3>
                   <p className="text-[10.5px] text-white/60">
-                    Muda ao vivo no quarto! Imagens do Google são melhoradas pra HD pela IA.
+                    Muda ao vivo no quarto! Chão e cor lisa da parede são 100% livres.
                   </p>
                 </div>
                 <button
@@ -5546,7 +6022,261 @@ function RoomShelf3DInner({
                 </button>
               </div>
 
-              {/* 3 Abas: Pré-prontos · Cor lisa · Google HD / Foto */}
+              {/* Seletor principal: Paredes vs Chão (100% livre!) */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setWallPanelTarget("walls")}
+                  className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                    wallPanelTarget === "walls"
+                      ? "bg-sky-400 text-[#0c1424] shadow"
+                      : "bg-white/10 text-white/75 hover:bg-white/15"
+                  }`}
+                >
+                  🧱 Paredes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWallPanelTarget("floor")}
+                  className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                    wallPanelTarget === "floor"
+                      ? "bg-amber-400 text-[#141a38] shadow"
+                      : "bg-white/10 text-white/75 hover:bg-white/15"
+                  }`}
+                >
+                  🪵 Chão (Livre!)
+                </button>
+              </div>
+
+              {wallPanelTarget === "floor" ? (
+                <div className="space-y-2.5">
+                  <p className="rounded-xl bg-emerald-500/12 px-2.5 py-1.5 text-[10.5px] font-bold text-emerald-200 ring-1 ring-emerald-400/35">
+                    ✅ Mudar o chão do quarto é 100% grátis! Escolha um piso pronto, cor lisa ou qualquer imagem do Google!
+                  </p>
+
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setFloorTab("presets")}
+                      className={`rounded-xl py-1.5 text-[11px] font-extrabold transition ${
+                        floorTab === "presets"
+                          ? "bg-amber-400 text-[#141a38]"
+                          : "bg-white/10 text-white/75 hover:bg-white/15"
+                      }`}
+                    >
+                      ✨ Pisos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFloorTab("color")}
+                      className={`rounded-xl py-1.5 text-[11px] font-extrabold transition ${
+                        floorTab === "color"
+                          ? "bg-sky-400 text-[#0c1424]"
+                          : "bg-white/10 text-white/75 hover:bg-white/15"
+                      }`}
+                    >
+                      🎨 Cor lisa
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFloorTab("google")}
+                      className={`rounded-xl py-1.5 text-[11px] font-extrabold transition ${
+                        floorTab === "google"
+                          ? "bg-emerald-400 text-[#0c1a12]"
+                          : "bg-white/10 text-white/75 hover:bg-white/15"
+                      }`}
+                    >
+                      🌐 Google / Foto
+                    </button>
+                  </div>
+
+                  {floorTab === "presets" && (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {ROOM_FLOOR_STYLES.map((fs) => (
+                        <button
+                          key={fs.key}
+                          type="button"
+                          onClick={() =>
+                            setRoom((prev) => ({
+                              ...prev,
+                              roomFloorStyle: fs.key,
+                            }))
+                          }
+                          className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                            (room.roomFloorStyle ?? "wood-dark") === fs.key
+                              ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                              : "bg-white/8 text-white/85 hover:bg-white/15"
+                          }`}
+                        >
+                          <span
+                            className="h-5 w-5 shrink-0 rounded-full ring-1 ring-white/30"
+                            style={{
+                              background: `linear-gradient(135deg, ${fs.swatch} 55%, ${fs.accent} 100%)`,
+                            }}
+                          />
+                          <span className="truncate">{fs.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {floorTab === "color" && (
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-6 gap-1.5">
+                        {ROOM_WALL_SOLID_COLORS.map((c) => {
+                          const active =
+                            room.roomFloorStyle === "solid-color" &&
+                            (room.roomFloorColor ?? "").toLowerCase() === c.hex.toLowerCase();
+                          return (
+                            <button
+                              key={c.hex}
+                              type="button"
+                              title={c.label}
+                              onClick={() =>
+                                setRoom((prev) => ({
+                                  ...prev,
+                                  roomFloorStyle: "solid-color",
+                                  roomFloorColor: c.hex,
+                                }))
+                              }
+                              className={`h-9 w-full rounded-xl transition ${
+                                active
+                                  ? "scale-105 ring-2 ring-[#ffb627] ring-offset-2 ring-offset-[#15131f]"
+                                  : "ring-1 ring-white/25 hover:scale-105"
+                              }`}
+                              style={{ backgroundColor: c.hex }}
+                            />
+                          );
+                        })}
+                      </div>
+                      <label className="flex items-center justify-between rounded-xl bg-white/8 px-3 py-2 text-xs font-bold">
+                        <span className="text-white/85">Cor livre pro chão:</span>
+                        <input
+                          type="color"
+                          value={room.roomFloorColor ?? "#2b1b11"}
+                          onChange={(e) =>
+                            setRoom((prev) => ({
+                              ...prev,
+                              roomFloorStyle: "solid-color",
+                              roomFloorColor: e.target.value,
+                            }))
+                          }
+                          className="h-7 w-10 cursor-pointer rounded border border-white/25 bg-transparent"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {floorTab === "google" && (
+                    <div className="space-y-2.5">
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={floorGoogleQuery}
+                          onChange={(e) => setFloorGoogleQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void handleSearchFloorGoogle();
+                          }}
+                          placeholder="Ex.: madeira, mármore, galáxia, lava, gramado..."
+                          className="min-w-0 flex-1 rounded-xl border border-white/15 bg-black/35 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                        />
+                        <button
+                          type="button"
+                          disabled={floorGoogleSearching || floorEnhancingHd}
+                          onClick={() => void handleSearchFloorGoogle()}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-400 px-3 py-2 text-xs font-extrabold text-[#0c1a12] disabled:opacity-55"
+                        >
+                          <Globe size={13} />
+                          {floorGoogleSearching ? "..." : "Google"}
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        <a
+                          href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
+                            floorGoogleQuery.trim() || "textura piso madeira marmore hd",
+                          )}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-white/90 hover:bg-white/18"
+                        >
+                          <ExternalLink size={12} /> Abrir Google Imagens
+                        </a>
+                        <button
+                          type="button"
+                          disabled={floorEnhancingHd}
+                          onClick={() => floorPhotoRef.current?.click()}
+                          className="inline-flex items-center gap-1 rounded-xl bg-amber-500/20 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-200 ring-1 ring-amber-400/40 hover:bg-amber-500/30 disabled:opacity-55"
+                        >
+                          <ImagePlus size={12} /> Subir foto do PC/celular
+                        </button>
+                      </div>
+
+                      {floorEnhancingHd && (
+                        <div className="flex items-center gap-2 rounded-xl bg-purple-500/20 px-3 py-2 text-[11px] font-extrabold text-purple-200 ring-1 ring-purple-400/40">
+                          <Sparkles size={14} className="animate-pulse" />
+                          Aplicando imagem em HD no chão do quarto...
+                        </div>
+                      )}
+                      {floorError && (
+                        <p className="text-[11px] font-semibold text-amber-300">{floorError}</p>
+                      )}
+
+                      {floorGoogleResults.length > 0 && (
+                        <div className="grid max-h-48 grid-cols-3 gap-1.5 overflow-y-auto pr-1">
+                          {floorGoogleResults.map((r) => (
+                            <button
+                              key={r.url}
+                              type="button"
+                              disabled={floorEnhancingHd}
+                              onClick={() => void handleApplyFloorImageHd(r.url)}
+                              className="aspect-video overflow-hidden rounded-lg bg-black/40 ring-1 ring-white/15 transition hover:ring-2 hover:ring-amber-400 disabled:opacity-50"
+                            >
+                              <img
+                                src={r.url}
+                                alt={r.label}
+                                className="h-full w-full object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex gap-1.5">
+                        <input
+                          type="url"
+                          value={floorUrlInput}
+                          onChange={(e) => setFloorUrlInput(e.target.value)}
+                          placeholder="Ou cola o link de qualquer imagem..."
+                          className="min-w-0 flex-1 rounded-xl border border-white/15 bg-black/35 px-2.5 py-1.5 text-[11px] text-white outline-none focus:border-amber-400"
+                        />
+                        <button
+                          type="button"
+                          disabled={floorEnhancingHd || !floorUrlInput.trim()}
+                          onClick={() => void handleApplyFloorImageHd(floorUrlInput)}
+                          className="rounded-xl bg-[#ffb627] px-2.5 py-1.5 text-[11px] font-extrabold text-[#141a38] disabled:opacity-50"
+                        >
+                          Aplicar HD
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <input
+                    ref={floorPhotoRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleRoomFloorPhotoUpload(e.target.files?.[0] ?? null);
+                      e.target.value = "";
+                    }}
+                  />
+                </div>
+              ) : (
+              <>
+              {/* 3 Abas das Paredes: Pré-prontos · Cor lisa · Google HD / Foto */}
               <div className="grid grid-cols-3 gap-1">
                 <button
                   type="button"
@@ -5584,39 +6314,73 @@ function RoomShelf3DInner({
               </div>
 
               {wallTab === "presets" && (
-                <div className="grid grid-cols-2 gap-1.5">
-                  {ROOM_WALL_STYLES.map((ws) => (
-                    <button
-                      key={ws.key}
-                      type="button"
-                      onClick={() =>
-                        setRoom((prev) => ({
-                          ...prev,
-                          roomWallStyle: ws.key,
-                        }))
-                      }
-                      className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
-                        room.roomWallStyle === ws.key
-                          ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
-                          : "bg-white/8 text-white/85 hover:bg-white/15"
-                      }`}
-                    >
-                      <span
-                        className="h-5 w-5 shrink-0 rounded-full ring-1 ring-white/30"
-                        style={{
-                          background: `linear-gradient(135deg, ${ws.swatch} 55%, ${ws.accent} 100%)`,
+                <div className="space-y-2">
+                  {!isUnlimited && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-500/12 px-2.5 py-1.5 text-[10.5px] ring-1 ring-amber-400/35">
+                      <span className="font-bold text-amber-100">
+                        {economySummary.wallArtRemaining > 0
+                          ? `✨ Trocas livres de papel de parede: ${economySummary.wallArtRemaining}`
+                          : `🔒 Troca grátis usada · Cor lisa é sempre grátis!`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleBuyShopItem("wallArt")}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#ffb627] px-2 py-0.5 text-[10px] font-extrabold text-[#141a38]"
+                      >
+                        +1 (<CoinIcon size={11} /> {ECONOMY_PRICES.wallArt})
+                      </button>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {ROOM_WALL_STYLES.map((ws) => (
+                      <button
+                        key={ws.key}
+                        type="button"
+                        onClick={() => {
+                          if (room.roomWallStyle === ws.key) return;
+                          if (!isUnlimited && economySummary.wallArtRemaining <= 0) {
+                            setRoomToast(
+                              `Troca grátis de papel de parede já foi usada! Compre +1 troca por ${ECONOMY_PRICES.wallArt} moedinhas ou use a aba Cor lisa (grátis!).`,
+                            );
+                            return;
+                          }
+                          setRoom((prev) => {
+                            const econ = normalizeRoomEconomy(prev.economy);
+                            return {
+                              ...prev,
+                              roomWallStyle: ws.key,
+                              economy: isUnlimited
+                                ? econ
+                                : { ...econ, wallArtUsed: econ.wallArtUsed + 1 },
+                            };
+                          });
+                          if (!isUnlimited) {
+                            setRoomToast(`Papel de parede “${ws.label}” aplicado! (Troca consumida!)`);
+                          }
                         }}
-                      />
-                      <span className="truncate">{ws.label}</span>
-                    </button>
-                  ))}
+                        className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                          room.roomWallStyle === ws.key
+                            ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                            : "bg-white/8 text-white/85 hover:bg-white/15"
+                        }`}
+                      >
+                        <span
+                          className="h-5 w-5 shrink-0 rounded-full ring-1 ring-white/30"
+                          style={{
+                            background: `linear-gradient(135deg, ${ws.swatch} 55%, ${ws.accent} 100%)`,
+                          }}
+                        />
+                        <span className="truncate">{ws.label}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
               {wallTab === "color" && (
                 <div className="space-y-2.5">
-                  <p className="text-[11px] text-white/70">
-                    Escolha uma cor normal pronta ou selecione qualquer cor exata abaixo:
+                  <p className="text-[11px] text-emerald-300 font-bold">
+                    ✅ Cor lisa normal das paredes é 100% grátis pra sempre!
                   </p>
                   <div className="grid grid-cols-6 gap-1.5">
                     {ROOM_WALL_SOLID_COLORS.map((c) => {
@@ -5670,6 +6434,26 @@ function RoomShelf3DInner({
 
               {wallTab === "google" && (
                 <div className="space-y-2.5">
+                  {!isUnlimited && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-500/12 px-2.5 py-1.5 text-[10.5px] ring-1 ring-amber-400/35">
+                      <span className="inline-flex items-center gap-1 font-bold text-amber-100">
+                        {economySummary.wallArtRemaining > 0 ? (
+                          <>✨ Trocas livres de papel de parede HD: {economySummary.wallArtRemaining}</>
+                        ) : (
+                          <>
+                            🔒 Sem trocas livres (Saldo: <CoinIcon size={12} /> {economySummary.coinsBalance})
+                          </>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleBuyShopItem("wallArt")}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#ffb627] px-2 py-0.5 text-[10px] font-extrabold text-[#141a38]"
+                      >
+                        +1 (<CoinIcon size={11} /> {ECONOMY_PRICES.wallArt})
+                      </button>
+                    </div>
+                  )}
                   <div className="flex gap-1.5">
                     <input
                       type="text"
@@ -5780,6 +6564,8 @@ function RoomShelf3DInner({
                   e.target.value = "";
                 }}
               />
+              </>
+              )}
             </div>
           </div>
         )}
@@ -6305,7 +7091,7 @@ function RoomShelf3DInner({
         {mirrorBarOpen && !placingFurniture && (
           <div className="absolute right-3 bottom-4 left-3 z-35 mx-auto flex max-w-lg flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#14101c]/94 px-4 py-3 text-xs text-white shadow-2xl ring-1 ring-sky-400/50 backdrop-blur-md">
             <div className="min-w-0">
-              <p className="font-extrabold text-sky-300">🪞 Espelho 3D em Tempo Real</p>
+              <p className="font-extrabold text-sky-300">✨ Espelho 3D em Tempo Real</p>
               <p className="text-[11px] text-white/65">
                 Veja seu bonequinho (pele, cabelo e camisa) ao vivo! Gire a câmera pra ver de lado.
               </p>
@@ -6923,6 +7709,10 @@ function RoomShelf3DInner({
                 </button>
               </div>
 
+              <p className="rounded-xl bg-emerald-500/12 px-2.5 py-1.5 text-[10.5px] font-bold text-emerald-200 ring-1 ring-emerald-400/35">
+                ✅ Tapete 100% livre! Troque estilos, cores ou imagens do Google quantas vezes quiser!
+              </p>
+
               {rugTab === "presets" && (
                 <div className="grid grid-cols-2 gap-1.5">
                   {RUG_STYLES.map((rs) => (
@@ -7247,6 +8037,8 @@ function RoomShelf3DInner({
           !figureDialog &&
           !pcDialogOpen &&
           !phoneDialogOpen &&
+          !goalsModalOpen &&
+          !wrappedGiftFigureId &&
           tourStep === null &&
           !drawerOpen && (
             <div
@@ -7870,6 +8662,8 @@ function RoomShelf3DInner({
           !furnitureDialog &&
           !pcDialogOpen &&
           !phoneDialogOpen &&
+          !goalsModalOpen &&
+          !wrappedGiftFigureId &&
           tourStep === null &&
           !drawerOpen && (
             <>
@@ -8059,7 +8853,7 @@ function RoomShelf3DInner({
               tag: "PASSO 12 DE 16",
               title: "Espelho 3D · Veja Seu Bonequinho Vestido!",
               hint: "Chegue perto ou clique no Espelho 3D pra se ver ao vivo! No seu Perfil você monta o bonequinho escolhendo tom de pele, gênero e cabelo — e clique em qualquer móvel pra mover e girar!",
-              pointer: "🪞 Olhe-se no Espelho 3D!",
+              pointer: "✨ Olhe-se no Espelho 3D!",
             },
             {
               tag: "PASSO 13 DE 16",
@@ -8707,20 +9501,57 @@ function RoomShelf3DInner({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleStartNewBookcasePlacement(newBcStyle, newBcWidth, newBcShelves)
-                    }
-                    className="w-full rounded-xl bg-emerald-400 py-2.5 text-xs font-extrabold text-[#0c1a12] shadow-lg hover:bg-emerald-300"
-                  >
-                    Escolher lugar no quarto (inclusive no meio!)
-                  </button>
+                  {!isUnlimited && room.bookcases.length >= economySummary.maxBookcasesAllowed ? (
+                    <div className="space-y-2 rounded-xl bg-amber-500/15 p-3 text-center ring-1 ring-amber-400/45">
+                      <p className="text-xs font-extrabold text-amber-200">
+                        🔒 Limite atual: {room.bookcases.length}/{economySummary.maxBookcasesAllowed}{" "}
+                        {economySummary.maxBookcasesAllowed === 1 ? "estante" : "estantes"}
+                      </p>
+                      <button
+                        type="button"
+                        disabled={economySummary.coinsBalance < ECONOMY_PRICES.extraBookcase}
+                        onClick={() => handleBuyShopItem("extraBookcase")}
+                        className="inline-flex w-full items-center justify-center gap-1 rounded-xl bg-[#ffb627] py-2 text-xs font-extrabold text-[#141a38] disabled:opacity-45"
+                      >
+                        Desbloquear +1 Estante Extra (<CoinIcon size={13} /> {ECONOMY_PRICES.extraBookcase}) · Saldo: <CoinIcon size={12} /> {economySummary.coinsBalance}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleStartNewBookcasePlacement(newBcStyle, newBcWidth, newBcShelves)
+                      }
+                      className="w-full rounded-xl bg-emerald-400 py-2.5 text-xs font-extrabold text-[#0c1a12] shadow-lg hover:bg-emerald-300"
+                    >
+                      Escolher lugar no quarto (inclusive no meio!)
+                    </button>
+                  )}
                 </div>
               )}
 
               {shelfDialog.tab === "stickers" && (
                 <div className="space-y-3">
+                  {!isUnlimited && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-500/12 px-2.5 py-1.5 text-[10.5px] ring-1 ring-amber-400/35">
+                      <span className="inline-flex items-center gap-1 font-bold text-amber-100">
+                        {economySummary.stickersRemaining > 0 ? (
+                          <>✨ Adesivos disponíveis: {economySummary.stickersRemaining}</>
+                        ) : (
+                          <>
+                            🔒 Sem adesivos livres (Saldo: <CoinIcon size={12} /> {economySummary.coinsBalance})
+                          </>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleBuyShopItem("stickersPack3")}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#ffb627] px-2 py-0.5 text-[10px] font-extrabold text-[#141a38]"
+                      >
+                        +3 (<CoinIcon size={11} /> {ECONOMY_PRICES.stickersPack3})
+                      </button>
+                    </div>
+                  )}
                   <div>
                     <p className="mb-1.5 text-[11px] font-bold text-white/75">
                       Onde colar na estante:
@@ -8867,13 +9698,24 @@ function RoomShelf3DInner({
                     />
                   </label>
 
-                  <button
-                    type="button"
-                    onClick={handleAddShelfSticker}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-pink-400 py-2.5 text-xs font-extrabold text-[#1b0b18]"
-                  >
-                    <Sticker size={14} /> Colar adesivo na estante!
-                  </button>
+                  {!isUnlimited && economySummary.stickersRemaining <= 0 ? (
+                    <button
+                      type="button"
+                      disabled={economySummary.coinsBalance < ECONOMY_PRICES.stickersPack3}
+                      onClick={() => handleBuyShopItem("stickersPack3")}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ffb627] py-2.5 text-xs font-extrabold text-[#141a38] disabled:opacity-45"
+                    >
+                      <Lock size={14} /> Comprar +3 Adesivos (<CoinIcon size={13} /> {ECONOMY_PRICES.stickersPack3})
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleAddShelfSticker}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-pink-400 py-2.5 text-xs font-extrabold text-[#1b0b18]"
+                    >
+                      <Sticker size={14} /> Colar adesivo na estante!
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -8952,6 +9794,33 @@ function RoomShelf3DInner({
                 )}
               </div>
 
+              {posterDialog.editingPosterId && (
+                <p className="rounded-xl bg-emerald-500/12 px-3 py-1.5 text-[10.5px] font-bold text-emerald-200 ring-1 ring-emerald-400/35">
+                  ✅ Você pode trocar a imagem deste quadro quantas vezes quiser (Google, foto ou IA)!
+                </p>
+              )}
+
+              {!isUnlimited && !posterDialog.editingPosterId && posterMode !== "wall-shelf" && (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-500/12 px-3 py-2 text-[11px] ring-1 ring-amber-400/35">
+                  <span className="inline-flex items-center gap-1 font-bold text-amber-100">
+                    {economySummary.postersRemaining > 0 ? (
+                      <>✨ Novos quadros disponíveis: {economySummary.postersRemaining} · Editar depois é livre!</>
+                    ) : (
+                      <>
+                        🔒 Sem vagas de novo quadro (Saldo: <CoinIcon size={12} /> {economySummary.coinsBalance})
+                      </>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleBuyShopItem("poster")}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#ffb627] px-2.5 py-1 text-[10px] font-extrabold text-[#141a38]"
+                  >
+                    +1 (<CoinIcon size={11} /> {ECONOMY_PRICES.poster})
+                  </button>
+                </div>
+              )}
+
               {posterDialog.wall !== "door" && !posterDialog.editingPosterId && (
                 <button
                   type="button"
@@ -9010,13 +9879,44 @@ function RoomShelf3DInner({
                   >
                     Fita LED embaixo: {wallShelfLit ? "Ligada" : "Desligada"}
                   </button>
-                  <button
-                    type="button"
-                    onClick={handleAddWallShelfAtPosterDialog}
-                    className="w-full rounded-xl bg-emerald-400 py-2.5 text-xs font-extrabold text-[#0c1a12]"
-                  >
-                    Colocar prateleira avulsa na parede!
-                  </button>
+                  {!isUnlimited && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-500/12 px-2.5 py-1.5 text-[10.5px] ring-1 ring-amber-400/35">
+                      <span className="inline-flex items-center gap-1 font-bold text-amber-100">
+                        {economySummary.wallShelvesRemaining > 0 ? (
+                          <>✨ Prateleiras avulsas livres: {economySummary.wallShelvesRemaining}</>
+                        ) : (
+                          <>
+                            🔒 Sem vagas de prateleira avulsa (Saldo: <CoinIcon size={12} /> {economySummary.coinsBalance})
+                          </>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleBuyShopItem("wallShelf")}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#ffb627] px-2 py-0.5 text-[10px] font-extrabold text-[#141a38]"
+                      >
+                        +1 (<CoinIcon size={11} /> {ECONOMY_PRICES.wallShelf})
+                      </button>
+                    </div>
+                  )}
+                  {!isUnlimited && economySummary.wallShelvesRemaining <= 0 ? (
+                    <button
+                      type="button"
+                      disabled={economySummary.coinsBalance < ECONOMY_PRICES.wallShelf}
+                      onClick={() => handleBuyShopItem("wallShelf")}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ffb627] py-2.5 text-xs font-extrabold text-[#141a38] disabled:opacity-45"
+                    >
+                      <Lock size={13} /> Comprar +1 Prateleira Avulsa (<CoinIcon size={13} /> {ECONOMY_PRICES.wallShelf})
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleAddWallShelfAtPosterDialog}
+                      className="w-full rounded-xl bg-emerald-400 py-2.5 text-xs font-extrabold text-[#0c1a12]"
+                    >
+                      Colocar prateleira avulsa na parede!
+                    </button>
+                  )}
                 </div>
               ) : posterMode === "search" ? (
                 <div className="space-y-2">
@@ -9343,20 +10243,31 @@ function RoomShelf3DInner({
                 ) : (
                   <span />
                 )}
-                <button
-                  type="button"
-                  disabled={posterSavingHd}
-                  onClick={() => void handleSaveWallPoster()}
-                  className="rounded-xl bg-[#ffb627] px-4 py-2 text-xs font-extrabold text-[#141a38] disabled:opacity-60"
-                >
-                  {posterSavingHd
-                    ? "Tratando em HD..."
-                    : posterDialog.editingPosterId
-                      ? "Salvar pôster HD"
-                      : posterDialog.wall === "door"
-                        ? "Colocar atrás da porta (HD)"
-                        : "Pendurar na parede (HD)"}
-                </button>
+                {!posterDialog.editingPosterId && !isUnlimited && economySummary.postersRemaining <= 0 ? (
+                  <button
+                    type="button"
+                    disabled={economySummary.coinsBalance < ECONOMY_PRICES.poster}
+                    onClick={() => handleBuyShopItem("poster")}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#ffb627] px-4 py-2 text-xs font-extrabold text-[#141a38] disabled:opacity-45"
+                  >
+                    <Lock size={13} /> Comprar +1 Pôster (<CoinIcon size={13} /> {ECONOMY_PRICES.poster})
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={posterSavingHd}
+                    onClick={() => void handleSaveWallPoster()}
+                    className="rounded-xl bg-[#ffb627] px-4 py-2 text-xs font-extrabold text-[#141a38] disabled:opacity-60"
+                  >
+                    {posterSavingHd
+                      ? "Tratando em HD..."
+                      : posterDialog.editingPosterId
+                        ? "Salvar pôster HD"
+                        : posterDialog.wall === "door"
+                          ? "Colocar atrás da porta (HD)"
+                          : "Pendurar na parede (HD)"}
+                  </button>
+                )}
               </div>
               </>
               )}
@@ -9379,6 +10290,13 @@ function RoomShelf3DInner({
                 wardrobeColor: color,
               }));
             }}
+            isUnlimited={isUnlimited}
+            coinsBalance={economySummary.coinsBalance}
+            shirtsRemaining={economySummary.shirtsRemaining}
+            shortsRemaining={economySummary.shortsRemaining}
+            pantsRemaining={economySummary.pantsRemaining}
+            onConsumeGarmentSlot={consumeGarmentSlot}
+            onBuyGarmentSlot={(kind) => handleBuyShopItem(kind)}
             onClose={() => setWardrobeOpen(false)}
             onSaved={(updated, toastMsg) => {
               onProfileUpdated?.(updated);
@@ -9579,6 +10497,84 @@ function RoomShelf3DInner({
                 </div>
               ) : (
                 <div className="space-y-2.5">
+                  {/* SELETOR DOS 2 PASSES MENSAIS GRÁTIS DE ACTION FIGURE 3D */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFigureCreateMode("personal");
+                        setFigureError(null);
+                      }}
+                      className={`rounded-2xl p-2.5 text-left transition ${
+                        figureCreateMode === "personal"
+                          ? "bg-amber-400/20 ring-2 ring-[#ffb627]"
+                          : "bg-white/6 ring-1 ring-white/10 hover:bg-white/10"
+                      }`}
+                    >
+                      <p className="text-[11px] font-extrabold text-[#fde68a]">
+                        🗿 Pra Meu Quarto
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-white/70">
+                        {isUnlimited
+                          ? "👑 Criador · ∞ Livre"
+                          : economySummary.monthlyPersonalFigureAvailable
+                            ? "✅ 1 grátis este mês!"
+                            : economySummary.extraFiguresRemaining > 0
+                              ? `✅ ${economySummary.extraFiguresRemaining} extra(s) comprado(s)`
+                              : `🔒 Usado · renova em ${daysUntilNextMonth()}d`}
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFigureCreateMode("gift-monthly");
+                        setFigureError(null);
+                      }}
+                      className={`rounded-2xl p-2.5 text-left transition ${
+                        figureCreateMode === "gift-monthly"
+                          ? "bg-pink-500/22 ring-2 ring-pink-400"
+                          : "bg-white/6 ring-1 ring-white/10 hover:bg-white/10"
+                      }`}
+                    >
+                      <p className="text-[11px] font-extrabold text-pink-200">
+                        🎁 Presente Grátis / Mês
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-white/70">
+                        {isUnlimited
+                          ? "👑 Nasce embrulhado!"
+                          : economySummary.monthlyGiftFigureAvailable
+                            ? "✅ 1 grátis/mês (embrulhado!)"
+                            : `🔒 Usado · renova em ${daysUntilNextMonth()}d`}
+                      </p>
+                    </button>
+                  </div>
+
+                  {figureCreateMode === "gift-monthly" && (
+                    <div className="rounded-xl bg-pink-500/14 px-3 py-2 text-[10.5px] leading-snug text-pink-100 ring-1 ring-pink-400/40">
+                      🎁 <b>Exclusivo para presentear:</b> se colocar em cima da mesa ou prateleira, ele fica{" "}
+                      <b>embrulhado na caixa de presente</b> e você não consegue desembrulhar — é obrigatório mandar pra um amigo!
+                    </div>
+                  )}
+
+                  {!isUnlimited &&
+                    figureCreateMode === "personal" &&
+                    economySummary.totalPersonalFiguresAvailable <= 0 && (
+                      <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-500/15 px-3 py-2 text-[11px] ring-1 ring-amber-400/45">
+                        <span className="font-bold text-amber-100">
+                          Passe mensal já usado! Quer criar outro agora?
+                        </span>
+                        <button
+                          type="button"
+                          disabled={economySummary.coinsBalance < ECONOMY_PRICES.figure}
+                          onClick={() => handleBuyShopItem("figure")}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#ffb627] px-2.5 py-1 text-[10.5px] font-extrabold text-[#141a38] disabled:opacity-45"
+                        >
+                          +1 (<CoinIcon size={12} /> {ECONOMY_PRICES.figure})
+                        </button>
+                      </div>
+                    )}
+
                   <div className="flex gap-1.5">
                     <input
                       type="text"
@@ -9717,17 +10713,42 @@ function RoomShelf3DInner({
 
                   <button
                     type="button"
-                    disabled={!figureCutoutUrl || figureProcessingImg}
+                    disabled={
+                      !figureCutoutUrl ||
+                      figureProcessingImg ||
+                      (!isUnlimited &&
+                        (figureCreateMode === "gift-monthly"
+                          ? !economySummary.monthlyGiftFigureAvailable
+                          : economySummary.totalPersonalFiguresAvailable <= 0))
+                    }
                     onClick={handleConfirmCreateFigure}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ffb627] py-2.5 text-xs font-extrabold text-[#141a38] shadow-lg disabled:opacity-45"
+                    className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-extrabold shadow-lg disabled:opacity-45 ${
+                      figureCreateMode === "gift-monthly"
+                        ? "bg-pink-400 text-[#1b0816]"
+                        : "bg-[#ffb627] text-[#141a38]"
+                    }`}
                   >
-                    <Sparkles size={14} />
-                    Criar Action Figure 3D e escolher onde colocar
+                    {figureCreateMode === "gift-monthly" ? (
+                      <>
+                        <Gift size={14} /> Criar Embrulhado e deixar na mesa/quarto (só pra presentear!)
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles size={14} /> Criar Action Figure 3D e escolher onde colocar
+                      </>
+                    )}
                   </button>
 
                   <button
                     type="button"
-                    disabled={!figureCutoutUrl || figureProcessingImg}
+                    disabled={
+                      !figureCutoutUrl ||
+                      figureProcessingImg ||
+                      (!isUnlimited &&
+                        (figureCreateMode === "gift-monthly"
+                          ? !economySummary.monthlyGiftFigureAvailable
+                          : economySummary.totalPersonalFiguresAvailable <= 0))
+                    }
                     onClick={() => {
                       const name = figurePrompt.trim() || "Action Figure";
                       const plaque = (figurePlaqueInput.trim() || name).toUpperCase().slice(0, 18);
@@ -9738,12 +10759,14 @@ function RoomShelf3DInner({
                         plaqueText: plaque,
                         imageUrl: figureCutoutUrl,
                         accentColor: figureAccentColor,
+                        consumeMonthlyGiftPass: figureCreateMode === "gift-monthly",
+                        consumePersonalFigurePass: figureCreateMode === "personal",
                       });
                     }}
                     className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500/22 py-2.5 text-xs font-extrabold text-rose-200 ring-1 ring-rose-400/45 hover:bg-rose-500/32 disabled:opacity-45"
                   >
                     <Gift size={14} />
-                    Embrulhar em caixa de presente e mandar pra um amigo!
+                    Embrulhar em caixa de presente e mandar pra um amigo agora!
                   </button>
 
                   {!room.actionFigures.some((f) => f.preset === "agumon") && (
@@ -9830,6 +10853,30 @@ function RoomShelf3DInner({
               </div>
 
               {pcTab === "youtube" ? (
+                !isUnlimited && !economySummary.pcYoutubeUnlocked ? (
+                  <div className="space-y-3 rounded-2xl bg-rose-500/12 p-4 text-center ring-1 ring-rose-400/40">
+                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-500/25 text-rose-300">
+                      <Lock size={22} />
+                    </div>
+                    <h4 className="text-sm font-extrabold text-white">
+                      YouTube no Monitor do PC (Bloqueado)
+                    </h4>
+                    <p className="text-xs leading-relaxed text-white/75">
+                      Desbloqueie uma única vez pra rodar vídeos e lives do YouTube com som direto na tela 3D do seu PC (e seus amigos ouvem junto!).
+                    </p>
+                    <button
+                      type="button"
+                      disabled={economySummary.coinsBalance < ECONOMY_PRICES.pcYoutube}
+                      onClick={() => handleBuyShopItem("pcYoutube")}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ffb627] py-2.5 text-xs font-black text-[#141a38] shadow disabled:opacity-45"
+                    >
+                      <CoinIcon size={14} /> Desbloquear pra sempre ({ECONOMY_PRICES.pcYoutube}) · Saldo: <CoinIcon size={13} /> {economySummary.coinsBalance}
+                    </button>
+                    <p className="text-[10.5px] text-white/55">
+                      (Trocar o papel de parede do PC continua 100% grátis!)
+                    </p>
+                  </div>
+                ) : (
                 <div className="space-y-3">
                   <div className="space-y-2 rounded-2xl bg-black/35 p-3 ring-1 ring-rose-500/30">
                     <p className="text-[11px] font-bold text-rose-200">
@@ -9949,6 +10996,7 @@ function RoomShelf3DInner({
                     </button>
                   </div>
                 </div>
+                )
               ) : (
               <>
               <div className="space-y-2">
@@ -10150,6 +11198,26 @@ function RoomShelf3DInner({
                     Nenhuma música tocando no celular do dono no momento.
                   </p>
                 )
+              ) : !isUnlimited && !economySummary.bedsideMusicUnlocked ? (
+                <div className="space-y-3 rounded-2xl bg-emerald-500/12 p-4 text-center ring-1 ring-emerald-400/40">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-300">
+                    <Lock size={22} />
+                  </div>
+                  <h4 className="text-sm font-extrabold text-white">
+                    Celular Spotify & Deezer (Bloqueado)
+                  </h4>
+                  <p className="text-xs leading-relaxed text-white/75">
+                    Desbloqueie uma única vez pra conectar suas músicas e playlists do Spotify ou Deezer no celular do criado-mudo e ouvir junto com seus amigos no quarto!
+                  </p>
+                  <button
+                    type="button"
+                    disabled={economySummary.coinsBalance < ECONOMY_PRICES.bedsideMusic}
+                    onClick={() => handleBuyShopItem("bedsideMusic")}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ffb627] py-2.5 text-xs font-black text-[#141a38] shadow disabled:opacity-45"
+                  >
+                    <CoinIcon size={14} /> Desbloquear pra sempre ({ECONOMY_PRICES.bedsideMusic}) · Saldo: <CoinIcon size={13} /> {economySummary.coinsBalance}
+                  </button>
+                </div>
               ) : (
                 <div className="space-y-3">
                   {/* Seletor Spotify vs Deezer */}
@@ -10319,6 +11387,116 @@ function RoomShelf3DInner({
               )}
             </div>
           </div>
+        )}
+
+        {/* MODAL DE PRESENTE EMBRULHADO LACRADO (PASSE MENSAL DE PRESENTE: NÃO PODE DESEMBRULHAR, SÓ ENVIAR PRA AMIGO!) */}
+        {!readOnly && wrappedGiftFigureId && (() => {
+          const wFig = room.actionFigures.find((f) => f.id === wrappedGiftFigureId);
+          if (!wFig) return null;
+          return (
+            <div
+              className="absolute inset-0 z-50 flex items-center justify-center bg-black/72 p-4 backdrop-blur-xs"
+              onClick={() => setWrappedGiftFigureId(null)}
+            >
+              <div
+                className="w-full max-w-sm space-y-3 rounded-3xl bg-[#181429] p-5 text-white shadow-2xl ring-1 ring-pink-400/55"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="font-[family-name:var(--font-display)] flex items-center gap-2 text-base font-extrabold text-pink-200">
+                    <Gift size={18} className="text-pink-400" /> Caixa de Presente Lacrada
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setWrappedGiftFigureId(null)}
+                    className="rounded-full bg-white/10 p-1.5 text-white/75 hover:text-white"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
+                <div className="rounded-2xl bg-pink-500/14 p-3 text-xs leading-relaxed text-pink-100 ring-1 ring-pink-400/35">
+                  <p className="font-extrabold text-white">
+                    🎁 {wFig.name}
+                  </p>
+                  <p className="mt-1 text-[11px] text-white/80">
+                    Este Action Figure foi criado com seu <b>Passe Mensal de Presente</b>. Ele fica embrulhado e{" "}
+                    <b>não pode ser desembrulhado por você</b> — escolha um amigo para enviar!
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWrappedGiftFigureId(null);
+                      setGiftRecipientId(friends[0]?.profile.userId ?? "");
+                      setGiftErr(null);
+                      setGiftWrapTarget({
+                        figureName: wFig.name,
+                        plaqueText: wFig.plaqueText,
+                        imageUrl: wFig.imageUrl ?? null,
+                        accentColor: wFig.accentColor,
+                        sourceFigureId: wFig.id,
+                      });
+                    }}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-extrabold text-white shadow-lg"
+                  >
+                    <Send size={14} /> Enviar este presente para um amigo!
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const { x: _x, y: _y, z: _z, rotY: _r, ...rest } = wFig;
+                        setWrappedGiftFigureId(null);
+                        setPendingFigure({
+                          mode: "move",
+                          movingId: wFig.id,
+                          figure: rest,
+                        });
+                        setRoomToast("Clique em outra superfície pra mover o presente embrulhado!");
+                      }}
+                      className="inline-flex items-center justify-center gap-1 rounded-xl bg-white/10 py-2 text-xs font-bold text-white/90 hover:bg-white/18"
+                    >
+                      <Move size={13} /> Mover caixa
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoom((prev) => ({
+                          ...prev,
+                          actionFigures: prev.actionFigures.filter((f) => f.id !== wFig.id),
+                        }));
+                        setWrappedGiftFigureId(null);
+                        setRoomToast("Presente embrulhado removido do quarto.");
+                      }}
+                      className="inline-flex items-center justify-center gap-1 rounded-xl bg-rose-500/20 py-2 text-xs font-bold text-rose-200 ring-1 ring-rose-400/35 hover:bg-rose-500/30"
+                    >
+                      <Trash2 size={13} /> Jogar fora
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* MODAL DE METAS, MOEDINHAS (🪙), LOJA DE DESBLOQUEIOS & PAINEL DO CRIADOR */}
+        {!readOnly && goalsModalOpen && (
+          <RoomGoalsShopModal
+            economy={economy}
+            summary={economySummary}
+            validCollectionCount={validCollectionIds.length}
+            totalCollectionCount={games.length}
+            isCreatorAccount={isCreatorAccount}
+            simulateRegularUser={simulateRegularUser}
+            onToggleSimulateRegular={() => setSimulateRegularUser((v) => !v)}
+            onBuyItem={handleBuyShopItem}
+            onClose={() => setGoalsModalOpen(false)}
+            onToast={(msg) => setRoomToast(msg)}
+          />
         )}
 
         {/* Gaveta lateral: Minha coleção + Quero zerar (dentro do viewport pra funcionar em Fullscreen!) */}

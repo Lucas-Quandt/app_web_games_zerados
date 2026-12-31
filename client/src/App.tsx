@@ -3777,6 +3777,7 @@ export function App({
             roomOwnerUserId={visitingProfile?.userId ?? myProfile?.userId ?? null}
             roomOwnerProfile={visitingProfile ?? myProfile}
             myProfile={myProfile}
+            userEmail={userEmail}
             readOnly={isVisiting}
             isFriend={isVisitingFriend}
             friendRequestPending={isVisitingPending}
