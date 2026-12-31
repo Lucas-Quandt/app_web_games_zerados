@@ -4201,6 +4201,9 @@ export function App({
             queryClient.setQueryData(["my-profile"], updated);
             setNotice(`Perfil atualizado: ${updated.displayName} (@${updated.username})!`);
           }}
+          onAccountDeleted={() => {
+            queryClient.clear();
+          }}
         />
       )}
 

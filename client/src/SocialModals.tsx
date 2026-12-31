@@ -176,10 +176,12 @@ export function ProfileEditModal({
   profile,
   onClose,
   onSaved,
+  onAccountDeleted,
 }: {
   profile: UserProfile;
   onClose: () => void;
   onSaved: (next: UserProfile) => void;
+  onAccountDeleted?: () => void;
 }) {
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [username, setUsername] = useState(profile.username);
@@ -192,6 +194,8 @@ export function ProfileEditModal({
   const [avatarData, setAvatarData] = useState<string | null>(null);
   const [removeAvatar, setRemoveAvatar] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -229,6 +233,20 @@ export function ProfileEditModal({
       setError(err instanceof Error ? err.message : "Não consegui salvar o perfil agora.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleDeleteAccount() {
+    if (deleting) return;
+    setDeleting(true);
+    setError(null);
+    try {
+      await api.deleteMyAccount();
+      onClose();
+      onAccountDeleted?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não consegui excluir a conta agora.");
+      setDeleting(false);
     }
   }
 
@@ -478,13 +496,56 @@ export function ProfileEditModal({
           </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || deleting}
             onClick={() => void handleSave()}
             className="inline-flex items-center gap-1.5 rounded-full bg-[#ffb627] px-5 py-2 text-xs font-extrabold text-[#141a38] disabled:opacity-60"
           >
             {saving && <Loader2 size={13} className="animate-spin" />}
             Salvar perfil
           </button>
+        </div>
+
+        <div className="mt-5 border-t border-white/10 pt-4">
+          {!confirmDelete ? (
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-[11px] text-white/50">
+                Quer começar do zero? Ao excluir a conta, seu e-mail fica livre para criar outro perfil.
+              </p>
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-rose-500/15 px-3 py-1.5 text-xs font-bold text-rose-300 ring-1 ring-rose-400/30 hover:bg-rose-500/25"
+              >
+                <Trash2 size={13} />
+                Excluir conta
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2.5 rounded-2xl bg-rose-950/45 p-3.5 ring-1 ring-rose-400/35">
+              <p className="text-xs font-bold text-rose-200">
+                Tem certeza? Essa ação apaga sua conta permanentemente (coleção, quarto 3D e amizades) e libera seu e-mail para um novo cadastro.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setConfirmDelete(false)}
+                  className="rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white/80 hover:bg-white/15 disabled:opacity-60"
+                >
+                  Voltar
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => void handleDeleteAccount()}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-4 py-1.5 text-xs font-extrabold text-white hover:bg-rose-500 disabled:opacity-60"
+                >
+                  {deleting ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+                  Confirmar exclusão
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

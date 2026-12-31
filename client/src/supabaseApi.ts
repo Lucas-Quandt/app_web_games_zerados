@@ -2999,4 +2999,26 @@ export const supabaseApi = {
       totalGranted: data.totalGranted ?? 0,
     };
   },
+
+  /** Exclui definitivamente a própria conta no Supabase Auth (libera o e-mail para novo cadastro). */
+  async deleteMyAccount(): Promise<{ ok: boolean }> {
+    const { data, error } = await supabase.functions.invoke<{
+      ok?: boolean;
+      error?: string;
+    }>("delete-account", {
+      body: { confirm: true },
+    });
+    if (error) {
+      throw new Error(error.message || "Falha ao excluir a conta.");
+    }
+    if (!data?.ok) {
+      throw new Error(data?.error || "Não foi possível excluir a conta.");
+    }
+    try {
+      await supabase.auth.signOut();
+    } catch {
+      // Usuário já foi removido no Auth; ignora erro local de signOut.
+    }
+    return { ok: true };
+  },
 };
