@@ -6,7 +6,9 @@ import {
 } from "react";
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
+  Bell,
   BookOpen,
   ChevronLeft,
   ChevronRight,
@@ -15,10 +17,12 @@ import {
   Columns2,
   Compass,
   Disc3,
+  DoorOpen,
   ExternalLink,
   Eye,
   Frame,
   Gamepad2,
+  Gift,
   Globe,
   Hand,
   HelpCircle,
@@ -38,9 +42,12 @@ import {
   Search,
   Smartphone,
   Sparkles,
+  Sticker,
   Sun,
   Trash2,
   Type,
+  UserPlus,
+  Users,
   Wand2,
   X,
   ZoomIn,
@@ -70,8 +77,16 @@ import {
 } from "./discIntel";
 import { physicalMediaInfo } from "./media3d";
 import { importLabelFromUrl } from "./mediaConfig";
+import { RoomDoorScreen } from "./RoomDoorScreen";
 import { GUIDE_BOOK_SPREAD_COUNT } from "./roomFurniture3d";
 import {
+  RoomMultiplayerClient,
+  type DoorbellRequest,
+  type HeldItemSync,
+  type RemoteRoomPeer,
+} from "./roomMultiplayer";
+import {
+  BOOKCASE_COLOR_SWATCHES,
   BOOKCASE_STYLES,
   BOOKCASE_W,
   checkBookcaseCollision,
@@ -96,7 +111,9 @@ import {
   POSTER_SIZES,
   presetToTransform,
   ROOM_LEDS,
+  ROOM_WALL_STYLES,
   saveRoomState,
+  STICKER_PRESETS,
   type ActionFigureItem,
   type BookcaseStyleKey,
   type BookcaseUnit,
@@ -112,7 +129,9 @@ import {
   type ShelfLabel,
   type ShelfLabelStyle,
   type ShelfPosePreset,
+  type ShelfSticker,
   type WallPoster,
+  type WallShelfItem,
   type WishlistGame,
 } from "./roomShelfStore";
 import {
@@ -121,7 +140,16 @@ import {
   type RoomHoverInfo,
   type SceneItemData,
 } from "./RoomThreeScene";
-import type { BoxFormatKey, Game } from "./supabaseApi";
+import { ProfileAvatar } from "./SocialModals";
+import { BottomThumbnail, ShirtThumbnail, WardrobeModal } from "./WardrobeModal";
+import type {
+  ActionFigureGift,
+  BoxFormatKey,
+  ClothingGiftItem,
+  FriendEntry,
+  Game,
+  UserProfile,
+} from "./supabaseApi";
 
 interface PendingNewItem {
   source: "collection" | "wishlist";
@@ -132,7 +160,7 @@ interface PendingNewItem {
 }
 
 interface ShelfDialogState {
-  tab: "label" | "divider" | "bookcase" | "new-bookcase";
+  tab: "label" | "divider" | "bookcase" | "new-bookcase" | "stickers";
   bookcase: number;
   shelf: number;
   x: number;
@@ -211,20 +239,141 @@ function sectionBadge(section: Game["section"]): { label: string; color: string 
  * real, posicionamento livre nas tábuas, empilhamento, abertura da caixinha e
  * retirada do cartucho/CD direto na mão em primeira pessoa!
  */
-export function RoomShelf3D({
-  games,
-  coverOf,
-  backCoverOf,
-}: {
+export interface RoomShelf3DProps {
   games: Game[];
   coverOf: (game: Game) => string | undefined;
   backCoverOf: (game: Game) => string | undefined;
+  roomOwnerUserId?: string | null;
+  roomOwnerProfile?: UserProfile | null;
+  myProfile?: UserProfile | null;
+  readOnly?: boolean;
+  friends?: FriendEntry[];
+  unopenedGifts?: ActionFigureGift[];
+  unclaimedClothingGifts?: ClothingGiftItem[];
+  onGiftsChanged?: () => void;
+  onClothingGiftsChanged?: () => void;
+  onProfileUpdated?: (next: UserProfile) => void;
+  onOpenInviteFriends?: () => void;
+  onExitVisit?: () => void;
+}
+
+export function RoomShelf3D(props: RoomShelf3DProps) {
+  const [entered, setEntered] = useState(false);
+  const [enterViaDoorway, setEnterViaDoorway] = useState(false);
+
+  if (!entered) {
+    return (
+      <RoomDoorScreen
+        roomOwnerUserId={props.roomOwnerUserId ?? props.myProfile?.userId ?? null}
+        roomOwnerProfile={props.roomOwnerProfile ?? props.myProfile ?? null}
+        myProfile={props.myProfile ?? null}
+        readOnly={Boolean(props.readOnly)}
+        unopenedGiftsCount={
+          (props.unopenedGifts?.length ?? 0) + (props.unclaimedClothingGifts?.length ?? 0)
+        }
+        onEnterRoom={(viaDoorway) => {
+          setEnterViaDoorway(viaDoorway);
+          setEntered(true);
+        }}
+        onExitVisit={props.onExitVisit}
+      />
+    );
+  }
+
+  return (
+    <RoomShelf3DInner
+      {...props}
+      enterViaDoorway={enterViaDoorway}
+      onLeaveDoor={() => setEntered(false)}
+    />
+  );
+}
+
+function RoomShelf3DInner({
+  games,
+  coverOf,
+  backCoverOf,
+  roomOwnerUserId,
+  roomOwnerProfile,
+  myProfile,
+  readOnly = false,
+  friends = [],
+  unopenedGifts = [],
+  unclaimedClothingGifts = [],
+  onGiftsChanged,
+  onClothingGiftsChanged,
+  onProfileUpdated,
+  onOpenInviteFriends,
+  onExitVisit,
+  enterViaDoorway,
+  onLeaveDoor,
+}: RoomShelf3DProps & {
+  enterViaDoorway: boolean;
+  onLeaveDoor: () => void;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<RoomThreeController | null>(null);
+  const mpRef = useRef<RoomMultiplayerClient | null>(null);
+  const [remotePeers, setRemotePeers] = useState<RemoteRoomPeer[]>([]);
+  const [mpStatus, setMpStatus] = useState<"connecting" | "connected" | "error">("connecting");
+  const currentActivityRef = useRef<string | null>(null);
+  const currentHeldItemRef = useRef<HeldItemSync | null>(null);
+  const [doorbellQueue, setDoorbellQueue] = useState<DoorbellRequest[]>([]);
+  // Carregar caixinha livremente pelo quarto + permissão temporária de amigos pra ajudar nas caixinhas!
+  const [carryingUid, setCarryingUid] = useState<string | null>(null);
+  const [canGuestMoveCases, setCanGuestMoveCases] = useState(false);
+  const [authorizedHelpers, setAuthorizedHelpers] = useState<string[]>([]);
+  const authorizedHelpersRef = useRef<string[]>([]);
+  authorizedHelpersRef.current = authorizedHelpers;
+  const [selectedPeerUserId, setSelectedPeerUserId] = useState<string | null>(null);
 
-  const [room, setRoom] = useState<RoomState>(() => loadRoomState(games));
+  // Papel de parede do quarto (sem fundo embaçado!)
+  const [wallStyleOpen, setWallStyleOpen] = useState(false);
+  const wallPhotoRef = useRef<HTMLInputElement | null>(null);
+
+  // Presentes atrás da porta (Action Figures E Roupas!) + embrulhar Action Figure pra enviar pra amigo!
+  const [openingGift, setOpeningGift] = useState<ActionFigureGift | null>(null);
+  const [openingClothingGift, setOpeningClothingGift] = useState<ClothingGiftItem | null>(null);
+  const [claimingClothingGift, setClaimingClothingGift] = useState(false);
+  const [giftWrapTarget, setGiftWrapTarget] = useState<{
+    figureName: string;
+    plaqueText: string;
+    imageUrl: string | null;
+    accentColor: string;
+    sourceFigureId?: string | null;
+  } | null>(null);
+  const [giftRecipientId, setGiftRecipientId] = useState<string>("");
+  const [giftBoxColor, setGiftBoxColor] = useState<string>("#dc2626");
+  const [giftRibbonColor, setGiftRibbonColor] = useState<string>("#fbbf24");
+  const [giftNote, setGiftNote] = useState<string>("");
+  const [sendingGift, setSendingGift] = useState(false);
+  const [giftErr, setGiftErr] = useState<string | null>(null);
+
+  // Prateleira avulsa de parede + Adesivos na estante!
+  const [wallShelfWidth, setWallShelfWidth] = useState(1.1);
+  const [wallShelfStyle, setWallShelfStyle] = useState<BookcaseStyleKey>("dark-walnut");
+  const [wallShelfLit, setWallShelfLit] = useState(true);
+  const [editingWallShelfId, setEditingWallShelfId] = useState<string | null>(null);
+
+  const [stickerFace, setStickerFace] = useState<ShelfSticker["face"]>("left");
+  const [stickerPreset, setStickerPreset] = useState<string>(STICKER_PRESETS[0]!.key);
+  const [stickerLabel, setStickerLabel] = useState<string>("");
+  const [stickerSize, setStickerSize] = useState<number>(0.18);
+  const [stickerImageUrl, setStickerImageUrl] = useState<string | null>(null);
+  const stickerFileRef = useRef<HTMLInputElement | null>(null);
+  const [selectedStickerId, setSelectedStickerId] = useState<string | null>(null);
+  const [stickerGoogleQuery, setStickerGoogleQuery] = useState("");
+  const [stickerGoogleLoading, setStickerGoogleLoading] = useState(false);
+  const [stickerGoogleResults, setStickerGoogleResults] = useState<
+    Array<{ label: string; url: string }>
+  >([]);
+  const [wardrobeOpen, setWardrobeOpen] = useState(false);
+  const [mirrorBarOpen, setMirrorBarOpen] = useState(false);
+
+  const [room, setRoom] = useState<RoomState>(() =>
+    readOnly ? normalizeRoomState(null, games) : loadRoomState(games),
+  );
   const roomRef = useRef(room);
   roomRef.current = room;
   const gamesRef = useRef(games);
@@ -294,7 +443,7 @@ export function RoomShelf3D({
 
   // Diálogo interativo ao clicar em qualquer parede ou atrás da porta (buscar, Google ou gerar com IA!)
   const [posterDialog, setPosterDialog] = useState<PosterDialogState | null>(null);
-  const [posterMode, setPosterMode] = useState<"search" | "ai">("search");
+  const [posterMode, setPosterMode] = useState<"search" | "ai" | "wall-shelf">("search");
   const [posterQuery, setPosterQuery] = useState("");
   const [posterAiPrompt, setPosterAiPrompt] = useState("");
   const [posterAiStyle, setPosterAiStyle] = useState<PosterAiStyle>("realista");
@@ -391,6 +540,7 @@ export function RoomShelf3D({
   const wishDiscFileRef = useRef<HTMLInputElement | null>(null);
 
   async function syncRoomToCloudNow() {
+    if (readOnly) return;
     if (cloudSaveTimerRef.current != null) {
       window.clearTimeout(cloudSaveTimerRef.current);
       cloudSaveTimerRef.current = null;
@@ -405,12 +555,14 @@ export function RoomShelf3D({
     }
   }
 
-  // Carrega o Quarto 3D salvo na conta (Supabase) ao abrir em qualquer aparelho ou navegador!
+  // Carrega o Quarto 3D salvo na conta (própria ou do amigo em modo somente leitura!)
   useEffect(() => {
     let cancelled = false;
+    cloudHydratedRef.current = false;
+    setCloudSyncStatus("loading");
     void (async () => {
       try {
-        const res = await api.loadUserRoom();
+        const res = await api.loadUserRoom(roomOwnerUserId ?? undefined);
         if (cancelled) return;
         if (res.state) {
           const hydrated = normalizeRoomState(
@@ -421,7 +573,13 @@ export function RoomShelf3D({
           skipNextCloudSaveRef.current = true;
           cloudHydratedRef.current = true;
           setRoom(hydrated);
-          saveRoomState(hydrated);
+          if (!readOnly) saveRoomState(hydrated);
+          setCloudSyncStatus("synced");
+        } else if (readOnly) {
+          // Amigo ainda não personalizou o quarto: mostra o quarto padrão dele com os jogos dele!
+          skipNextCloudSaveRef.current = true;
+          cloudHydratedRef.current = true;
+          setRoom(normalizeRoomState(null, gamesRef.current, roomRef.current.mobileQuality));
           setCloudSyncStatus("synced");
         } else {
           // Primeira vez na nuvem: envia automaticamente o quarto atual desta conta pro Supabase!
@@ -446,7 +604,7 @@ export function RoomShelf3D({
     })();
 
     const flushIfDirty = () => {
-      if (cloudDirtyRef.current) {
+      if (!readOnly && cloudDirtyRef.current) {
         void api.saveUserRoom(roomRef.current).catch(() => {});
         cloudDirtyRef.current = false;
       }
@@ -466,10 +624,11 @@ export function RoomShelf3D({
       }
       flushIfDirty();
     };
-  }, []);
+  }, [roomOwnerUserId, readOnly]);
 
-  // Salva no cache local instantaneamente + sincroniza automaticamente na conta Supabase!
+  // Salva no cache local instantaneamente + sincroniza automaticamente na conta Supabase (apenas dono!)
   useEffect(() => {
+    if (readOnly) return;
     saveRoomState(room);
     if (!cloudHydratedRef.current) return;
     if (skipNextCloudSaveRef.current) {
@@ -485,15 +644,266 @@ export function RoomShelf3D({
       cloudSaveTimerRef.current = null;
       void syncRoomToCloudNow();
     }, 900);
-  }, [room]);
+  }, [room, readOnly]);
 
   useEffect(() => {
+    if (readOnly) return;
     if (games.length === 0) return;
     if (cloudHydratedRef.current) return;
     if (room.placements.length > 0 || room.wishlist.length > 0) return;
     if (hasLocalRoomSaved()) return;
     setRoom(loadRoomState(games));
-  }, [games, room.placements.length, room.wishlist.length]);
+  }, [games, room.placements.length, room.wishlist.length, readOnly]);
+
+  // Multiplayer ao vivo (Supabase Realtime Presence + Broadcast) pra até 10+ amigos andando juntos!
+  useEffect(() => {
+    const hostId = roomOwnerUserId || myProfile?.userId;
+    if (!hostId || !myProfile) return;
+    const client = new RoomMultiplayerClient(
+      hostId,
+      {
+        userId: myProfile.userId,
+        username: myProfile.username,
+        displayName: myProfile.displayName,
+        avatarUrl: myProfile.avatarUrl,
+        avatarColor: myProfile.avatarColor,
+        shirtColor: myProfile.shirtColor,
+        shirtDesign: myProfile.shirtDesign,
+        shirtImageUrl: myProfile.shirtImageUrl,
+        pantsStyle: myProfile.pantsStyle,
+        pantsColor: myProfile.pantsColor,
+        pantsDesign: myProfile.pantsDesign,
+        pantsImageUrl: myProfile.pantsImageUrl,
+        skinTone: myProfile.skinTone,
+        gender: myProfile.gender,
+        hairStyle: myProfile.hairStyle,
+        hairColor: myProfile.hairColor,
+      },
+      (peers) => {
+        setRemotePeers(peers);
+        controllerRef.current?.syncRemotePeers(peers);
+      },
+      {
+        onStatusChange: (st) => setMpStatus(st),
+        onDoorbellRing: (req) => {
+          setDoorbellQueue((prev) =>
+            prev.some((x) => x.guestUserId === req.guestUserId)
+              ? prev.map((x) => (x.guestUserId === req.guestUserId ? req : x))
+              : [...prev, req],
+          );
+          setRoomToast(`🔔 ${req.displayName} (@${req.username}) tocou a campainha!`);
+        },
+        onDoorOpenSignal: () => {
+          controllerRef.current?.triggerDoorOpen(5.0);
+        },
+        onHelperPermission: (allowed) => {
+          setCanGuestMoveCases(allowed);
+          if (!allowed) {
+            setCarryingUid(null);
+          }
+          setRoomToast(
+            allowed
+              ? "✅ O dono autorizou você a mover e carregar as caixinhas nesta visita!"
+              : "🔒 Sua permissão pra mover caixinhas foi encerrada.",
+          );
+        },
+        onKicked: () => {
+          setCanGuestMoveCases(false);
+          setCarryingUid(null);
+          onLeaveDoor();
+        },
+        onPeerJoined: () => {
+          // Quando um amigo entra no quarto, o dono envia as posições atuais das caixinhas pra sincronizar 100%!
+          if (!readOnly) {
+            window.setTimeout(() => {
+              const patches = roomRef.current.placements.map((p) => ({
+                uid: p.uid,
+                gameId: p.gameId,
+                wishlistId: p.wishlistId,
+                bookcase: p.bookcase ?? 0,
+                shelf: p.shelf,
+                x: p.x,
+                z: p.z,
+                rotY: p.rotY,
+                flat: p.flat,
+                stackLevel: p.stackLevel,
+                freePos: p.freePos ?? null,
+              }));
+              mpRef.current?.broadcastPlacementsSnapshot(patches);
+              mpRef.current?.setAuthorizedHelperIds(authorizedHelpersRef.current);
+            }, 450);
+          }
+        },
+        onPeerLeft: (leftUserId) => {
+          // Assim que o amigo sai do quarto, perde automaticamente a permissão temporária!
+          if (!readOnly && authorizedHelpersRef.current.includes(leftUserId)) {
+            const nextList = authorizedHelpersRef.current.filter((id) => id !== leftUserId);
+            setAuthorizedHelpers(nextList);
+            mpRef.current?.setAuthorizedHelperIds(nextList);
+          }
+          setSelectedPeerUserId((curr) => (curr === leftUserId ? null : curr));
+        },
+        onCaseMoveBroadcast: (fromUserId, patch) => {
+          // Se sou o dono: só aceita se esse amigo está autorizado AGORA nesta visita!
+          if (!readOnly && !authorizedHelpersRef.current.includes(fromUserId)) {
+            return;
+          }
+          const matchesPatch = (p: RoomPlacement) =>
+            p.uid === patch.uid ||
+            (patch.gameId != null && p.gameId === patch.gameId) ||
+            (patch.wishlistId != null && p.wishlistId === patch.wishlistId);
+          setRoom((prev) => {
+            const nextPlacements = prev.placements.map((p) =>
+              matchesPatch(p)
+                ? {
+                    ...p,
+                    bookcase: patch.bookcase,
+                    shelf: patch.shelf,
+                    x: patch.x,
+                    z: patch.z,
+                    rotY: patch.rotY,
+                    flat: patch.flat,
+                    stackLevel: patch.stackLevel,
+                    freePos: patch.freePos ?? null,
+                  }
+                : p,
+            );
+            // Dono reenvia snapshot pros outros amigos no quarto verem a ajuda em tempo real!
+            if (!readOnly) {
+              mpRef.current?.broadcastPlacementsSnapshot(
+                nextPlacements.map((p) => ({
+                  uid: p.uid,
+                  gameId: p.gameId,
+                  wishlistId: p.wishlistId,
+                  bookcase: p.bookcase ?? 0,
+                  shelf: p.shelf,
+                  x: p.x,
+                  z: p.z,
+                  rotY: p.rotY,
+                  flat: p.flat,
+                  stackLevel: p.stackLevel,
+                  freePos: p.freePos ?? null,
+                })),
+              );
+            }
+            return { ...prev, placements: nextPlacements };
+          });
+        },
+        onPlacementsSync: (patches) => {
+          if (!readOnly) return; // Só visitantes aplicam snapshot vindo do dono!
+          setRoom((prev) => ({
+            ...prev,
+            placements: prev.placements.map((p) => {
+              const found = patches.find(
+                (pt) =>
+                  pt.uid === p.uid ||
+                  (pt.gameId != null && pt.gameId === p.gameId) ||
+                  (pt.wishlistId != null && pt.wishlistId === p.wishlistId),
+              );
+              if (!found) return p;
+              return {
+                ...p,
+                bookcase: found.bookcase,
+                shelf: found.shelf,
+                x: found.x,
+                z: found.z,
+                rotY: found.rotY,
+                flat: found.flat,
+                stackLevel: found.stackLevel,
+                freePos: found.freePos ?? null,
+              };
+            }),
+          }));
+        },
+        initialPose: enterViaDoorway
+          ? { x: 2.55, y: 1.24, z: 6.92, yaw: 0, pitch: -0.04 }
+          : undefined,
+      },
+    );
+    mpRef.current = client;
+    return () => {
+      mpRef.current = null;
+      setRemotePeers([]);
+      controllerRef.current?.syncRemotePeers([]);
+      client.dispose();
+    };
+  }, [
+    roomOwnerUserId,
+    enterViaDoorway,
+    myProfile?.userId,
+    myProfile?.username,
+    myProfile?.displayName,
+    myProfile?.avatarUrl,
+    myProfile?.avatarColor,
+    myProfile?.shirtColor,
+    myProfile?.shirtDesign,
+    myProfile?.shirtImageUrl,
+    myProfile?.pantsStyle,
+    myProfile?.pantsColor,
+    myProfile?.pantsDesign,
+    myProfile?.pantsImageUrl,
+    myProfile?.skinTone,
+    myProfile?.gender,
+    myProfile?.hairStyle,
+    myProfile?.hairColor,
+  ]);
+
+  const myProfileRef = useRef(myProfile);
+  myProfileRef.current = myProfile;
+
+  // Sincroniza o bonequinho do próprio jogador com o Espelho 3D (sempre refletindo a última roupa salva!)
+  const syncMyMirrorAvatar = (ctrl: RoomThreeController | null, prof: UserProfile | null | undefined) => {
+    if (!ctrl || !prof) return;
+    ctrl.setLocalAvatarProfile({
+      userId: prof.userId,
+      username: prof.username,
+      displayName: prof.displayName,
+      avatarUrl: prof.avatarUrl,
+      avatarColor: prof.avatarColor,
+      shirtColor: prof.shirtColor,
+      shirtDesign: prof.shirtDesign,
+      shirtImageUrl: prof.shirtImageUrl,
+      pantsStyle: prof.pantsStyle,
+      pantsColor: prof.pantsColor,
+      pantsDesign: prof.pantsDesign,
+      pantsImageUrl: prof.pantsImageUrl,
+      skinTone: prof.skinTone,
+      gender: prof.gender,
+      hairStyle: prof.hairStyle,
+      hairColor: prof.hairColor,
+      x: 0,
+      y: 1.24,
+      z: 3.25,
+      yaw: 0,
+      pitch: 0,
+      activity: null,
+      heldItem: null,
+      isHost: !readOnly,
+      updatedAt: Date.now(),
+    });
+  };
+
+  useEffect(() => {
+    syncMyMirrorAvatar(controllerRef.current, myProfile);
+  }, [
+    readOnly,
+    myProfile?.userId,
+    myProfile?.username,
+    myProfile?.displayName,
+    myProfile?.avatarUrl,
+    myProfile?.avatarColor,
+    myProfile?.shirtColor,
+    myProfile?.shirtDesign,
+    myProfile?.shirtImageUrl,
+    myProfile?.pantsStyle,
+    myProfile?.pantsColor,
+    myProfile?.pantsDesign,
+    myProfile?.pantsImageUrl,
+    myProfile?.skinTone,
+    myProfile?.gender,
+    myProfile?.hairStyle,
+    myProfile?.hairColor,
+  ]);
 
   useEffect(() => {
     if (!roomToast) return;
@@ -604,14 +1014,51 @@ export function RoomShelf3D({
           setHoverInfo(null);
         },
         onPlacementCommit: (uid, next) => {
+          setCarryingUid(null);
+          const existing = roomRef.current.placements.find((p) => p.uid === uid);
+          const nextPlacements = roomRef.current.placements.map((p) =>
+            p.uid === uid ? { ...p, ...next, freePos: next.freePos ?? null } : p,
+          );
           setRoom((prev) => ({
             ...prev,
             placements: prev.placements.map((p) =>
-              p.uid === uid ? { ...p, ...next } : p,
+              p.uid === uid ? { ...p, ...next, freePos: next.freePos ?? null } : p,
             ),
           }));
+          mpRef.current?.broadcastCaseMove({
+            uid,
+            gameId: existing?.gameId,
+            wishlistId: existing?.wishlistId,
+            bookcase: next.bookcase,
+            shelf: next.shelf,
+            x: next.x,
+            z: next.z,
+            rotY: next.rotY,
+            flat: next.flat,
+            stackLevel: next.stackLevel,
+            freePos: next.freePos ?? null,
+          });
+          if (!readOnly) {
+            mpRef.current?.broadcastPlacementsSnapshot(
+              nextPlacements.map((p) => ({
+                uid: p.uid,
+                gameId: p.gameId,
+                wishlistId: p.wishlistId,
+                bookcase: p.bookcase ?? 0,
+                shelf: p.shelf,
+                x: p.x,
+                z: p.z,
+                rotY: p.rotY,
+                flat: p.flat,
+                stackLevel: p.stackLevel,
+                freePos: p.freePos ?? null,
+              })),
+            );
+          }
           setRoomToast(
-            `Posição salva (${getBookcaseLabel(next.bookcase)} · P${next.shelf + 1})!`,
+            next.freePos
+              ? "Caixinha colocada! Você pode arrastar ela pra ajustar na superfície!"
+              : `Posição salva (${getBookcaseLabel(next.bookcase)} · P${next.shelf + 1})!`,
           );
         },
         onPlaceNewAt: ({ bookcase, shelf, x, z, stackLevel }) => {
@@ -910,9 +1357,85 @@ export function RoomShelf3D({
         },
         onFurnitureCollisionFeedback: (reason) => setFurnitureCollisionMsg(reason),
         onTourBeaconScreenPos: (pos) => setTourBeaconPos(pos),
+        onGiftBoxClick: (giftId) => {
+          if (giftId.startsWith("cloth:")) {
+            const rawId = giftId.slice(6);
+            const foundCloth = unclaimedClothingGiftsRef.current.find((g) => g.id === rawId);
+            if (foundCloth) setOpeningClothingGift(foundCloth);
+            return;
+          }
+          const rawFigId = giftId.startsWith("fig:") ? giftId.slice(4) : giftId;
+          const found = unopenedGiftsRef.current.find((g) => g.id === rawFigId);
+          if (found) setOpeningGift(found);
+        },
+        onWallShelfClick: (shelfId) => {
+          const found = roomRef.current.wallShelves.find((s) => s.id === shelfId);
+          if (!found) return;
+          setEditingWallShelfId(found.id);
+          setWallShelfWidth(found.width);
+          setWallShelfStyle(found.style);
+          setWallShelfLit(found.lit);
+        },
+        onWallShelfMove: (shelfId, nextPos) => {
+          setRoom((prev) => ({
+            ...prev,
+            wallShelves: prev.wallShelves.map((s) =>
+              s.id === shelfId ? { ...s, ...nextPos } : s,
+            ),
+          }));
+          setRoomToast("Prateleira avulsa movida pra nova posição!");
+        },
+        onStickerClick: (stickerId) => {
+          setSelectedStickerId(stickerId);
+        },
+        onStickerMove: (stickerId, nextSt) => {
+          setRoom((prev) => ({
+            ...prev,
+            shelfStickers: prev.shelfStickers.map((s) =>
+              s.id === stickerId ? { ...s, ...nextSt } : s,
+            ),
+          }));
+          setRoomToast("Adesivo colado na nova superfície!");
+        },
+        onWardrobeClick: () => {
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setPosterDialog(null);
+          setFurnitureDialog(null);
+          setMirrorBarOpen(false);
+          setWardrobeOpen(true);
+        },
+        onMirrorClick: () => {
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setPosterDialog(null);
+          setFurnitureDialog(null);
+          setMirrorBarOpen(true);
+          ctrl?.focusMirror();
+        },
+        onRemotePeerClick: (peerUserId) => {
+          if (readOnly) return;
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setPosterDialog(null);
+          setFurnitureDialog(null);
+          setMirrorBarOpen(false);
+          setSelectedPeerUserId(peerUserId);
+        },
+        onLocalPoseTick: (pose) => {
+          mpRef.current?.updateLocalPose({
+            ...pose,
+            activity: currentActivityRef.current,
+            heldItem: currentHeldItemRef.current,
+          });
+        },
         onQualityTierChange: (tier) => setLiveMobileTier(tier),
       });
       controllerRef.current = ctrl;
+      syncMyMirrorAvatar(ctrl, myProfileRef.current);
+      if (enterViaDoorway) {
+        ctrl.enterFromDoorway();
+      }
       setWebglError(null);
     } catch (err) {
       setWebglError(
@@ -925,10 +1448,62 @@ export function RoomShelf3D({
     };
   }, []);
 
+  const unopenedGiftsRef = useRef(unopenedGifts);
+  unopenedGiftsRef.current = unopenedGifts;
+  const unclaimedClothingGiftsRef = useRef(unclaimedClothingGifts);
+  unclaimedClothingGiftsRef.current = unclaimedClothingGifts;
+
+  // Sincroniza papel de parede das paredes do quarto 3D!
+  useEffect(() => {
+    controllerRef.current?.setRoomWallStyle(room.roomWallStyle, room.roomWallCustomUrl);
+  }, [room.roomWallStyle, room.roomWallCustomUrl]);
+
+  // Sincroniza prateleiras avulsas na parede!
+  useEffect(() => {
+    controllerRef.current?.syncWallShelves(room.wallShelves);
+  }, [room.wallShelves]);
+
+  // Sincroniza adesivos colados nas estantes!
+  useEffect(() => {
+    controllerRef.current?.syncShelfStickers(room.shelfStickers);
+  }, [room.shelfStickers]);
+
+  // Sincroniza caixa de presente 3D atrás da porta (Action Figures E Roupas — somente pro dono!)
+  useEffect(() => {
+    if (readOnly) {
+      controllerRef.current?.setPendingGift(null);
+      return;
+    }
+    const firstFig = unopenedGifts[0] ?? null;
+    if (firstFig) {
+      controllerRef.current?.setPendingGift({
+        id: `fig:${firstFig.id}`,
+        boxColor: firstFig.boxColor,
+        ribbonColor: firstFig.ribbonColor,
+      });
+      return;
+    }
+    const firstCloth = unclaimedClothingGifts[0] ?? null;
+    if (firstCloth) {
+      controllerRef.current?.setPendingGift({
+        id: `cloth:${firstCloth.id}`,
+        boxColor: firstCloth.boxColor,
+        ribbonColor: firstCloth.ribbonColor,
+      });
+      return;
+    }
+    controllerRef.current?.setPendingGift(null);
+  }, [unopenedGifts, unclaimedClothingGifts, readOnly]);
+
   // Sincroniza estantes livres (posição, largura, prateleiras e estilo!)
   useEffect(() => {
     controllerRef.current?.setBookcases(room.bookcases);
   }, [room.bookcases]);
+
+  // Sincroniza modo visitante (somente leitura) com o motor Three.js
+  useEffect(() => {
+    controllerRef.current?.setReadOnly(readOnly);
+  }, [readOnly]);
 
   // Sincroniza posições livres dos móveis do quarto (Cama, Criado-mudo, Mesa do PC, Cadeira Gamer!)
   useEffect(() => {
@@ -972,7 +1547,7 @@ export function RoomShelf3D({
     return () => window.removeEventListener("keydown", onKey);
   }, [readingBook]);
 
-  // Sincroniza câmera + marcador 3D pulsante do Tutorial Guiado ao Vivo!
+  // Sincroniza câmera + marcador 3D pulsante do Tutorial Guiado ao Vivo (12 etapas detalhadas!)
   useEffect(() => {
     const ctrl = controllerRef.current;
     if (!ctrl) return;
@@ -983,35 +1558,70 @@ export function RoomShelf3D({
     const anchors = ctrl.getTourWorldAnchors();
     if (tourStep === 0) {
       ctrl.focusTourStep({
+        camPos: [0, 1.38, 3.65],
+        lookAt: [0, 1.12, 0],
+      });
+    } else if (tourStep === 1) {
+      ctrl.focusTourStep({
         camPos: [anchors.caseWorld[0] * 0.65, Math.max(1.0, anchors.caseWorld[1] - 0.04), 1.65],
         lookAt: anchors.caseWorld,
         beaconWorld: anchors.caseWorld,
       });
-    } else if (tourStep === 1) {
+    } else if (tourStep === 2) {
       ctrl.focusTourStep({
         camPos: [anchors.shelfPlankWorld[0], 1.18, 1.85],
         lookAt: anchors.shelfPlankWorld,
         beaconWorld: anchors.shelfPlankWorld,
       });
-    } else if (tourStep === 2) {
+    } else if (tourStep === 3) {
+      ctrl.focusTourStep({
+        camPos: [anchors.shelfPlankWorld[0] - 0.25, 1.28, 2.35],
+        lookAt: anchors.shelfPlankWorld,
+        beaconWorld: anchors.shelfPlankWorld,
+      });
+    } else if (tourStep === 4) {
+      ctrl.focusTourStep({
+        camPos: [anchors.shelfPlankWorld[0] + 0.35, 1.22, 1.75],
+        lookAt: anchors.shelfPlankWorld,
+        beaconWorld: anchors.shelfPlankWorld,
+      });
+    } else if (tourStep === 5) {
       ctrl.focusTourStep({
         camPos: [-2.2, 1.5, 2.35],
         lookAt: anchors.wallWorld,
         beaconWorld: anchors.wallWorld,
       });
-    } else if (tourStep === 3) {
+    } else if (tourStep === 6) {
       ctrl.focusTourStep({
         camPos: anchors.deskCamPos,
         lookAt: anchors.monitorWorld,
         beaconWorld: anchors.monitorWorld,
       });
-    } else if (tourStep === 4) {
+    } else if (tourStep === 7) {
       ctrl.focusTourStep({
         camPos: [anchors.deskCamPos[0], 1.38, anchors.deskCamPos[2] + 0.35],
         lookAt: anchors.bookWorld,
         beaconWorld: anchors.bookWorld,
       });
-    } else if (tourStep === 5) {
+    } else if (tourStep === 8) {
+      ctrl.focusTourStep({
+        camPos: anchors.wardrobeCamPos,
+        lookAt: anchors.wardrobeWorld,
+        beaconWorld: anchors.wardrobeWorld,
+      });
+    } else if (tourStep === 9) {
+      ctrl.focusTourStep({
+        camPos: anchors.mirrorCamPos,
+        lookAt: anchors.mirrorWorld,
+        beaconWorld: anchors.mirrorWorld,
+      });
+    } else if (tourStep === 10) {
+      ctrl.focusTourStep({
+        camPos: anchors.doorCamPos,
+        lookAt: anchors.doorWorld,
+        beaconWorld: anchors.doorWorld,
+      });
+    } else if (tourStep === 11) {
       ctrl.focusTourStep({
         camPos: anchors.chairCamPos,
         lookAt: anchors.chairWorld,
@@ -1085,6 +1695,15 @@ export function RoomShelf3D({
   useEffect(() => {
     controllerRef.current?.syncItems(sceneItems);
   }, [sceneItems]);
+
+  // Sincroniza permissão temporária de mover caixinhas e modo "Carregando caixinha"!
+  useEffect(() => {
+    controllerRef.current?.setCanMoveCases(!readOnly || canGuestMoveCases);
+  }, [readOnly, canGuestMoveCases]);
+
+  useEffect(() => {
+    controllerRef.current?.setCarryingCase(carryingUid);
+  }, [carryingUid]);
 
   // Sincroniza LED e níveis de iluminação do quarto
   useEffect(() => {
@@ -1668,7 +2287,7 @@ export function RoomShelf3D({
 
   function handleUpdateBookcase(
     bookcaseId: number,
-    patch: Partial<Pick<BookcaseUnit, "width" | "shelfCount" | "style" | "rotY">>,
+    patch: Partial<Pick<BookcaseUnit, "width" | "shelfCount" | "style" | "rotY" | "customColor" | "ledColor">>,
   ) {
     const curr = room.bookcases.find((b) => b.id === bookcaseId);
     if (!curr) return;
@@ -2019,28 +2638,31 @@ export function RoomShelf3D({
 
   function applyPosePresetToInspected(preset: ShelfPosePreset) {
     if (!inspectingUid) return;
+    const curr = room.placements.find((p) => p.uid === inspectingUid);
+    if (!curr) return;
     const tf = presetToTransform(preset);
-    const safe = controllerRef.current?.resolvePoseForUid(
-      inspectingUid,
-      tf.rotY,
-      tf.flat,
-    );
+    const safe = controllerRef.current?.resolvePoseForUid(inspectingUid, tf.rotY, tf.flat);
+    const nextPatch = {
+      uid: inspectingUid,
+      gameId: curr.gameId,
+      wishlistId: curr.wishlistId,
+      bookcase: curr.bookcase ?? 0,
+      shelf: curr.shelf,
+      rotY: tf.rotY,
+      flat: tf.flat,
+      x: safe ? safe.x : curr.x,
+      z: safe ? safe.z : curr.z,
+      stackLevel: safe ? safe.stackLevel : tf.flat ? curr.stackLevel : 0,
+      freePos: safe?.freePos !== undefined ? safe.freePos : (curr.freePos ?? null),
+    };
     setRoom((prev) => ({
       ...prev,
       placements: prev.placements.map((p) =>
-        p.uid === inspectingUid
-          ? {
-              ...p,
-              rotY: tf.rotY,
-              flat: tf.flat,
-              x: safe ? safe.x : p.x,
-              z: safe ? safe.z : p.z,
-              stackLevel: safe ? safe.stackLevel : tf.flat ? p.stackLevel : 0,
-            }
-          : p,
+        p.uid === inspectingUid ? { ...p, ...nextPatch } : p,
       ),
     }));
-    setRoomToast(`Pose na estante definida: ${POSE_LABELS[preset]}`);
+    mpRef.current?.broadcastCaseMove(nextPatch);
+    setRoomToast(`Pose definida: ${POSE_LABELS[preset]}`);
   }
 
   function nudgeInspectedAngle(deltaRad: number) {
@@ -2048,24 +2670,27 @@ export function RoomShelf3D({
     const curr = room.placements.find((p) => p.uid === inspectingUid);
     if (!curr) return;
     const nextRot = curr.rotY + deltaRad;
-    const safe = controllerRef.current?.resolvePoseForUid(
-      inspectingUid,
-      nextRot,
-      curr.flat,
-    );
+    const safe = controllerRef.current?.resolvePoseForUid(inspectingUid, nextRot, curr.flat);
+    const nextPatch = {
+      uid: inspectingUid,
+      gameId: curr.gameId,
+      wishlistId: curr.wishlistId,
+      bookcase: curr.bookcase ?? 0,
+      shelf: curr.shelf,
+      rotY: nextRot,
+      flat: curr.flat,
+      x: safe ? safe.x : curr.x,
+      z: safe ? safe.z : curr.z,
+      stackLevel: curr.stackLevel,
+      freePos: safe?.freePos !== undefined ? safe.freePos : (curr.freePos ?? null),
+    };
     setRoom((prev) => ({
       ...prev,
       placements: prev.placements.map((p) =>
-        p.uid === inspectingUid
-          ? {
-              ...p,
-              rotY: nextRot,
-              x: safe ? safe.x : p.x,
-              z: safe ? safe.z : p.z,
-            }
-          : p,
+        p.uid === inspectingUid ? { ...p, ...nextPatch } : p,
       ),
     }));
+    mpRef.current?.broadcastCaseMove(nextPatch);
   }
 
   function removeInspectedFromShelf() {
@@ -2401,6 +3026,255 @@ export function RoomShelf3D({
         : null,
     [room.actionFigures, inspectingFigureId],
   );
+  const carryingItem = useMemo(
+    () => (carryingUid ? sceneItems.find((i) => i.uid === carryingUid) ?? null : null),
+    [sceneItems, carryingUid],
+  );
+  useEffect(() => {
+    if (readingBook) {
+      currentActivityRef.current = "📖 Lendo Livro Guia";
+      currentHeldItemRef.current = { kind: "book", title: "Guia do Quarto 3D" };
+    } else if (carryingItem) {
+      currentActivityRef.current = `📦 Carregando ${carryingItem.title}`;
+      currentHeldItemRef.current = {
+        kind: "case",
+        title: carryingItem.title,
+        imageUrl: carryingItem.coverUrl,
+        accentColor: carryingItem.badgeColor,
+        open: false,
+      };
+    } else if (inspectingItem) {
+      currentActivityRef.current = handCaseOpen
+        ? `💿 Abrindo ${inspectingItem.title}`
+        : `🎮 Olhando ${inspectingItem.title}`;
+      currentHeldItemRef.current = {
+        kind: "case",
+        title: inspectingItem.title,
+        imageUrl: inspectingItem.coverUrl,
+        accentColor: inspectingItem.badgeColor,
+        open: handCaseOpen,
+      };
+    } else if (inspectingFigure) {
+      currentActivityRef.current = `✨ Vendo ${inspectingFigure.name}`;
+      currentHeldItemRef.current = {
+        kind: "figure",
+        title: inspectingFigure.name,
+        imageUrl: inspectingFigure.imageUrl ?? null,
+        accentColor: inspectingFigure.accentColor,
+      };
+    } else {
+      currentActivityRef.current = null;
+      currentHeldItemRef.current = null;
+    }
+  }, [readingBook, carryingItem, inspectingItem, handCaseOpen, inspectingFigure]);
+
+  function handleAnswerDoorbell(req: DoorbellRequest, allow: boolean) {
+    setDoorbellQueue((prev) => prev.filter((x) => x.guestUserId !== req.guestUserId));
+    mpRef.current?.replyDoorbell(req.guestUserId, allow);
+    if (allow) {
+      controllerRef.current?.focusDoor();
+      controllerRef.current?.triggerDoorOpen(5.5);
+      setRoomToast(`Porta aberta pra ${req.displayName} (@${req.username}) entrar!`);
+    } else {
+      setRoomToast(`Você recusou a entrada de @${req.username} agora.`);
+    }
+  }
+
+  async function handleSendGiftToFriend() {
+    if (!giftWrapTarget) return;
+    if (!giftRecipientId) {
+      setGiftErr("Escolha qual amigo vai receber esse presente!");
+      return;
+    }
+    setSendingGift(true);
+    setGiftErr(null);
+    try {
+      await api.sendActionFigureGift({
+        recipientUserId: giftRecipientId,
+        figureName: giftWrapTarget.figureName,
+        plaqueText: giftWrapTarget.plaqueText,
+        imageDataOrUrl: giftWrapTarget.imageUrl,
+        accentColor: giftWrapTarget.accentColor,
+        boxColor: giftBoxColor,
+        ribbonColor: giftRibbonColor,
+        note: giftNote,
+      });
+      const rec = friends.find((f) => f.profile.userId === giftRecipientId);
+      const shippedFigureId = giftWrapTarget.sourceFigureId;
+      // Ao presentear um Action Figure, ele sai do seu quarto (vai pro amigo — pra ter outro, precisa fabricar novamente!)
+      if (shippedFigureId) {
+        setRoom((prev) => ({
+          ...prev,
+          actionFigures: prev.actionFigures.filter((f) => f.id !== shippedFigureId),
+        }));
+      }
+      setGiftWrapTarget(null);
+      setFigureDialog(null);
+      setFigureCutoutUrl(null);
+      setFigurePrompt("");
+      setFigurePlaqueInput("");
+      setGiftNote("");
+      setRoomToast(
+        `🎁 Presente embrulhado e enviado pra @${rec?.profile.username || "amigo"}! Ele saiu pro quarto do seu amigo!`,
+      );
+    } catch (err) {
+      setGiftErr(err instanceof Error ? err.message : "Não consegui enviar o presente agora.");
+    } finally {
+      setSendingGift(false);
+    }
+  }
+
+  async function handleOpenGiftClaim(gift: ActionFigureGift) {
+    try {
+      await api.markGiftOpened(gift.id);
+    } catch {
+      // Continua mesmo se falhar rede pontual
+    }
+    setOpeningGift(null);
+    onGiftsChanged?.();
+    setPendingFigure({
+      mode: "new",
+      figure: {
+        id: createUid("fig-gift"),
+        name: gift.figureName,
+        plaqueText: gift.plaqueText,
+        preset: "custom",
+        imageUrl: gift.imageUrl,
+        baseColor: "#141720",
+        accentColor: gift.accentColor,
+        scale: 1.0,
+        isGift: true,
+        giftedBy: gift.senderProfile.username,
+        giftedByName: gift.senderProfile.displayName,
+        giftedAt: gift.createdAt,
+      },
+    });
+    setRoomToast(
+      `🎁 Você ganhou “${gift.figureName}” de @${gift.senderProfile.username}! Clique em qualquer lugar do quarto pra colocar!`,
+    );
+  }
+
+  async function handleOpenClothingGiftClaim(gift: ClothingGiftItem, wearNow: boolean) {
+    setClaimingClothingGift(true);
+    try {
+      const updated = await api.claimClothingGift(gift, wearNow);
+      onProfileUpdated?.(updated);
+      syncMyMirrorAvatar(controllerRef.current, updated);
+      setOpeningClothingGift(null);
+      onClothingGiftsChanged?.();
+      setRoomToast(
+        wearNow
+          ? `👕 Você vestiu “${gift.itemName}” de @${gift.senderProfile.username}! Olhe no Espelho 3D (peça exclusiva — não editável)!`
+          : `🧥 “${gift.itemName}” de @${gift.senderProfile.username} guardada no seu Guarda-Roupas 3D!`,
+      );
+    } catch (e) {
+      setRoomToast(
+        e instanceof Error ? e.message : "Não consegui abrir essa roupa de presente agora.",
+      );
+    } finally {
+      setClaimingClothingGift(false);
+    }
+  }
+
+  async function handleRoomWallPhotoUpload(file: File | null) {
+    if (!file) return;
+    try {
+      const res = await fileToArtJpeg(file, 1440);
+      setRoom((prev) => ({
+        ...prev,
+        roomWallStyle: "custom",
+        roomWallCustomUrl: res.previewUrl,
+      }));
+      setRoomToast("Papel de parede personalizado aplicado nas paredes do quarto!");
+    } catch {
+      setRoomToast("Não consegui ler essa imagem pra parede.");
+    }
+  }
+
+  function handleAddWallShelfAtPosterDialog() {
+    if (!posterDialog || posterDialog.wall === "door") return;
+    const created: WallShelfItem = {
+      id: createUid("ws"),
+      wall: posterDialog.wall,
+      u: posterDialog.u,
+      y: Math.max(0.45, Math.min(2.35, posterDialog.y)),
+      width: wallShelfWidth,
+      style: wallShelfStyle,
+      lit: wallShelfLit,
+    };
+    setRoom((prev) => ({
+      ...prev,
+      wallShelves: [...prev.wallShelves, created],
+    }));
+    setPosterDialog(null);
+    setRoomToast("Prateleira avulsa colocada na parede! Você pode apoiar Action Figures nela!");
+  }
+
+  async function handleStickerPhotoUpload(file: File | null) {
+    if (!file) return;
+    try {
+      const cutout = await fileToHdFigureCutout(file);
+      setStickerImageUrl(cutout);
+    } catch {
+      setRoomToast("Não consegui ler essa imagem de adesivo.");
+    }
+  }
+
+  async function handleSearchStickerGoogle() {
+    const q = stickerGoogleQuery.trim();
+    if (q.length < 2) return;
+    setStickerGoogleLoading(true);
+    setStickerGoogleResults([]);
+    try {
+      const res = await api.buscarImagensGoogle(`${q} sticker png`, true);
+      setStickerGoogleResults(res.results.slice(0, 12));
+      if (res.results.length === 0) {
+        setRoomToast("Nenhuma imagem encontrada. Tente outro termo!");
+      }
+    } catch {
+      setRoomToast("Erro ao buscar adesivo no Google agora.");
+    } finally {
+      setStickerGoogleLoading(false);
+    }
+  }
+
+  async function handlePickStickerGoogleUrl(url: string, label: string) {
+    setStickerGoogleLoading(true);
+    try {
+      const cutout = await urlToHdFigureCutout(url, api.baixarImagemExterna);
+      setStickerImageUrl(cutout);
+      if (!stickerLabel.trim()) setStickerLabel(label.slice(0, 14));
+      setRoomToast("Adesivo recortado! Agora clique em Colar adesivo e arraste onde quiser!");
+    } catch {
+      setStickerImageUrl(url);
+    } finally {
+      setStickerGoogleLoading(false);
+    }
+  }
+
+  function handleAddShelfSticker() {
+    if (!shelfDialog) return;
+    const presetObj = STICKER_PRESETS.find((p) => p.key === stickerPreset) ?? STICKER_PRESETS[0]!;
+    const created: ShelfSticker = {
+      id: createUid("stk"),
+      bookcase: shelfDialog.bookcase,
+      face: stickerFace,
+      u: (Math.random() - 0.5) * 0.45,
+      y: Math.max(0.35, Math.min(2.0, 0.55 + shelfDialog.shelf * 0.35)),
+      size: stickerSize,
+      rotZ: (Math.random() - 0.5) * 0.24,
+      label: stickerLabel.trim() || presetObj.label,
+      preset: stickerImageUrl ? null : stickerPreset,
+      imageUrl: stickerImageUrl,
+    };
+    setRoom((prev) => ({
+      ...prev,
+      shelfStickers: [...prev.shelfStickers, created],
+    }));
+    setStickerImageUrl(null);
+    setStickerLabel("");
+    setRoomToast(`Adesivo “${created.label}” colado na estante! Clique nele se quiser remover.`);
+  }
   const shelfDialogBookcase = useMemo(
     () =>
       shelfDialog
@@ -2416,9 +3290,16 @@ export function RoomShelf3D({
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="font-[family-name:var(--font-display)] flex items-center gap-2 text-2xl font-extrabold">
-              <BookOpen size={24} style={{ color: ledSpec.color }} /> Meu Quarto 3D
+              <BookOpen size={24} style={{ color: ledSpec.color }} />
+              {readOnly && roomOwnerProfile
+                ? `Quarto 3D de ${roomOwnerProfile.displayName}`
+                : "Meu Quarto 3D"}
             </h2>
-            {cloudSyncStatus === "synced" ? (
+            {readOnly ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/18 px-2.5 py-0.5 text-[11px] font-bold text-sky-300 ring-1 ring-sky-400/40">
+                <Eye size={12} /> Modo visitante (somente leitura)
+              </span>
+            ) : cloudSyncStatus === "synced" ? (
               <span
                 title="Seu Quarto 3D está salvo na sua conta e abre igual em qualquer dispositivo ou navegador"
                 className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300 ring-1 ring-emerald-400/35"
@@ -2439,92 +3320,215 @@ export function RoomShelf3D({
                 <CloudOff size={12} /> Tentar sincronizar
               </button>
             )}
+
+            {/* Indicador multiplayer ao vivo (quem está andando no quarto agora!) */}
+            {mpStatus === "connected" && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-purple-500/18 px-2.5 py-0.5 text-[11px] font-bold text-purple-200 ring-1 ring-purple-400/40">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+                <Users size={12} />
+                {remotePeers.length === 0
+                  ? "Sala ao vivo (só você)"
+                  : `${remotePeers.length + 1} no quarto agora`}
+              </span>
+            )}
           </div>
           <p className="mt-0.5 text-sm text-[var(--dim)]">
-            Estantes livres (com estilos e posicionamento até no meio do quarto), pôsteres por IA/Google (até atrás da porta!) e Action Figures 3D.
+            {readOnly
+              ? "Ande livremente pelo quarto do seu amigo, clique nas caixinhas pra abrir e ver os discos/fitas e gire os Action Figures em 360°!"
+              : "Estantes livres, móveis ajustáveis, pôsteres HD, Action Figures 3D e multiplayer ao vivo com seus amigos!"}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              handleCloseInspection();
-              setPendingNew(null);
-              window.localStorage.removeItem("mjz.room3d.boxroom.v3");
-              setRoom((prev) => {
-                const fresh = loadRoomState(games);
-                return {
-                  ...fresh,
-                  wishlist: prev.wishlist,
-                  led: prev.led,
-                  ledOn: prev.ledOn,
-                  bookcases: prev.bookcases,
-                  bookcaseCount: prev.bookcases.length,
-                  shelfCount: prev.bookcases[0]?.shelfCount ?? prev.shelfCount,
-                  shelfLabels: prev.shelfLabels,
-                  shelfDividers: prev.shelfDividers,
-                  wallPosters: prev.wallPosters,
-                  actionFigures: prev.actionFigures,
-                  roomBrightness: prev.roomBrightness,
-                  ledBrightness: prev.ledBrightness,
-                  pcWallpaperUrl: prev.pcWallpaperUrl,
-                  pcGlowColor: prev.pcGlowColor,
-                  pcShowTaskbar: prev.pcShowTaskbar,
-                  mobileQuality: prev.mobileQuality,
-                };
-              });
-              setRoomToast("Estante reorganizada sem sobreposições!");
-            }}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)]"
-          >
-            <Layers size={14} /> Reorganizar
-          </button>
+          {readOnly ? (
+            <>
+              <button
+                type="button"
+                onClick={onLeaveDoor}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-2 text-xs font-bold text-[var(--text)] ring-1 ring-[var(--border)] hover:ring-[var(--accent)]"
+              >
+                <DoorOpen size={14} /> Sair pela porta
+              </button>
+              {onExitVisit && (
+                <button
+                  type="button"
+                  onClick={onExitVisit}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#ffb627] px-3.5 py-2 text-xs font-extrabold text-[#141a38] shadow"
+                >
+                  <ArrowLeft size={14} /> Voltar pro meu perfil
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleToggleFullscreen()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)]"
+              >
+                {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                {isFullscreen ? "Sair" : "Tela cheia"}
+              </button>
+            </>
+          ) : (
+            <>
+              {unopenedGifts.length + unclaimedClothingGifts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    controllerRef.current?.focusDoor();
+                    controllerRef.current?.triggerDoorOpen(16);
+                    setRoomToast("🎁 A porta abriu! Clique na caixa de presente atrás da porta pra abrir!");
+                  }}
+                  className="inline-flex animate-pulse items-center gap-1.5 rounded-full bg-red-600 px-3 py-2 text-xs font-extrabold text-[#fef08a] shadow-lg ring-2 ring-[#fbbf24]"
+                >
+                  <Gift size={14} /> {unopenedGifts.length + unclaimedClothingGifts.length} presente
+                  {unopenedGifts.length + unclaimedClothingGifts.length > 1 ? "s" : ""} na porta!
+                </button>
+              )}
 
-          <button
-            type="button"
-            onClick={() => {
-              handleCloseInspection();
-              setFigureError(null);
-              setFigureDialog({ tab: "create" });
-            }}
-            className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-300 ring-1 ring-amber-400/40 transition hover:bg-amber-500/25"
-          >
-            <Sparkles size={14} /> + Action Figure 3D
-          </button>
+              {onOpenInviteFriends && (
+                <button
+                  type="button"
+                  onClick={onOpenInviteFriends}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-purple-500/20 px-3 py-2 text-xs font-extrabold text-purple-200 ring-1 ring-purple-400/45 transition hover:bg-purple-500/30"
+                >
+                  <UserPlus size={14} /> Convidar amigos
+                </button>
+              )}
 
-          <button
-            type="button"
-            onClick={handleStartLiveTour}
-            className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-2 text-xs font-extrabold text-emerald-300 ring-1 ring-emerald-400/40 transition hover:bg-emerald-500/25"
-          >
-            <HelpCircle size={14} /> Tutorial Guiado
-          </button>
+              <button
+                type="button"
+                onClick={() => setWallStyleOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/18 px-3 py-2 text-xs font-extrabold text-sky-200 ring-1 ring-sky-400/40 transition hover:bg-sky-500/28"
+              >
+                <Palette size={14} /> Parede
+              </button>
 
-          <button
-            type="button"
-            onClick={() => void handleToggleFullscreen()}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)]"
-          >
-            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-            {isFullscreen ? "Sair" : "Tela cheia"}
-          </button>
+              <button
+                type="button"
+                onClick={onLeaveDoor}
+                title="Fechar a porta e sair do quarto"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)]"
+              >
+                <DoorOpen size={14} /> Fechar porta
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              handleCloseInspection();
-              setDrawerTab("collection");
-              setDrawerOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-2 text-xs font-extrabold text-[var(--on-accent)] shadow-md sm:text-sm"
-          >
-            <Plus size={15} /> Guardar jogo / Quero zerar
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleCloseInspection();
+                  setPendingNew(null);
+                  window.localStorage.removeItem("mjz.room3d.boxroom.v3");
+                  setRoom((prev) => {
+                    const fresh = loadRoomState(games);
+                    return {
+                      ...fresh,
+                      wishlist: prev.wishlist,
+                      led: prev.led,
+                      ledOn: prev.ledOn,
+                      bookcases: prev.bookcases,
+                      bookcaseCount: prev.bookcases.length,
+                      shelfCount: prev.bookcases[0]?.shelfCount ?? prev.shelfCount,
+                      shelfLabels: prev.shelfLabels,
+                      shelfDividers: prev.shelfDividers,
+                      wallPosters: prev.wallPosters,
+                      actionFigures: prev.actionFigures,
+                      roomBrightness: prev.roomBrightness,
+                      ledBrightness: prev.ledBrightness,
+                      pcWallpaperUrl: prev.pcWallpaperUrl,
+                      pcGlowColor: prev.pcGlowColor,
+                      pcShowTaskbar: prev.pcShowTaskbar,
+                      mobileQuality: prev.mobileQuality,
+                    };
+                  });
+                  setRoomToast("Estante reorganizada sem sobreposições!");
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)]"
+              >
+                <Layers size={14} /> Reorganizar
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  handleCloseInspection();
+                  setFigureError(null);
+                  setFigureDialog({ tab: "create" });
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-300 ring-1 ring-amber-400/40 transition hover:bg-amber-500/25"
+              >
+                <Sparkles size={14} /> + Action Figure 3D
+              </button>
+
+              <button
+                type="button"
+                onClick={handleStartLiveTour}
+                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-2 text-xs font-extrabold text-emerald-300 ring-1 ring-emerald-400/40 transition hover:bg-emerald-500/25"
+              >
+                <HelpCircle size={14} /> Tutorial Guiado
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleToggleFullscreen()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)]"
+              >
+                {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                {isFullscreen ? "Sair" : "Tela cheia"}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  handleCloseInspection();
+                  setDrawerTab("collection");
+                  setDrawerOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-2 text-xs font-extrabold text-[var(--on-accent)] shadow-md sm:text-sm"
+              >
+                <Plus size={15} /> Guardar jogo / Quero zerar
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Barra de iluminação LED + expansão de estantes/prateleiras + câmera livre */}
+      {/* Lista ao vivo de amigos dentro do Quarto 3D agora! */}
+      {remotePeers.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-2xl bg-purple-500/10 px-3.5 py-2 ring-1 ring-purple-400/30">
+          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-purple-200">
+            <Users size={13} /> No quarto com você:
+          </span>
+          {remotePeers.map((p) => (
+            <span
+              key={p.userId}
+              className="inline-flex items-center gap-1.5 rounded-full bg-black/35 py-0.5 pr-2.5 pl-1 text-[11px] font-bold text-white ring-1 ring-white/15"
+            >
+              {p.avatarUrl ? (
+                <img
+                  src={p.avatarUrl}
+                  alt={p.displayName}
+                  className="h-5 w-5 rounded-full object-cover"
+                />
+              ) : (
+                <span
+                  className="flex h-5 w-5 items-center justify-center rounded-full text-[9px] font-extrabold text-[#141a38]"
+                  style={{ backgroundColor: p.avatarColor }}
+                >
+                  {p.displayName.slice(0, 2).toUpperCase()}
+                </span>
+              )}
+              <span>@{p.username}</span>
+              {p.isHost && (
+                <span className="rounded bg-[#ffb627] px-1 text-[9px] font-black text-[#141a38]">
+                  DONO
+                </span>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Barra de iluminação LED + expansão de estantes/prateleiras + câmera livre (somente dono!) */}
+      {!readOnly && (
       <div className="mt-3 space-y-2 rounded-2xl bg-[var(--surface)] px-3.5 py-2.5 ring-1 ring-[var(--border)]/50">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -2780,6 +3784,7 @@ export function RoomShelf3D({
           </div>
         </div>
       </div>
+      )}
 
       {/* Aviso quando o usuário está posicionando um jogo novo na estante */}
       {pendingNew && (
@@ -2829,24 +3834,33 @@ export function RoomShelf3D({
         )}
 
         {/* HUD topo esquerdo */}
-        {!inspectingItem && !inspectingFigure && (
+        {!inspectingItem && !inspectingFigure && !readingBook && (
           <div className="pointer-events-none absolute top-3 left-3 z-20 flex max-w-[68%] items-center gap-1.5 rounded-full bg-black/65 px-3 py-1.5 text-[11px] font-bold text-white/90 ring-1 ring-white/15 backdrop-blur-sm">
             <Compass size={13} className="shrink-0" style={{ color: ledSpec.color }} />
             <span className="truncate">
-              {isTouchMobile
-                ? "Alavanca esq. anda · Alavanca dir. gira 360° e olha · Áreas verdes são editáveis!"
-                : "WASD anda · Arraste fundo olha 360° · Passe o mouse nos locais com destaque verde pra editar"}
+              {readOnly
+                ? isTouchMobile
+                  ? "Modo visitante · Use as alavancas pra andar e clique nas caixinhas/figures pra ver de perto!"
+                  : "Modo visitante · WASD anda · Arraste pra olhar 360° · Clique nas caixinhas, Livro 3D ou Action Figures!"
+                : isTouchMobile
+                  ? "Alavanca esq. anda · Alavanca dir. gira 360° e olha · Áreas verdes são editáveis!"
+                  : "WASD anda · Arraste fundo olha 360° · Passe o mouse nos locais com destaque verde pra editar"}
             </span>
           </div>
         )}
 
         {/* Controles rápidos topo direito (sempre acessíveis, inclusive em Tela Cheia!) */}
-        {!inspectingItem && !inspectingFigure && (
+        {!inspectingItem && !inspectingFigure && !readingBook && (
           <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
+            {remotePeers.length > 0 && (
+              <span className="pointer-events-none inline-flex items-center gap-1 rounded-full bg-purple-600/80 px-2.5 py-1.5 text-[11px] font-extrabold text-white ring-1 ring-purple-300/50 backdrop-blur-sm">
+                <Users size={12} /> {remotePeers.length + 1}
+              </span>
+            )}
             <span className="pointer-events-none hidden rounded-full bg-black/60 px-3 py-1.5 text-[11px] font-bold text-white/85 ring-1 ring-white/15 backdrop-blur-sm sm:inline-block">
               {sceneItems.length} {sceneItems.length === 1 ? "jogo" : "jogos"}
             </span>
-            {isFullscreen && (
+            {isFullscreen && !readOnly && (
               <>
                 <button
                   type="button"
@@ -3004,6 +4018,509 @@ export function RoomShelf3D({
           </div>
         )}
 
+        {/* ALERTA AO VIVO DE CAMPAINHA (amigo batendo na porta enquanto você está lá dentro!) */}
+        {!readOnly && doorbellQueue.length > 0 && (
+          <div className="absolute top-14 right-3 left-3 z-45 mx-auto flex max-w-lg flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-[#191229]/95 px-4 py-3 text-white shadow-2xl ring-2 ring-[#ffb627] backdrop-blur-md">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Bell size={18} className="shrink-0 animate-bounce text-[#ffb627]" />
+              <ProfileAvatar
+                profile={{
+                  displayName: doorbellQueue[0]!.displayName,
+                  username: doorbellQueue[0]!.username,
+                  avatarUrl: doorbellQueue[0]!.avatarUrl,
+                  avatarColor: doorbellQueue[0]!.avatarColor,
+                }}
+                size="sm"
+              />
+              <div className="min-w-0">
+                <p className="truncate text-xs font-extrabold text-[#fde68a]">
+                  🔔 {doorbellQueue[0]!.displayName} (@{doorbellQueue[0]!.username}) tocou a campainha!
+                </p>
+                <p className="text-[11px] text-white/75">
+                  Quer abrir a porta pro seu amigo entrar no quarto?
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleAnswerDoorbell(doorbellQueue[0]!, true)}
+                className="inline-flex items-center gap-1 rounded-full bg-emerald-400 px-3.5 py-1.5 text-xs font-extrabold text-[#0b1f14] shadow"
+              >
+                <DoorOpen size={13} /> Abrir porta
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAnswerDoorbell(doorbellQueue[0]!, false)}
+                className="rounded-full bg-white/12 px-3 py-1.5 text-xs font-bold text-white/80 hover:bg-white/20"
+              >
+                Agora não
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* PAINEL LATERAL DE PAPEL DE PAREDE DO QUARTO (SEM FUNDO EMBAÇADO pra ver a mudança ao vivo!) */}
+        {!readOnly && wallStyleOpen && (
+          <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-end p-3">
+            <div className="pointer-events-auto max-h-[90%] w-full max-w-xs space-y-3 overflow-y-auto rounded-3xl bg-[#15131f]/95 p-4 text-white shadow-2xl ring-1 ring-sky-400/45">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-[family-name:var(--font-display)] text-sm font-extrabold text-sky-300">
+                    Papel de Parede do Quarto
+                  </h3>
+                  <p className="text-[10.5px] text-white/60">
+                    Clique pra ver as paredes mudando ao vivo!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWallStyleOpen(false)}
+                  className="rounded-full bg-white/10 p-1 text-white/75 hover:text-white"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-1.5">
+                {ROOM_WALL_STYLES.map((ws) => (
+                  <button
+                    key={ws.key}
+                    type="button"
+                    onClick={() =>
+                      setRoom((prev) => ({
+                        ...prev,
+                        roomWallStyle: ws.key,
+                      }))
+                    }
+                    className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-bold transition ${
+                      room.roomWallStyle === ws.key
+                        ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                        : "bg-white/8 text-white/85 hover:bg-white/15"
+                    }`}
+                  >
+                    <span
+                      className="h-5 w-5 shrink-0 rounded-full ring-1 ring-white/30"
+                      style={{
+                        background: `linear-gradient(135deg, ${ws.swatch} 55%, ${ws.accent} 100%)`,
+                      }}
+                    />
+                    <span>{ws.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="border-t border-white/10 pt-2.5">
+                <button
+                  type="button"
+                  onClick={() => wallPhotoRef.current?.click()}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-sky-500/20 py-2 text-xs font-extrabold text-sky-200 ring-1 ring-sky-400/40 hover:bg-sky-500/30"
+                >
+                  <ImagePlus size={14} /> Subir foto própria pra parede
+                </button>
+                <input
+                  ref={wallPhotoRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleRoomWallPhotoUpload(e.target.files?.[0] ?? null);
+                    e.target.value = "";
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* MODAL DE ABRIR PRESENTE ENCONTRADO ATRÁS DA PORTA! */}
+        {openingGift && (
+          <div
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+            onClick={() => setOpeningGift(null)}
+          >
+            <div
+              className="w-full max-w-md space-y-4 rounded-3xl bg-gradient-to-b from-[#25152b] to-[#141320] p-5 text-center text-white shadow-2xl ring-2 ring-[#fbbf24]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/20 px-3 py-1 text-xs font-extrabold text-[#fde68a] ring-1 ring-amber-400/50">
+                <Gift size={14} /> Presente de {openingGift.senderProfile.displayName} (@
+                {openingGift.senderProfile.username})!
+              </div>
+
+              <div className="mx-auto flex h-36 w-36 items-center justify-center rounded-2xl bg-black/45 p-2 ring-2 ring-[#fbbf24]/60">
+                {openingGift.imageUrl ? (
+                  <img
+                    src={openingGift.imageUrl}
+                    alt={openingGift.figureName}
+                    className="h-full w-full object-contain"
+                  />
+                ) : (
+                  <Sparkles size={48} className="text-[#fbbf24]" />
+                )}
+              </div>
+
+              <div>
+                <h3 className="font-[family-name:var(--font-display)] text-xl font-extrabold text-[#fde68a]">
+                  {openingGift.figureName}
+                </h3>
+                {openingGift.note && (
+                  <p className="mt-1.5 rounded-xl bg-white/8 px-3 py-2 text-xs italic text-white/85">
+                    “{openingGift.note}”
+                  </p>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void handleOpenGiftClaim(openingGift)}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#ffb627] py-3 text-xs font-extrabold text-[#141a38] shadow-xl"
+              >
+                <Sparkles size={15} /> Pegar Action Figure e colocar no meu quarto!
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* MODAL DE ABRIR PRESENTE DE ROUPA ENCONTRADO ATRÁS DA PORTA! */}
+        {openingClothingGift && (
+          <div
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+            onClick={() => {
+              if (!claimingClothingGift) setOpeningClothingGift(null);
+            }}
+          >
+            <div
+              className="w-full max-w-md space-y-4 rounded-3xl bg-gradient-to-b from-[#25152b] to-[#141320] p-5 text-center text-white shadow-2xl ring-2 ring-[#fbbf24]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/20 px-3 py-1 text-xs font-extrabold text-[#fde68a] ring-1 ring-amber-400/50">
+                <Gift size={14} /> Presente de {openingClothingGift.senderProfile.displayName} (@
+                {openingClothingGift.senderProfile.username})!
+              </div>
+
+              <div className="mx-auto flex h-40 w-44 items-center justify-center rounded-2xl bg-black/45 p-2 ring-2 ring-[#fbbf24]/60">
+                {openingClothingGift.itemKind === "shirt" ? (
+                  <ShirtThumbnail
+                    color={openingClothingGift.color}
+                    design={openingClothingGift.design}
+                    imageUrl={openingClothingGift.imageUrl}
+                    size="lg"
+                  />
+                ) : (
+                  <BottomThumbnail
+                    style={openingClothingGift.itemKind === "bermuda" ? "bermuda" : "calca"}
+                    color={openingClothingGift.color}
+                    design={openingClothingGift.design}
+                    imageUrl={openingClothingGift.imageUrl}
+                    size="lg"
+                  />
+                )}
+              </div>
+
+              <div>
+                <h3 className="font-[family-name:var(--font-display)] text-xl font-extrabold text-[#fde68a]">
+                  {openingClothingGift.itemName}
+                </h3>
+                <p className="mt-1 text-[11px] font-semibold text-amber-200/80">
+                  {openingClothingGift.itemKind === "shirt"
+                    ? "👕 Camisa exclusiva de presente"
+                    : openingClothingGift.itemKind === "bermuda"
+                      ? "🩳 Bermuda exclusiva de presente"
+                      : "👖 Calça exclusiva de presente"}{" "}
+                  · Protegida contra edição (só vestir ou guardar no armário!)
+                </p>
+                {openingClothingGift.note && (
+                  <p className="mt-2 rounded-xl bg-white/8 px-3 py-2 text-xs italic text-white/85">
+                    “{openingClothingGift.note}”
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  disabled={claimingClothingGift}
+                  onClick={() => void handleOpenClothingGiftClaim(openingClothingGift, true)}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#ffb627] py-3 text-xs font-extrabold text-[#141a38] shadow-xl disabled:opacity-60"
+                >
+                  <Sparkles size={15} />{" "}
+                  {claimingClothingGift ? "Guardando..." : "👕 Guardar no Armário e Vestir agora!"}
+                </button>
+                <button
+                  type="button"
+                  disabled={claimingClothingGift}
+                  onClick={() => void handleOpenClothingGiftClaim(openingClothingGift, false)}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-white/12 py-2.5 text-xs font-extrabold text-white hover:bg-white/20 disabled:opacity-60"
+                >
+                  🧥 Só guardar no Guarda-Roupas 3D
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* MODAL DE EMBRULHAR ACTION FIGURE COMO PRESENTE PRA UM AMIGO! */}
+        {giftWrapTarget && (
+          <div
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+            onClick={() => setGiftWrapTarget(null)}
+          >
+            <div
+              className="w-full max-w-md space-y-3 rounded-3xl bg-[#181526] p-4 text-white shadow-2xl ring-1 ring-amber-400/50"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-base font-extrabold text-[#fde68a]">
+                    <Gift size={16} /> Embrulhar Presente pra Amigo
+                  </h3>
+                  <p className="text-[11px] text-white/65">
+                    Vai aparecer numa caixa de presente atrás da porta do quarto dele!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGiftWrapTarget(null)}
+                  className="rounded-full bg-white/10 p-1.5 text-white/75"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-3 rounded-2xl bg-white/6 p-2.5">
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-black/40 p-1">
+                  {giftWrapTarget.imageUrl ? (
+                    <img
+                      src={giftWrapTarget.imageUrl}
+                      alt={giftWrapTarget.figureName}
+                      className="h-full w-full object-contain"
+                    />
+                  ) : (
+                    <Gift size={24} className="text-[#fbbf24]" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-extrabold">{giftWrapTarget.figureName}</p>
+                  <p className="text-[11px] text-amber-200/80">Plaquinha: {giftWrapTarget.plaqueText}</p>
+                </div>
+              </div>
+
+              {friends.length === 0 ? (
+                <p className="rounded-xl bg-amber-500/15 px-3 py-2.5 text-xs text-amber-200">
+                  Você precisa ter pelo menos 1 amigo aceito pra enviar presentes!
+                </p>
+              ) : (
+                <>
+                  <label className="block">
+                    <span className="text-[11px] font-bold text-white/75">Escolher amigo:</span>
+                    <select
+                      value={giftRecipientId}
+                      onChange={(e) => setGiftRecipientId(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white outline-none focus:border-[#ffb627]"
+                    >
+                      <option value="">Selecione um amigo...</option>
+                      {friends.map((f) => (
+                        <option key={f.profile.userId} value={f.profile.userId} className="bg-[#181526]">
+                          {f.profile.displayName} (@{f.profile.username})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <span className="text-[10.5px] font-bold text-white/70">Cor da caixa:</span>
+                      <div className="mt-1 flex gap-1.5">
+                        {["#dc2626", "#2563eb", "#7c3aed", "#059669", "#db2777"].map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => setGiftBoxColor(c)}
+                            className={`h-5 w-5 rounded-full ${giftBoxColor === c ? "scale-115 ring-2 ring-white" : "opacity-75"}`}
+                            style={{ backgroundColor: c }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="text-[10.5px] font-bold text-white/70">Cor do laço:</span>
+                      <div className="mt-1 flex gap-1.5">
+                        {["#fbbf24", "#ffffff", "#38bdf8", "#f472b6", "#34d399"].map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => setGiftRibbonColor(c)}
+                            className={`h-5 w-5 rounded-full ${giftRibbonColor === c ? "scale-115 ring-2 ring-white" : "opacity-75"}`}
+                            style={{ backgroundColor: c }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={giftNote}
+                    onChange={(e) => setGiftNote(e.target.value)}
+                    placeholder="Escreva um recadinho pro seu amigo (opcional)..."
+                    className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white outline-none focus:border-[#ffb627]"
+                  />
+
+                  {giftErr && <p className="text-[11px] font-semibold text-rose-300">{giftErr}</p>}
+
+                  <button
+                    type="button"
+                    disabled={sendingGift}
+                    onClick={() => void handleSendGiftToFriend()}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ffb627] py-2.5 text-xs font-extrabold text-[#141a38] disabled:opacity-60"
+                  >
+                    <Gift size={14} />
+                    {sendingGift ? "Embrulhando e enviando..." : "Embrulhar e enviar presente!"}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* POPUP RÁPIDO PARA EDITAR/REMOVER PRATELEIRA AVULSA DE PAREDE */}
+        {editingWallShelfId && (() => {
+          const target = room.wallShelves.find((s) => s.id === editingWallShelfId);
+          if (!target) return null;
+          return (
+            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-end p-3">
+              <div className="pointer-events-auto w-full max-w-xs space-y-3 rounded-3xl bg-[#15131f]/95 p-4 text-white shadow-2xl ring-1 ring-emerald-400/45">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-extrabold text-emerald-300">Prateleira Avulsa</h3>
+                  <button
+                    type="button"
+                    onClick={() => setEditingWallShelfId(null)}
+                    className="rounded-full bg-white/10 p-1 text-white/75"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
+                <label className="block text-xs">
+                  <span className="font-bold text-white/75">
+                    Largura: {Math.round(target.width * 100)} cm
+                  </span>
+                  <input
+                    type="range"
+                    min={0.6}
+                    max={1.9}
+                    step={0.1}
+                    value={target.width}
+                    onChange={(e) => {
+                      const w = Number(e.target.value);
+                      setRoom((prev) => ({
+                        ...prev,
+                        wallShelves: prev.wallShelves.map((s) =>
+                          s.id === target.id ? { ...s, width: w } : s,
+                        ),
+                      }));
+                    }}
+                    className="mt-1 h-1.5 w-full cursor-pointer accent-[#ffb627]"
+                  />
+                </label>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {BOOKCASE_STYLES.map((st) => (
+                    <button
+                      key={st.key}
+                      type="button"
+                      onClick={() =>
+                        setRoom((prev) => ({
+                          ...prev,
+                          wallShelves: prev.wallShelves.map((s) =>
+                            s.id === target.id ? { ...s, style: st.key } : s,
+                          ),
+                        }))
+                      }
+                      className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[10.5px] font-bold ${
+                        target.style === st.key ? "bg-white text-[#141a38]" : "bg-white/10 text-white/80"
+                      }`}
+                    >
+                      <span className="h-3.5 w-3.5 rounded-full" style={{ backgroundColor: st.swatch }} />
+                      <span className="truncate">{st.label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRoom((prev) => ({
+                        ...prev,
+                        wallShelves: prev.wallShelves.map((s) =>
+                          s.id === target.id ? { ...s, lit: !s.lit } : s,
+                        ),
+                      }))
+                    }
+                    className="rounded-full bg-white/12 px-3 py-1.5 text-[11px] font-bold"
+                  >
+                    LED: {target.lit ? "Ligado" : "Desligado"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoom((prev) => ({
+                        ...prev,
+                        wallShelves: prev.wallShelves.filter((s) => s.id !== target.id),
+                      }));
+                      setEditingWallShelfId(null);
+                      setRoomToast("Prateleira avulsa removida.");
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full bg-rose-500/25 px-3 py-1.5 text-[11px] font-bold text-rose-200"
+                  >
+                    <Trash2 size={12} /> Remover
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* POPUP RÁPIDO PARA REMOVER ADESIVO COLADO NA ESTANTE */}
+        {selectedStickerId && (() => {
+          const stk = room.shelfStickers.find((s) => s.id === selectedStickerId);
+          if (!stk) return null;
+          return (
+            <div className="absolute right-3 bottom-4 left-3 z-40 mx-auto flex max-w-sm items-center justify-between gap-2 rounded-2xl bg-[#15131f]/95 px-4 py-3 text-xs text-white shadow-2xl ring-1 ring-amber-400/50">
+              <div>
+                <p className="font-extrabold text-[#fde68a]">Adesivo: {stk.label}</p>
+                <p className="text-[11px] text-white/65">Colado na estante</p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoom((prev) => ({
+                      ...prev,
+                      shelfStickers: prev.shelfStickers.filter((s) => s.id !== stk.id),
+                    }));
+                    setSelectedStickerId(null);
+                    setRoomToast("Adesivo removido da estante.");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-rose-500/25 px-3 py-1.5 text-[11px] font-bold text-rose-200"
+                >
+                  <Trash2 size={12} /> Tirar adesivo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedStickerId(null)}
+                  className="rounded-full bg-white/10 p-1.5 text-white/75"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Aviso flutuante quando está posicionando uma NOVA ESTANTE (ou movendo uma estante) no chão do quarto! */}
         {placingBookcase && (
           <div className="absolute top-14 right-3 left-3 z-35 mx-auto flex max-w-xl flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#120c09]/92 px-3.5 py-2.5 text-xs text-white shadow-2xl ring-1 ring-emerald-400/55 backdrop-blur-md">
@@ -3128,6 +4645,52 @@ export function RoomShelf3D({
                 className="rounded-full bg-rose-500/25 px-2.5 py-1 text-[11px] font-bold text-rose-200"
               >
                 Cancelar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Barra rápida ao clicar no ESPELHO 3D (se olhar vestido, trocar roupa ou mover espelho!) */}
+        {mirrorBarOpen && !placingFurniture && (
+          <div className="absolute right-3 bottom-4 left-3 z-35 mx-auto flex max-w-lg flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#14101c]/94 px-4 py-3 text-xs text-white shadow-2xl ring-1 ring-sky-400/50 backdrop-blur-md">
+            <div className="min-w-0">
+              <p className="font-extrabold text-sky-300">🪞 Espelho 3D em Tempo Real</p>
+              <p className="text-[11px] text-white/65">
+                Veja seu bonequinho (pele, cabelo e camisa) ao vivo! Gire a câmera pra ver de lado.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMirrorBarOpen(false);
+                    setWardrobeOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-3 py-1.5 text-[11px] font-extrabold text-[#141a38]"
+                >
+                  👕 Trocar camisa
+                </button>
+              )}
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMirrorBarOpen(false);
+                    setPlacingFurniture({ id: "mirror", rotY: room.furniture.mirror.rotY });
+                    setRoomToast("Clique em qualquer lugar livre do chão pra mover o Espelho 3D!");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-white/12 px-2.5 py-1.5 text-[11px] font-bold hover:bg-white/20"
+                >
+                  <Move size={12} /> Mover espelho
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setMirrorBarOpen(false)}
+                className="rounded-full bg-white/10 p-1.5 text-white/70 hover:text-white"
+              >
+                <X size={14} />
               </button>
             </div>
           </div>
@@ -3278,7 +4841,9 @@ export function RoomShelf3D({
               <span className="text-white/60">· {hoverInfo.platform}</span>
             )}
             <span className="text-[#ffb627]">
-              · arraste pra mover · clique pra pegar
+              {readOnly
+                ? "· clique pra pegar na mão e abrir"
+                : "· arraste pra mover · clique pra pegar"}
             </span>
           </div>
         )}
@@ -3313,19 +4878,21 @@ export function RoomShelf3D({
 
             <div className="absolute inset-x-3 bottom-3 z-30 mx-auto max-w-2xl space-y-2 rounded-2xl bg-[#120c09]/90 p-3 text-white shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
               <div className="flex flex-wrap items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInspectingFigureId(null);
-                    setFigureError(null);
-                    setFigureCutoutUrl(null);
-                    setFigureWebResults([]);
-                    setFigureDialog({ tab: "create" });
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[#ffb627] px-4 py-2 text-xs font-extrabold text-[#141a38] shadow"
-                >
-                  <Sparkles size={14} /> + Criar outro Action Figure 3D
-                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectingFigureId(null);
+                      setFigureError(null);
+                      setFigureCutoutUrl(null);
+                      setFigureWebResults([]);
+                      setFigureDialog({ tab: "create" });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#ffb627] px-4 py-2 text-xs font-extrabold text-[#141a38] shadow"
+                  >
+                    <Sparkles size={14} /> + Criar outro Action Figure 3D
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => controllerRef.current?.resetFigureHandRotation()}
@@ -3333,50 +4900,90 @@ export function RoomShelf3D({
                 >
                   <RotateCcw size={13} /> Centralizar
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const { x: _x, y: _y, z: _z, rotY: _r, ...rest } = inspectingFigure;
-                    setInspectingFigureId(null);
-                    setPendingFigure({
-                      mode: "move",
-                      movingId: inspectingFigure.id,
-                      figure: rest,
-                    });
-                    setRoomToast(
-                      "Clique na mesa do PC, prateleira, criado-mudo ou topo da estante pra mover o Action Figure!",
-                    );
-                  }}
-                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-3 py-2 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/30"
-                >
-                  <Move size={13} /> Colocar em outro lugar
-                </button>
+                {inspectingFigure.isGift && (
+                  <button
+                    type="button"
+                    onClick={() => controllerRef.current?.lookUnderFigureBase()}
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-400/20 px-3 py-2 text-xs font-extrabold text-[#fde68a] ring-1 ring-amber-400/50 hover:bg-amber-400/30"
+                  >
+                    <Gift size={13} /> Ver gravação embaixo
+                  </button>
+                )}
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const { x: _x, y: _y, z: _z, rotY: _r, ...rest } = inspectingFigure;
+                      setInspectingFigureId(null);
+                      setPendingFigure({
+                        mode: "move",
+                        movingId: inspectingFigure.id,
+                        figure: rest,
+                      });
+                      setRoomToast(
+                        "Clique na mesa do PC, prateleira, criado-mudo ou topo da estante pra mover o Action Figure!",
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-3 py-2 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/30"
+                  >
+                    <Move size={13} /> Colocar em outro lugar
+                  </button>
+                )}
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fig = inspectingFigure;
+                      setInspectingFigureId(null);
+                      setGiftRecipientId(friends[0]?.profile.userId ?? "");
+                      setGiftErr(null);
+                      setGiftWrapTarget({
+                        figureName: fig.name,
+                        plaqueText: fig.plaqueText,
+                        imageUrl: fig.imageUrl ?? null,
+                        accentColor: fig.accentColor,
+                        sourceFigureId: fig.id,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full bg-rose-500/25 px-3 py-2 text-xs font-extrabold text-rose-200 ring-1 ring-rose-400/45 hover:bg-rose-500/35"
+                  >
+                    <Gift size={13} /> Dar de presente
+                  </button>
+                )}
               </div>
 
+              {!readOnly && (
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
-                <label className="flex items-center gap-2 text-[11px] font-bold text-white/75">
-                  <span>Tamanho no quarto:</span>
-                  <input
-                    type="range"
-                    min={0.65}
-                    max={1.85}
-                    step={0.05}
-                    value={inspectingFigure.scale || 1}
-                    onChange={(e) => {
-                      const sc = Number(e.target.value);
-                      setRoom((prev) => ({
-                        ...prev,
-                        actionFigures: prev.actionFigures.map((f) =>
-                          f.id === inspectingFigure.id ? { ...f, scale: sc } : f,
-                        ),
-                      }));
-                    }}
-                    className="h-1.5 w-28 cursor-pointer accent-[#ffb627]"
-                  />
-                  <span className="text-[#ffd166]">
-                    {Math.round((inspectingFigure.scale || 1) * 100)}%
+                {inspectingFigure.isGift ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/15 px-3 py-1 text-[11px] font-bold text-[#fde68a] ring-1 ring-amber-400/40">
+                    <Gift size={12} /> Presente
+                    {inspectingFigure.giftedBy ? ` de @${inspectingFigure.giftedBy}` : ""} · Tamanho original preservado
                   </span>
-                </label>
+                ) : (
+                  <label className="flex items-center gap-2 text-[11px] font-bold text-white/75">
+                    <span>Tamanho no quarto:</span>
+                    <input
+                      type="range"
+                      min={0.65}
+                      max={1.85}
+                      step={0.05}
+                      value={inspectingFigure.scale || 1}
+                      onChange={(e) => {
+                        const sc = Number(e.target.value);
+                        setRoom((prev) => ({
+                          ...prev,
+                          actionFigures: prev.actionFigures.map((f) =>
+                            f.id === inspectingFigure.id ? { ...f, scale: sc } : f,
+                          ),
+                        }));
+                      }}
+                      className="h-1.5 w-28 cursor-pointer accent-[#ffb627]"
+                    />
+                    <span className="text-[#ffd166]">
+                      {Math.round((inspectingFigure.scale || 1) * 100)}%
+                    </span>
+                  </label>
+                )}
 
                 <button
                   type="button"
@@ -3395,6 +5002,7 @@ export function RoomShelf3D({
                   <Trash2 size={12} /> Remover
                 </button>
               </div>
+              )}
             </div>
           </>
         )}
@@ -3485,6 +5093,25 @@ export function RoomShelf3D({
                     </button>
                   ))}
 
+                {!handCaseOpen && (!readOnly || canGuestMoveCases) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const uid = inspectingItem.uid;
+                      setInspectingUid(null);
+                      setHandCaseOpen(false);
+                      setHandMediaPulled(false);
+                      setCarryingUid(uid);
+                      setRoomToast(
+                        `📦 Carregando “${inspectingItem.title}”! Ande pelo quarto e clique na estante, mesa do PC ou prateleira avulsa pra colocar!`,
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-emerald-400 px-3.5 py-2 text-xs font-extrabold text-[#0c1a12] shadow hover:bg-emerald-300"
+                  >
+                    <Move size={14} /> Carregar pelo quarto
+                  </button>
+                )}
+
                 {!handCaseOpen && (
                   <button
                     type="button"
@@ -3495,7 +5122,8 @@ export function RoomShelf3D({
                   </button>
                 )}
 
-                {(inspectingItem.spec.key === "ps1" || inspectingItem.spec.key === "ps2") && (
+                {!readOnly &&
+                  (inspectingItem.spec.key === "ps1" || inspectingItem.spec.key === "ps2") && (
                   <div className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-1 text-[11px] font-bold text-white/85 ring-1 ring-white/15">
                     <span className="px-1 text-white/60">
                       {inspectingItem.spec.key === "ps1" ? "CDs:" : "DVDs:"}
@@ -3518,10 +5146,11 @@ export function RoomShelf3D({
                 )}
               </div>
 
-              {/* Ajuste de posição / ângulo na prateleira + remover da estante */}
+              {/* Ajuste de posição / ângulo na prateleira (dono ou amigo autorizado!) + remover da estante (somente dono!) */}
+              {(!readOnly || canGuestMoveCases) && (
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
                 <div className="flex flex-wrap items-center gap-1">
-                  <span className="mr-1 text-[11px] font-bold text-white/60">Na prateleira:</span>
+                  <span className="mr-1 text-[11px] font-bold text-white/60">Posição:</span>
                   {(["spine", "angled", "front", "flat"] as ShelfPosePreset[]).map((preset) => {
                     const active = detectPosePreset(inspectingItem.placement) === preset;
                     return (
@@ -3541,7 +5170,18 @@ export function RoomShelf3D({
                   })}
                   <button
                     type="button"
-                    title="Girar -15° na prateleira"
+                    title="Girar a lombada pro outro lado (180°)"
+                    onClick={() => {
+                      nudgeInspectedAngle(Math.PI);
+                      setRoomToast("Lombada virada pro outro lado (180°)!");
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full bg-sky-500/25 px-2.5 py-1 text-[11px] font-extrabold text-sky-200 ring-1 ring-sky-400/45 hover:bg-sky-500/35"
+                  >
+                    <RotateCw size={11} /> Virar lombada
+                  </button>
+                  <button
+                    type="button"
+                    title="Girar -15°"
                     onClick={() => nudgeInspectedAngle(-Math.PI / 12)}
                     className="rounded-full bg-white/10 p-1 text-white/80 hover:bg-white/20"
                   >
@@ -3549,7 +5189,7 @@ export function RoomShelf3D({
                   </button>
                   <button
                     type="button"
-                    title="Girar +15° na prateleira"
+                    title="Girar +15°"
                     onClick={() => nudgeInspectedAngle(Math.PI / 12)}
                     className="rounded-full bg-white/10 p-1 text-white/80 hover:bg-white/20"
                   >
@@ -3557,17 +5197,151 @@ export function RoomShelf3D({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={removeInspectedFromShelf}
-                  className="inline-flex items-center gap-1 rounded-full bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-200 ring-1 ring-rose-400/30 hover:bg-rose-500/35"
-                >
-                  <Trash2 size={12} /> Tirar da estante
-                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={removeInspectedFromShelf}
+                    className="inline-flex items-center gap-1 rounded-full bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-200 ring-1 ring-rose-400/30 hover:bg-rose-500/35"
+                  >
+                    <Trash2 size={12} /> Tirar da estante
+                  </button>
+                )}
               </div>
+              )}
             </div>
           </>
         )}
+
+        {/* BANNER CARREGANDO CAIXINHA PELO QUARTO (anda livremente e pousa em qualquer estante, mesa do PC ou prateleira avulsa!) */}
+        {carryingItem && (
+          <div className="absolute top-14 right-3 left-3 z-35 mx-auto flex max-w-xl flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#120c09]/92 px-3.5 py-2.5 text-xs text-white shadow-2xl ring-1 ring-emerald-400/60 backdrop-blur-md">
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-extrabold text-emerald-300">
+                📦 Carregando “{carryingItem.title}”
+              </p>
+              <p className="text-[11px] text-white/75">
+                Ande pelo quarto e clique na estante, mesa do PC, prateleira avulsa ou criado-mudo pra colocar! (Q/E gira · R deita)
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.rotateCarryingCase(-Math.PI / 4)}
+                className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold hover:bg-white/25"
+              >
+                <RotateCcw size={12} /> -45°
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.rotateCarryingCase(Math.PI / 4)}
+                className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold hover:bg-white/25"
+              >
+                <RotateCw size={12} /> +45°
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.toggleCarryingFlat()}
+                className="rounded-full bg-[#ffb627] px-2.5 py-1 text-[11px] font-extrabold text-[#141a38]"
+              >
+                Deitar / Em pé
+              </button>
+              <button
+                type="button"
+                onClick={() => setCarryingUid(null)}
+                className="rounded-full bg-rose-500/25 px-2.5 py-1 text-[11px] font-bold text-rose-200"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* SELO DO VISITANTE QUANDO AUTORIZADO PELO DONO A AJUDAR COM AS CAIXINHAS! */}
+        {readOnly && canGuestMoveCases && !carryingItem && !inspectingItem && (
+          <div className="pointer-events-none absolute top-14 left-1/2 z-30 -translate-x-1/2 rounded-full bg-emerald-500/90 px-3.5 py-1 text-[11px] font-extrabold text-[#0b1f15] shadow-lg ring-1 ring-white/40">
+            ✅ Autorizado pelo dono a mover e carregar caixinhas nesta visita!
+          </div>
+        )}
+
+        {/* CARD DE CONTROLE QUANDO O DONO CLICA NO BONEQUINHO DE UM AMIGO NO QUARTO! */}
+        {!readOnly && selectedPeerUserId && (() => {
+          const peer = remotePeers.find((p) => p.userId === selectedPeerUserId);
+          if (!peer) return null;
+          const isAllowed = authorizedHelpers.includes(peer.userId);
+          return (
+            <div className="absolute right-3 bottom-4 left-3 z-45 mx-auto flex max-w-lg flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#151324]/95 px-4 py-3 text-xs text-white shadow-2xl ring-1 ring-sky-400/55 backdrop-blur-md">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <ProfileAvatar
+                  profile={{
+                    displayName: peer.displayName,
+                    username: peer.username,
+                    avatarUrl: peer.avatarUrl,
+                    avatarColor: peer.avatarColor,
+                  }}
+                  size="sm"
+                />
+                <div className="min-w-0">
+                  <p className="truncate font-extrabold text-white">
+                    {peer.displayName}{" "}
+                    <span className="font-semibold text-white/60">@{peer.username}</span>
+                  </p>
+                  <p className="text-[11px] text-white/70">
+                    {isAllowed
+                      ? "✅ Pode mover e carregar suas caixinhas nesta visita"
+                      : "🔒 Apenas visitando (não pode mexer nas caixinhas)"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextAllowed = !isAllowed;
+                    const nextList = nextAllowed
+                      ? [...new Set([...authorizedHelpers, peer.userId])]
+                      : authorizedHelpers.filter((id) => id !== peer.userId);
+                    setAuthorizedHelpers(nextList);
+                    mpRef.current?.setAuthorizedHelperIds(nextList);
+                    mpRef.current?.setHelperPermission(peer.userId, nextAllowed);
+                    setRoomToast(
+                      nextAllowed
+                        ? `✅ @${peer.username} agora pode mover suas caixinhas enquanto estiver no quarto!`
+                        : `🔒 Permissão de @${peer.username} pra mover caixinhas removida!`,
+                    );
+                  }}
+                  className={`rounded-full px-3 py-1.5 text-[11px] font-extrabold transition ${
+                    isAllowed
+                      ? "bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/50 hover:bg-amber-400/30"
+                      : "bg-emerald-400 text-[#0c1a12] hover:bg-emerald-300"
+                  }`}
+                >
+                  {isAllowed ? "🔒 Bloquear caixinhas" : "✅ Autorizar mover caixinhas"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthorizedHelpers((prev) => prev.filter((id) => id !== peer.userId));
+                    mpRef.current?.setHelperPermission(peer.userId, false);
+                    mpRef.current?.kickGuest(peer.userId);
+                    setSelectedPeerUserId(null);
+                    setRoomToast(`🚪 @${peer.username} foi retirado do quarto (permissão encerrada).`);
+                  }}
+                  className="rounded-full bg-rose-500/25 px-3 py-1.5 text-[11px] font-extrabold text-rose-200 ring-1 ring-rose-400/45 hover:bg-rose-500/35"
+                >
+                  🚪 Tirar do quarto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPeerUserId(null)}
+                  className="rounded-full bg-white/10 p-1.5 text-white/75 hover:text-white"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Toast discreto */}
         {roomToast && !inspectingItem && (
@@ -3727,49 +5501,85 @@ export function RoomShelf3D({
             </>
           )}
 
-        {/* TUTORIAL GUIADO AO VIVO NO QUARTO 3D (aponta exatamente onde clicar, sem textão!) */}
+        {/* TUTORIAL GUIADO AO VIVO NO QUARTO 3D (13 etapas super claras e interativas!) */}
         {tourStep !== null && (() => {
           const steps = [
             {
-              tag: "PASSO 1 DE 7",
-              title: "Clique ou arraste suas Caixinhas 3D",
-              hint: "Clique curto abre a caixinha e puxa o CD/cartucho · Arraste pra organizar na prateleira!",
-              pointer: "👆 Clique numa caixinha!",
+              tag: "PASSO 1 DE 13",
+              title: "Andando Livremente pelo Quarto 3D",
+              hint: "Use W A S D (ou setas) pra caminhar, arraste o fundo pra olhar 360° e Espaço/Shift pra subir ou descer. No celular use as 2 alavancas!",
+              pointer: "🎮 Explore livremente!",
             },
             {
-              tag: "PASSO 2 DE 7",
-              title: "Clique na Prateleira pra editar a Estante",
-              hint: "Escreva plaquinhas, coloque divisórias, estique a largura, mude o estilo ou crie novas estantes!",
-              pointer: "👆 Clique na tábua!",
+              tag: "PASSO 2 DE 13",
+              title: "Caixinhas 3D, Abrir e Tirar o Disco/Cartucho",
+              hint: "Arraste qualquer caixinha pra deslizar, empilhar deitada ou encostar. Clique curto pega na mão, abre a caixinha e puxa o CD/cartucho em 3D!",
+              pointer: "👆 Clique ou arraste uma caixinha!",
             },
             {
-              tag: "PASSO 3 DE 7",
-              title: "Clique em qualquer Parede ou na Porta",
-              hint: "Pendure pôsteres em HD buscando no Google, subindo foto ou pedindo pra IA criar — e arraste depois!",
+              tag: "PASSO 3 DE 13",
+              title: "Plaquinhas de Texto & Divisórias na Prateleira",
+              hint: "Clique na borda da tábua pra escrever plaquinhas (ex.: “Jogos de PS2”) ou clique em cima pra adicionar divisórias arrastáveis!",
+              pointer: "👆 Clique na tábua da prateleira!",
+            },
+            {
+              tag: "PASSO 4 DE 13",
+              title: "Cor, Estilo e LED Próprio em Cada Estante!",
+              hint: "Na aba “Esticar / Estilo” você muda a cor da madeira, estica a largura, deixa o LED de cada estante de uma cor diferente (ex.: uma lilás e outra amarela!) e cria estantes livres até no meio do quarto!",
+              pointer: "💡 Personalize cada estante!",
+            },
+            {
+              tag: "PASSO 5 DE 13",
+              title: "Adesivos do Google em QUALQUER Superfície!",
+              hint: "Na aba “Adesivos” pesquise no Google ou suba uma foto. Depois arraste o adesivo pro fundo da estante, tábua, guarda-roupas, mesa do PC, cadeira ou paredes (exceto caixinhas)!",
+              pointer: "✨ Cole e arraste pra onde quiser!",
+            },
+            {
+              tag: "PASSO 6 DE 13",
+              title: "Pôsteres HD, Papel de Parede & Prateleira Avulsa",
+              hint: "Clique em qualquer parede ou atrás da porta pra buscar no Google, gerar pôster por IA ou criar Prateleiras Avulsas (que você pode arrastar pra qualquer parede!). Use “Parede” no topo pra trocar o papel de parede!",
               pointer: "👆 Clique na parede!",
             },
             {
-              tag: "PASSO 4 DE 7",
-              title: "Clique na Tela do PC Gamer",
-              hint: "Troque o papel de parede HD, a cor do brilho neon e acompanhe a hora real no monitor!",
-              pointer: "👆 Clique na tela!",
+              tag: "PASSO 7 DE 13",
+              title: "PC Gamer com Papel de Parede & Hora Real",
+              hint: "Clique na tela do monitor pra trocar o papel de parede em HD, mudar a cor do brilho neon e ver o relógio em tempo real do seu aparelho!",
+              pointer: "👆 Clique na tela do PC!",
             },
             {
-              tag: "PASSO 5 DE 7",
-              title: "Livro Guia 3D & Action Figures na Mesa",
-              hint: "Clique no Livro pra abrir o manual ilustrado em 3D · Clique nos Action Figures pra girar em 360°!",
-              pointer: "👆 Clique no Livro 3D!",
+              tag: "PASSO 8 DE 13",
+              title: "Livro Guia 3D & Action Figures (Presentes!)",
+              hint: "Clique no Livro na mesa pra abrir o manual 3D de 12 páginas. Clique no Agumon (ou botão Figure 3D) pra criar personagens em HD, ver em 360° ou embrulhar de presente pra um amigo!",
+              pointer: "👆 Clique no Livro Guia 3D!",
             },
             {
-              tag: "PASSO 6 DE 7",
-              title: "Mova TODOS os Móveis do Quarto!",
-              hint: "Clique na Cadeira Gamer, Mesa do PC, Cama ou Criado-mudo pra mudar de lugar e girar com Q/E!",
-              pointer: "👆 Clique no móvel!",
+              tag: "PASSO 9 DE 13",
+              title: "Guarda-Roupas 3D · Galeria de Camisas & Google",
+              hint: "Clique no Guarda-roupas pra criar camisas realistas com estampas, busca no Google, desenho à mão ou foto — todas ficam salvas em fotinhas no cabide pra trocar com 1 clique!",
+              pointer: "👆 Clique no Guarda-roupas!",
             },
             {
-              tag: "PASSO 7 DE 7",
-              title: "Botões Rápidos no Topo",
-              hint: "Use “+ Guardar jogo”, “Figure 3D” e “Luz” lá em cima pra completar seu quarto dos sonhos!",
+              tag: "PASSO 10 DE 13",
+              title: "Espelho 3D · Veja Seu Bonequinho Vestido!",
+              hint: "Chegue perto ou clique no Espelho 3D pra se ver ao vivo! No seu Perfil você também monta o bonequinho escolhendo tom de pele, gênero e cabelo!",
+              pointer: "🪞 Olhe-se no Espelho 3D!",
+            },
+            {
+              tag: "PASSO 11 DE 13",
+              title: "Porta, Campainha, Multiplayer & Presentes!",
+              hint: "Seus amigos tocam a campainha quantas vezes quiserem e entram por trás da porta quando você abre! Até 10+ amigos andam juntos vendo o que você segura — e presentes chegam brilhando atrás da porta!",
+              pointer: "🚪 Veja a porta do quarto!",
+            },
+            {
+              tag: "PASSO 12 DE 13",
+              title: "Mova & Gire TODOS os Móveis do Quarto!",
+              hint: "Clique na Cadeira Gamer, Mesa do PC, Cama, Criado-mudo, Guarda-roupas ou Espelho pra mover pra qualquer lugar livre e girar com Q/E!",
+              pointer: "👆 Clique em qualquer móvel!",
+            },
+            {
+              tag: "PASSO 13 DE 13",
+              title: "Atalhos Rápidos no Topo da Tela",
+              hint: "Use os botões lá em cima: “Parede”, “Convidar amigos”, “Figure 3D”, “Luz” (brilho geral + LEDs) e “+ Guardar jogo” (seus jogos e lista Quero Zerar). Tudo salva na nuvem!",
               pointer: "👆 Veja os botões lá em cima!",
             },
           ];
@@ -3779,7 +5589,7 @@ export function RoomShelf3D({
           return (
             <>
               {/* Seta / marcador visual apontando exatamente pro objeto 3D destacado! */}
-              {tourBeaconPos && tourBeaconPos.visible && tourStep < 6 && (
+              {tourBeaconPos && tourBeaconPos.visible && tourStep > 0 && tourStep < steps.length - 1 && (
                 <div
                   className="pointer-events-none absolute z-40 -translate-x-1/2 -translate-y-full"
                   style={{
@@ -3796,8 +5606,8 @@ export function RoomShelf3D({
                 </div>
               )}
 
-              {/* Destaque no passo 7 apontando pros botões do topo! */}
-              {tourStep === 6 && (
+              {/* Destaque no último passo apontando pros botões do topo! */}
+              {tourStep === steps.length - 1 && (
                 <div className="pointer-events-none absolute top-14 right-4 z-40 flex animate-bounce flex-col items-end">
                   <span className="mr-10 h-0 w-0 border-x-[7px] border-b-[9px] border-x-transparent border-b-[#ffb627]" />
                   <span className="rounded-full bg-[#ffb627] px-3 py-1 text-xs font-extrabold text-[#141a38] shadow-2xl ring-2 ring-white">
@@ -3884,14 +5694,18 @@ export function RoomShelf3D({
           );
         })()}
 
-        {/* MODAL INTERATIVO DA PRATELEIRA / ESTANTE: Escrever · Divisória · Esticar / Estilo · Nova estante */}
+        {/* MODAL INTERATIVO DA PRATELEIRA / ESTANTE: Escrever · Divisória · Esticar / Estilo · Adesivos · Nova estante (SEM EMBAÇAR O FUNDO!) */}
         {shelfDialog && shelfDialogBookcase && (
           <div
-            className="absolute inset-0 z-40 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+            className={`absolute inset-0 z-40 flex p-3 ${
+              shelfDialog.tab === "bookcase" || shelfDialog.tab === "stickers"
+                ? "pointer-events-none items-center justify-end bg-transparent"
+                : "items-center justify-center bg-black/45"
+            }`}
             onClick={() => setShelfDialog(null)}
           >
             <div
-              className="max-h-[90%] w-full max-w-md space-y-3 overflow-y-auto rounded-3xl bg-[#15131f] p-4 text-white shadow-2xl ring-1 ring-white/15"
+              className="pointer-events-auto max-h-[90%] w-full max-w-sm space-y-3 overflow-y-auto rounded-3xl bg-[#15131f]/95 p-4 text-white shadow-2xl ring-1 ring-white/20"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between">
@@ -3901,7 +5715,7 @@ export function RoomShelf3D({
                     {shelfDialog.shelf + 1}
                   </h3>
                   <p className="text-[11px] text-white/60">
-                    Escreva plaquinha, coloque divisória, estique/estilize essa estante ou coloque uma nova!
+                    Escreva plaquinha, ponha divisória, mude o estilo ao vivo, cole adesivos ou crie estante!
                   </p>
                 </div>
                 <button
@@ -3950,14 +5764,25 @@ export function RoomShelf3D({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "new-bookcase" } : null))}
+                    onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "stickers" } : null))}
                     className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-extrabold transition ${
+                      shelfDialog.tab === "stickers"
+                        ? "bg-pink-400 text-[#1b0b18]"
+                        : "bg-pink-500/15 text-pink-200 ring-1 ring-pink-400/35 hover:bg-pink-500/25"
+                    }`}
+                  >
+                    <Sticker size={13} /> Adesivos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "new-bookcase" } : null))}
+                    className={`col-span-2 inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-extrabold transition ${
                       shelfDialog.tab === "new-bookcase"
                         ? "bg-emerald-400 text-[#0c1a12]"
                         : "bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-400/35 hover:bg-emerald-500/25"
                     }`}
                   >
-                    <Plus size={13} /> Nova estante
+                    <Plus size={13} /> Colocar Nova Estante Livre
                   </button>
                 </div>
               )}
@@ -4167,10 +5992,13 @@ export function RoomShelf3D({
                           key={st.key}
                           type="button"
                           onClick={() =>
-                            handleUpdateBookcase(shelfDialogBookcase.id, { style: st.key })
+                            handleUpdateBookcase(shelfDialogBookcase.id, {
+                              style: st.key,
+                              customColor: null,
+                            })
                           }
                           className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
-                            shelfDialogBookcase.style === st.key
+                            shelfDialogBookcase.style === st.key && !shelfDialogBookcase.customColor
                               ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
                               : "bg-white/8 text-white/85 hover:bg-white/14"
                           }`}
@@ -4184,6 +6012,111 @@ export function RoomShelf3D({
                           <span className="truncate">{st.label}</span>
                         </button>
                       ))}
+                    </div>
+                  </div>
+
+                  {/* Cor individual pra ESTA estante (cada estante pode ter sua própria cor!) */}
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-white/75">
+                        Cor individual desta estante:
+                      </span>
+                      <label className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/80 hover:bg-white/20">
+                        <span>Livre</span>
+                        <input
+                          type="color"
+                          value={shelfDialogBookcase.customColor || "#1d4ed8"}
+                          onChange={(e) =>
+                            handleUpdateBookcase(shelfDialogBookcase.id, {
+                              customColor: e.target.value,
+                            })
+                          }
+                          className="h-3.5 w-3.5 cursor-pointer border-0 bg-transparent p-0"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {BOOKCASE_COLOR_SWATCHES.map((sw) => {
+                        const active = (shelfDialogBookcase.customColor ?? null) === sw.color;
+                        return (
+                          <button
+                            key={sw.label}
+                            type="button"
+                            title={sw.label}
+                            onClick={() =>
+                              handleUpdateBookcase(shelfDialogBookcase.id, {
+                                customColor: sw.color,
+                              })
+                            }
+                            className={`h-6 w-6 rounded-full ring-1 ring-white/30 transition ${
+                              active ? "scale-115 ring-2 ring-white" : "opacity-80 hover:opacity-100"
+                            }`}
+                            style={{
+                              background: sw.color
+                                ? sw.color
+                                : "linear-gradient(135deg, #4a2e1d 50%, #9a6b3e 100%)",
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Cor individual do LED pra ESTA estante (ex.: uma lilás e outra amarela!) */}
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-white/75">
+                        💡 Cor do LED desta estante:
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {shelfDialogBookcase.ledColor && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleUpdateBookcase(shelfDialogBookcase.id, { ledColor: null })
+                            }
+                            className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/75 hover:bg-white/20"
+                          >
+                            Seguir geral
+                          </button>
+                        )}
+                        <label className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/80 hover:bg-white/20">
+                          <span>Livre</span>
+                          <input
+                            type="color"
+                            value={shelfDialogBookcase.ledColor || ledSpec.color}
+                            onChange={(e) =>
+                              handleUpdateBookcase(shelfDialogBookcase.id, {
+                                ledColor: e.target.value,
+                              })
+                            }
+                            className="h-3.5 w-3.5 cursor-pointer border-0 bg-transparent p-0"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ROOM_LEDS.map((led) => {
+                        const active =
+                          (shelfDialogBookcase.ledColor ?? "").toLowerCase() ===
+                          led.color.toLowerCase();
+                        return (
+                          <button
+                            key={`bc-led-${led.key}`}
+                            type="button"
+                            title={`LED ${led.label} só nesta estante`}
+                            onClick={() =>
+                              handleUpdateBookcase(shelfDialogBookcase.id, {
+                                ledColor: led.color,
+                              })
+                            }
+                            className={`h-6 w-6 rounded-full ring-1 ring-white/30 transition ${
+                              active ? "scale-115 ring-2 ring-white" : "opacity-80 hover:opacity-100"
+                            }`}
+                            style={{ backgroundColor: led.color }}
+                          />
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -4282,6 +6215,164 @@ export function RoomShelf3D({
                   </button>
                 </div>
               )}
+
+              {shelfDialog.tab === "stickers" && (
+                <div className="space-y-3">
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-bold text-white/75">
+                      Onde colar na estante:
+                    </p>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(
+                        [
+                          ["left", "Lat. Esq."],
+                          ["right", "Lat. Dir."],
+                          ["back", "Fundo"],
+                          ["front", "Frente"],
+                        ] as const
+                      ).map(([k, lbl]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setStickerFace(k)}
+                          className={`rounded-lg py-1.5 text-[10.5px] font-bold ${
+                            stickerFace === k
+                              ? "bg-pink-400 text-[#1b0b18]"
+                              : "bg-white/10 text-white/80"
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-bold text-white/75">
+                      Adesivos prontos:
+                    </p>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {STICKER_PRESETS.map((p) => (
+                        <button
+                          key={p.key}
+                          type="button"
+                          onClick={() => {
+                            setStickerPreset(p.key);
+                            setStickerImageUrl(null);
+                          }}
+                          className={`flex flex-col items-center rounded-xl py-1.5 text-center transition ${
+                            !stickerImageUrl && stickerPreset === p.key
+                              ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                              : "bg-white/8 text-white/80 hover:bg-white/15"
+                          }`}
+                        >
+                          <span className="text-lg">{p.emoji}</span>
+                          <span className="text-[9px] font-extrabold">{p.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Buscar adesivo no Google! */}
+                  <div className="space-y-1.5 rounded-xl bg-white/6 p-2">
+                    <p className="text-[10.5px] font-bold text-sky-300">
+                      🌐 Criar adesivo buscando no Google:
+                    </p>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={stickerGoogleQuery}
+                        onChange={(e) => setStickerGoogleQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") void handleSearchStickerGoogle();
+                        }}
+                        placeholder="Ex.: Triforce, Pikachu, Resident Evil..."
+                        className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/35 px-2.5 py-1.5 text-[11px] text-white outline-none focus:border-sky-400"
+                      />
+                      <button
+                        type="button"
+                        disabled={stickerGoogleLoading}
+                        onClick={() => void handleSearchStickerGoogle()}
+                        className="shrink-0 rounded-lg bg-sky-400 px-2.5 py-1.5 text-[11px] font-extrabold text-[#0c1a24] disabled:opacity-50"
+                      >
+                        {stickerGoogleLoading ? "..." : "Google"}
+                      </button>
+                    </div>
+                    {stickerGoogleResults.length > 0 && (
+                      <div className="grid max-h-28 grid-cols-4 gap-1 overflow-y-auto pt-1">
+                        {stickerGoogleResults.map((r) => (
+                          <button
+                            key={r.url}
+                            type="button"
+                            onClick={() => void handlePickStickerGoogleUrl(r.url, r.label)}
+                            className="aspect-square overflow-hidden rounded-lg bg-black/40 p-0.5 ring-1 ring-white/15 hover:ring-pink-400"
+                          >
+                            <img
+                              src={r.url}
+                              alt={r.label}
+                              className="h-full w-full object-contain"
+                              referrerPolicy="no-referrer"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => stickerFileRef.current?.click()}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/12 py-2 text-[11px] font-bold text-white hover:bg-white/20"
+                    >
+                      <ImagePlus size={13} /> {stickerImageUrl ? "Trocar foto" : "Criar adesivo com foto"}
+                    </button>
+                    <input
+                      ref={stickerFileRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        void handleStickerPhotoUpload(e.target.files?.[0] ?? null);
+                        e.target.value = "";
+                      }}
+                    />
+                  </div>
+                  <p className="text-[10px] text-white/55">
+                    Depois de colar, você pode <b>arrastar o adesivo pra QUALQUER superfície do quarto</b> (fundo interno da estante, encima das prateleiras, guarda-roupas, mesa do PC, cadeira, cama ou paredes — exceto caixinhas de jogos)!
+                  </p>
+
+                  <input
+                    type="text"
+                    maxLength={14}
+                    value={stickerLabel}
+                    onChange={(e) => setStickerLabel(e.target.value)}
+                    placeholder="Texto do adesivo (opcional)"
+                    className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-1.5 text-xs text-white outline-none focus:border-pink-400"
+                  />
+
+                  <label className="block text-[11px] font-bold text-white/75">
+                    Tamanho: {Math.round(stickerSize * 100)} cm
+                    <input
+                      type="range"
+                      min={0.11}
+                      max={0.32}
+                      step={0.01}
+                      value={stickerSize}
+                      onChange={(e) => setStickerSize(Number(e.target.value))}
+                      className="mt-1 h-1.5 w-full cursor-pointer accent-pink-400"
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={handleAddShelfSticker}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-pink-400 py-2.5 text-xs font-extrabold text-[#1b0b18]"
+                  >
+                    <Sticker size={14} /> Colar adesivo na estante!
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -4319,33 +6410,99 @@ export function RoomShelf3D({
                 </button>
               </div>
 
-              {/* Abas: Buscar / Google vs Criar Pôster com IA */}
-              <div className="grid grid-cols-2 gap-1.5">
+              {/* Abas: Buscar / Google vs Criar Pôster com IA vs Prateleira Avulsa */}
+              <div className={`grid gap-1.5 ${posterDialog.wall !== "door" && !posterDialog.editingPosterId ? "grid-cols-3" : "grid-cols-2"}`}>
                 <button
                   type="button"
                   onClick={() => setPosterMode("search")}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                  className={`inline-flex items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-extrabold transition ${
                     posterMode === "search"
                       ? "bg-[#ffb627] text-[#141a38]"
                       : "bg-white/10 text-white/75 hover:bg-white/15"
                   }`}
                 >
-                  <Globe size={13} /> Buscar / Google
+                  <Globe size={12} /> Buscar
                 </button>
                 <button
                   type="button"
                   onClick={() => setPosterMode("ai")}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                  className={`inline-flex items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-extrabold transition ${
                     posterMode === "ai"
                       ? "bg-purple-500 text-white"
                       : "bg-purple-500/18 text-purple-200 ring-1 ring-purple-400/35 hover:bg-purple-500/28"
                   }`}
                 >
-                  <Wand2 size={13} /> Criar pôster com IA
+                  <Wand2 size={12} /> Pôster IA
                 </button>
+                {posterDialog.wall !== "door" && !posterDialog.editingPosterId && (
+                  <button
+                    type="button"
+                    onClick={() => setPosterMode("wall-shelf")}
+                    className={`inline-flex items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-extrabold transition ${
+                      posterMode === "wall-shelf"
+                        ? "bg-emerald-400 text-[#0c1a12]"
+                        : "bg-emerald-500/18 text-emerald-200 ring-1 ring-emerald-400/35 hover:bg-emerald-500/28"
+                    }`}
+                  >
+                    <Layers size={12} /> Prateleira
+                  </button>
+                )}
               </div>
 
-              {posterMode === "search" ? (
+              {posterMode === "wall-shelf" ? (
+                <div className="space-y-3 rounded-2xl bg-white/5 p-3">
+                  <p className="text-xs font-bold text-emerald-300">
+                    Prateleira flutuante avulsa na parede!
+                  </p>
+                  <label className="block text-xs">
+                    <span className="font-bold text-white/75">
+                      Largura: {Math.round(wallShelfWidth * 100)} cm
+                    </span>
+                    <input
+                      type="range"
+                      min={0.6}
+                      max={1.9}
+                      step={0.1}
+                      value={wallShelfWidth}
+                      onChange={(e) => setWallShelfWidth(Number(e.target.value))}
+                      className="mt-1 h-1.5 w-full cursor-pointer accent-emerald-400"
+                    />
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {BOOKCASE_STYLES.map((st) => (
+                      <button
+                        key={st.key}
+                        type="button"
+                        onClick={() => setWallShelfStyle(st.key)}
+                        className={`flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] font-bold ${
+                          wallShelfStyle === st.key
+                            ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                            : "bg-white/10 text-white/80"
+                        }`}
+                      >
+                        <span className="h-3.5 w-3.5 rounded-full" style={{ backgroundColor: st.swatch }} />
+                        <span className="truncate">{st.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setWallShelfLit((v) => !v)}
+                    className={`rounded-full px-3 py-1.5 text-[11px] font-bold ${
+                      wallShelfLit ? "bg-[#ffb627]/25 text-[#ffd166]" : "bg-white/10 text-white/70"
+                    }`}
+                  >
+                    Fita LED embaixo: {wallShelfLit ? "Ligada" : "Desligada"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddWallShelfAtPosterDialog}
+                    className="w-full rounded-xl bg-emerald-400 py-2.5 text-xs font-extrabold text-[#0c1a12]"
+                  >
+                    Colocar prateleira avulsa na parede!
+                  </button>
+                </div>
+              ) : posterMode === "search" ? (
                 <div className="space-y-2">
                   <input
                     type="text"
@@ -4517,6 +6674,8 @@ export function RoomShelf3D({
               )}
 
               {/* Tamanho do pôster / quadro */}
+              {posterMode !== "wall-shelf" && (
+              <>
               <div>
                 <p className="mb-1.5 text-[11px] font-bold text-white/70">Tamanho:</p>
                 <div className="grid grid-cols-4 gap-1">
@@ -4609,8 +6768,38 @@ export function RoomShelf3D({
                         : "Pendurar na parede (HD)"}
                 </button>
               </div>
+              </>
+              )}
             </div>
           </div>
+        )}
+
+        {/* MODAL DO GUARDA-ROUPAS 3D (camisas, calças, bermudas + presentes protegidos!) */}
+        {!readOnly && wardrobeOpen && myProfile && (
+          <WardrobeModal
+            profile={myProfile}
+            friends={friends}
+            unclaimedClothingGiftsCount={unclaimedClothingGifts.length}
+            onClose={() => setWardrobeOpen(false)}
+            onSaved={(updated, toastMsg) => {
+              onProfileUpdated?.(updated);
+              syncMyMirrorAvatar(controllerRef.current, updated);
+              if (toastMsg) setRoomToast(toastMsg);
+            }}
+            onMoveWardrobe={() => {
+              setPlacingFurniture({ id: "wardrobe", rotY: room.furniture.wardrobe.rotY });
+              setRoomToast("Clique no chão pra mover o Guarda-roupas. Use Q/E pra girar!");
+            }}
+            onLookInMirror={() => {
+              setMirrorBarOpen(true);
+              controllerRef.current?.focusMirror();
+            }}
+            onGoToDoorGift={() => {
+              controllerRef.current?.focusDoor();
+              controllerRef.current?.triggerDoorOpen(16);
+              setRoomToast("🎁 A porta abriu! Clique na caixa de presente atrás da porta pra abrir!");
+            }}
+          />
         )}
 
         {/* MODAL INTERATIVO DE ACTION FIGURES 3D (Agumon na mesa do PC + criar qualquer personagem!) */}
@@ -4935,6 +7124,27 @@ export function RoomShelf3D({
                   >
                     <Sparkles size={14} />
                     Criar Action Figure 3D e escolher onde colocar
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!figureCutoutUrl || figureProcessingImg}
+                    onClick={() => {
+                      const name = figurePrompt.trim() || "Action Figure";
+                      const plaque = (figurePlaqueInput.trim() || name).toUpperCase().slice(0, 18);
+                      setGiftRecipientId(friends[0]?.profile.userId ?? "");
+                      setGiftErr(null);
+                      setGiftWrapTarget({
+                        figureName: name.slice(0, 48),
+                        plaqueText: plaque,
+                        imageUrl: figureCutoutUrl,
+                        accentColor: figureAccentColor,
+                      });
+                    }}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500/22 py-2.5 text-xs font-extrabold text-rose-200 ring-1 ring-rose-400/45 hover:bg-rose-500/32 disabled:opacity-45"
+                  >
+                    <Gift size={14} />
+                    Embrulhar em caixa de presente e mandar pra um amigo!
                   </button>
 
                   {!room.actionFigures.some((f) => f.preset === "agumon") && (

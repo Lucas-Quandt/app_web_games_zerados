@@ -4,6 +4,7 @@
 // 3. Livro 3D interativo ("Guia do Quarto 3D") com abertura real da capa, páginas virando em 3D e ilustrações completas!
 
 import * as THREE from "three";
+import { STICKER_PRESETS, type RoomWallStyleKey, type ShelfSticker } from "./roomShelfStore";
 
 function configureTex(tex: THREE.CanvasTexture, aniso: number) {
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -857,7 +858,7 @@ export function buildRoundedDeskPeripherals3D(aniso = 4): THREE.Group {
    3. LIVRO 3D INTERATIVO ("GUIA DO QUARTO 3D") COM PÁGINAS ILUSTRADAS!
    ========================================================================== */
 
-export const GUIDE_BOOK_SPREAD_COUNT = 5;
+export const GUIDE_BOOK_SPREAD_COUNT = 6;
 
 interface BookPageContent {
   pageNum: number;
@@ -874,7 +875,9 @@ interface BookPageContent {
     | "pc-light"
     | "furniture"
     | "cloud"
-    | "shortcuts";
+    | "shortcuts"
+    | "friends-gifts"
+    | "wardrobe-decor";
   highlights: Array<{ icon: string; heading: string; desc: string }>;
   footerTip: string;
 }
@@ -1017,7 +1020,35 @@ const GUIDE_SPREADS: Array<[BookPageContent, BookPageContent]> = [
         { icon: "🎯", heading: "Botão “Tutorial” Guiado ao Vivo", desc: "A câmera te leva até cada objeto e aponta exatamente onde clicar!" },
         { icon: "🎮", heading: "Monte o quarto gamer dos sonhos", desc: "Misture jogos, pôsteres, estantes, figures e móveis do seu jeito!" },
       ],
-      footerTip: "Fim do guia — clique em “Fechar livro” pra voltar pro seu quarto!",
+      footerTip: "Vire a página pra descobrir o Multiplayer, Presentes e Guarda-roupas!",
+    },
+  ],
+  [
+    {
+      pageNum: 11,
+      badge: "CAPÍTULO 11 · AMIGOS & PRESENTES",
+      title: "Visitas, Campainha e Presentes",
+      accent: "#f43f5e",
+      artKind: "friends-gifts",
+      highlights: [
+        { icon: "🔔", heading: "Porta Fechada & Campainha ao Vivo", desc: "Se o dono estiver no quarto, toque a campainha e entre pela porta aberta!" },
+        { icon: "👥", heading: "Veja o que seus amigos seguram!", desc: "Até 10+ amigos andando juntos vendo caixinhas e figures na mão!" },
+        { icon: "🎁", heading: "Dê Action Figures de Presente!", desc: "Embrulhe pra um amigo — o presente chega brilhando atrás da porta!" },
+      ],
+      footerTip: "Presentes recebidos mantêm o tamanho original especial dado pelo amigo!",
+    },
+    {
+      pageNum: 12,
+      badge: "CAPÍTULO 12 · ESTILO & ROUPAS",
+      title: "Guarda-Roupas, Espelho e Adesivos",
+      accent: "#ec4899",
+      artKind: "wardrobe-decor",
+      highlights: [
+        { icon: "👕", heading: "Guarda-Roupas 3D & Espelho Real", desc: "Crie camisas com Google/desenho, salve fotos e se veja no Espelho 3D!" },
+        { icon: "💡", heading: "LED e Cor Própria por Estante", desc: "Deixe uma estante com LED lilás e outra amarelo, cada uma do seu jeito!" },
+        { icon: "🎨", heading: "Adesivos em Qualquer Superfície", desc: "Cole adesivos na estante, tábua, mesa, cadeira, guarda-roupas ou parede!" },
+      ],
+      footerTip: "Personalize tom de pele, gênero e cabelo do seu bonequinho no Perfil!",
     },
   ],
 ];
@@ -1288,6 +1319,57 @@ function drawPageIllustration(
     ctx.font = "800 22px 'Segoe UI', sans-serif";
     ctx.textAlign = "center";
     ctx.fillText("✓ SALVO NA CONTA", cx + 6, y + h - 30);
+  } else if (kind === "friends-gifts") {
+    // Porta aberta + Caixa de Presente com laço + Campainha!
+    ctx.fillStyle = "#5b3720";
+    ctx.fillRect(cx - 190, y + 32, 92, 156);
+    ctx.fillStyle = "#fef08a";
+    ctx.font = "800 32px 'Segoe UI Emoji', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("🔔", cx - 144, y + 115);
+    // Caixa de presente vermelha com laço dourado
+    ctx.fillStyle = "#dc2626";
+    ctx.beginPath();
+    ctx.roundRect(cx - 46, y + 72, 108, 104, 12);
+    ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.fillRect(cx - 4, y + 72, 24, 104);
+    ctx.fillRect(cx - 46, y + 112, 108, 22);
+    ctx.font = "800 40px 'Segoe UI Emoji', sans-serif";
+    ctx.fillText("🎀", cx + 8, y + 66);
+    // Amigo acenando à direita
+    ctx.fillStyle = "#38bdf8";
+    ctx.beginPath();
+    ctx.arc(cx + 148, y + 84, 28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.roundRect(cx + 116, y + 116, 64, 62, 18);
+    ctx.fill();
+  } else if (kind === "wardrobe-decor") {
+    // Camisa gamer customizada + adesivos + prateleira flutuante
+    ctx.fillStyle = "#ec4899";
+    ctx.beginPath();
+    ctx.roundRect(cx - 175, y + 48, 110, 124, 18);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "800 42px 'Segoe UI Emoji', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("🎮", cx - 120, y + 114);
+    // Adesivo redondo
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(cx + 15, y + 108, 44, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#6d28d9";
+    ctx.beginPath();
+    ctx.arc(cx + 15, y + 108, 37, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillText("⭐", cx + 15, y + 114);
+    // Prateleira avulsa + parede
+    ctx.fillStyle = "#a16207";
+    ctx.fillRect(cx + 96, y + 124, 126, 16);
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillRect(cx + 100, y + 140, 118, 6);
   } else {
     // Shortcuts / Destaque verde
     ctx.strokeStyle = "#22c55e";
@@ -1588,9 +1670,9 @@ export function buildInteractiveGuideBook3D(aniso = 4): GuideBook3DHandle {
   leftBlock.castShadow = true;
   frontPivot.add(leftBlock);
 
-  // Página esquerda ilustrada (fica na face INFERIOR do bloco esquerdo; quando abre 180°, fica virada pra cima e certinha!)
+  // Página esquerda ilustrada (normal local -Y; quando frontPivot gira ~180° em Z, fica virada pra cima (+Y) e legível da esquerda pra direita!)
   const leftPagePlane = new THREE.Mesh(new THREE.PlaneGeometry(pageW - 0.006, pageH - 0.006), leftPageMat);
-  leftPagePlane.rotation.set(-Math.PI / 2, 0, Math.PI);
+  leftPagePlane.rotation.set(Math.PI / 2, 0, Math.PI);
   leftPagePlane.position.set(pageW / 2 + 0.002, -0.001, 0);
   frontPivot.add(leftPagePlane);
 
@@ -1681,4 +1763,964 @@ export function buildInteractiveGuideBook3D(aniso = 4): GuideBook3DHandle {
       });
     },
   };
+}
+
+
+/* ==========================================================================
+   4. TRAVESSEIROS REALISTAS FOFINHOS (NADA QUADRADO!)
+   ========================================================================== */
+
+function createPillowFabricTexture(aniso: number): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext("2d")!;
+
+  const g = ctx.createRadialGradient(128, 128, 18, 128, 128, 165);
+  g.addColorStop(0, "#f5f7fc");
+  g.addColorStop(0.75, "#e2e6f0");
+  g.addColorStop(1, "#cfd5e4");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Micro-trama macia de algodão + vincos suaves
+  ctx.fillStyle = "rgba(120, 130, 160, 0.05)";
+  for (let y = 0; y < 256; y += 3) ctx.fillRect(0, y, 256, 1);
+  for (let x = 0; x < 256; x += 4) ctx.fillRect(x, 0, 1, 256);
+
+  const tex = new THREE.CanvasTexture(c);
+  configureTex(tex, aniso);
+  return tex;
+}
+
+/** Constrói um travesseiro 3D realmente fofo, arredondado, com centro estufado e pontinhas macias! */
+export function buildPlushPillow3D(aniso = 4): THREE.Group {
+  const group = new THREE.Group();
+  const w = 0.64;
+  const d = 0.38;
+  const h = 0.16;
+
+  // Esculpe uma caixa subdividida (24×10×18) num formato verdadeiro de travesseiro estufado!
+  const geo = new THREE.BoxGeometry(w, h, d, 24, 10, 18);
+  const pos = geo.attributes.position;
+  if (pos) {
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      const nx = x / (w / 2); // -1 .. 1
+      const ny = y / (h / 2); // -1 .. 1
+      const nz = z / (d / 2); // -1 .. 1
+
+      // Perfil estufado no centro e afinando suavemente nas bordas costuradas (coseno suave!)
+      const edgeX = Math.cos(Math.min(1, Math.abs(nx)) * Math.PI * 0.48);
+      const edgeZ = Math.cos(Math.min(1, Math.abs(nz)) * Math.PI * 0.48);
+      const puff = Math.pow(Math.max(0.06, edgeX * edgeZ), 0.72);
+
+      // Leve afundadinha natural bem no centro + abas das pontas levemente abertas
+      const centerDip = 1 - 0.1 * Math.exp(-(nx * nx * 2.2 + nz * nz * 2.5));
+      const newY = ny * (h * 0.56) * puff * centerDip;
+
+      // Bordas laterais arredondadas pra dentro e cantinhos macios de travesseiro real
+      const cornerFlare = 1 + 0.045 * Math.pow(Math.abs(nx * nz), 1.6);
+      const newX = x * (0.94 + 0.06 * Math.cos(nz * Math.PI * 0.45)) * cornerFlare;
+      const newZ = z * (0.94 + 0.06 * Math.cos(nx * Math.PI * 0.45)) * cornerFlare;
+
+      // Micro-ondulação orgânica de tecido
+      const wrinkle = Math.sin(nx * 5.2 + nz * 3.1) * 0.004 * puff;
+      pos.setXYZ(i, newX, newY + wrinkle, newZ);
+    }
+    geo.computeVertexNormals();
+  }
+
+  const fabricTex = createPillowFabricTexture(aniso);
+  const pillowMat = new THREE.MeshStandardMaterial({
+    map: fabricTex,
+    roughness: 0.92,
+    metalness: 0.01,
+  });
+  const mesh = new THREE.Mesh(geo, pillowMat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  group.add(mesh);
+
+  // Vivo/costura fina ao redor da borda do travesseiro
+  const seamCurve = new THREE.CatmullRomCurve3(
+    [
+      new THREE.Vector3(-w * 0.49, 0, -d * 0.46),
+      new THREE.Vector3(0, 0.003, -d * 0.48),
+      new THREE.Vector3(w * 0.49, 0, -d * 0.46),
+      new THREE.Vector3(w * 0.5, 0.002, 0),
+      new THREE.Vector3(w * 0.49, 0, d * 0.46),
+      new THREE.Vector3(0, 0.003, d * 0.48),
+      new THREE.Vector3(-w * 0.49, 0, d * 0.46),
+      new THREE.Vector3(-w * 0.5, 0.002, 0),
+    ],
+    true,
+  );
+  const seam = new THREE.Mesh(
+    new THREE.TubeGeometry(seamCurve, 44, 0.0055, 6, true),
+    new THREE.MeshStandardMaterial({ color: 0xcbd3e4, roughness: 0.9 }),
+  );
+  group.add(seam);
+
+  return group;
+}
+
+/* ==========================================================================
+   5. TAPETE FOFINHO PELUDINHO DE VERDADE (COM TEXTURA SHAG + FRANJAS!)
+   ========================================================================== */
+
+function createPlushRugTextures(aniso: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext("2d")!;
+
+  const b = document.createElement("canvas");
+  b.width = 512;
+  b.height = 512;
+  const bctx = b.getContext("2d")!;
+
+  // Base aconchegante roxo/índigo profundo com degradê macio
+  const g = ctx.createRadialGradient(256, 256, 30, 256, 256, 340);
+  g.addColorStop(0, "#31284a");
+  g.addColorStop(0.75, "#261f3b");
+  g.addColorStop(1, "#1e1830");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 512, 512);
+
+  bctx.fillStyle = "#808080";
+  bctx.fillRect(0, 0, 512, 512);
+
+  // Milhares de tufinhos/fibras macias de tapete peludo (shag) com brilho e relevo!
+  let seed = 4219;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 9500; i++) {
+    const x = rand() * 512;
+    const y = rand() * 512;
+    const len = 3 + rand() * 7;
+    const ang = (rand() - 0.5) * 1.4;
+    const lum = rand();
+    ctx.strokeStyle =
+      lum > 0.65
+        ? `rgba(116, 98, 168, ${0.14 + rand() * 0.22})`
+        : lum > 0.3
+          ? `rgba(56, 44, 86, ${0.22 + rand() * 0.26})`
+          : `rgba(18, 14, 30, ${0.25 + rand() * 0.25})`;
+    ctx.lineWidth = 1.2 + rand() * 1.6;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    ctx.stroke();
+
+    const bv = Math.round(90 + lum * 155);
+    bctx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bctx.fillRect(x, y, 2.5, 2.5);
+  }
+
+  // Padrão geométrico discreto tecido no tapete (losangos suaves de tapete aconchegante!)
+  ctx.strokeStyle = "rgba(186, 164, 232, 0.18)";
+  ctx.lineWidth = 4;
+  ctx.setLineDash([7, 5]);
+  ctx.strokeRect(26, 26, 460, 460);
+  ctx.strokeStyle = "rgba(186, 164, 232, 0.12)";
+  ctx.lineWidth = 2.5;
+  for (let y = 64; y <= 448; y += 96) {
+    for (let x = 64; x <= 448; x += 96) {
+      ctx.beginPath();
+      ctx.moveTo(x, y - 34);
+      ctx.lineTo(x + 34, y);
+      ctx.lineTo(x, y + 34);
+      ctx.lineTo(x - 34, y);
+      ctx.closePath();
+      ctx.stroke();
+    }
+  }
+  ctx.setLineDash([]);
+
+  const map = new THREE.CanvasTexture(c);
+  configureTex(map, aniso);
+  const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.anisotropy = Math.max(1, aniso);
+  bumpMap.needsUpdate = true;
+  return { map, bumpMap };
+}
+
+/** Constrói um tapete 3D fofinho arredondado com textura peluda (bump) e franjinhas nas pontas! */
+export function buildPlushShagRug3D(aniso = 4): THREE.Group {
+  const group = new THREE.Group();
+  const w = 3.55;
+  const d = 2.35;
+
+  const { map, bumpMap } = createPlushRugTextures(aniso);
+  const rugMat = new THREE.MeshStandardMaterial({
+    map,
+    bumpMap,
+    bumpScale: 0.022,
+    roughness: 0.98,
+    metalness: 0.0,
+  });
+
+  // Corpo arredondado com borda gordinha/fofinha (bevel generoso!)
+  const rugShape = createRoundedRectShape(w, d, 0.22);
+  const rugGeo = new THREE.ExtrudeGeometry(rugShape, {
+    depth: 0.018,
+    bevelEnabled: true,
+    bevelSize: 0.03,
+    bevelThickness: 0.016,
+    bevelSegments: 5,
+  });
+  rugGeo.rotateX(Math.PI / 2);
+  // Normaliza UVs do topo pro padrão peludo encaixar certinho
+  const pAttr = rugGeo.attributes.position;
+  const uAttr = rugGeo.attributes.uv;
+  if (pAttr && uAttr) {
+    for (let i = 0; i < pAttr.count; i++) {
+      const px = pAttr.getX(i);
+      const pz = pAttr.getZ(i);
+      uAttr.setXY(i, (px + w / 2) / w, (pz + d / 2) / d);
+    }
+    uAttr.needsUpdate = true;
+  }
+
+  const rugMesh = new THREE.Mesh(rugGeo, rugMat);
+  rugMesh.position.y = 0.024;
+  rugMesh.receiveShadow = true;
+  group.add(rugMesh);
+
+  // Franjinhas/tassels fofinhas nas duas pontas laterais do tapete!
+  const fringeMat = new THREE.MeshStandardMaterial({ color: 0xbcb0d8, roughness: 0.95 });
+  const fringeGeo = new THREE.CapsuleGeometry(0.008, 0.085, 4, 6);
+  fringeGeo.rotateZ(Math.PI / 2);
+  const count = 22;
+  for (const sx of [-1, 1]) {
+    for (let i = 0; i < count; i++) {
+      const t = (i / (count - 1)) * 2 - 1;
+      const fz = t * (d * 0.41);
+      const f = new THREE.Mesh(fringeGeo, fringeMat);
+      f.position.set(sx * (w / 2 + 0.065), 0.01, fz);
+      f.rotation.y = (Math.sin(i * 1.9) * 0.14);
+      group.add(f);
+    }
+  }
+
+  return group;
+}
+
+/* ==========================================================================
+   6. PAPÉIS DE PAREDE DO QUARTO 3D (7 ESTILOS PROCEDURAIS EM ALTA NITIDEZ!)
+   ========================================================================== */
+
+export function createRoomWallTexture(
+  style: RoomWallStyleKey,
+  aniso = 4,
+): { tex: THREE.CanvasTexture; tint: number } {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext("2d")!;
+
+  if (style === "brick-dark") {
+    ctx.fillStyle = "#181316";
+    ctx.fillRect(0, 0, 512, 512);
+    const rows = 12;
+    const cols = 6;
+    const bh = 512 / rows;
+    const bw = 512 / cols;
+    for (let r = 0; r < rows; r++) {
+      const off = (r % 2) * (bw / 2);
+      for (let col = -1; col <= cols; col++) {
+        const shade = ((r * 7 + col * 13) & 7) * 4;
+        ctx.fillStyle = `rgb(${44 + shade}, ${31 + Math.round(shade * 0.7)}, ${33 + Math.round(shade * 0.7)})`;
+        ctx.beginPath();
+        ctx.roundRect(col * bw + off + 3, r * bh + 3, bw - 6, bh - 6, 4);
+        ctx.fill();
+      }
+    }
+  } else if (style === "wood-slats") {
+    // Painel ripado acústico moderno (tiras de madeira sobre feltro escuro!)
+    ctx.fillStyle = "#141114";
+    ctx.fillRect(0, 0, 512, 512);
+    const slats = 16;
+    const step = 512 / slats;
+    for (let i = 0; i < slats; i++) {
+      const g = ctx.createLinearGradient(i * step, 0, i * step + step * 0.65, 0);
+      g.addColorStop(0, "#4b2e1b");
+      g.addColorStop(0.5, "#674025");
+      g.addColorStop(1, "#3d2414");
+      ctx.fillStyle = g;
+      ctx.fillRect(i * step + 3, 0, step * 0.64, 512);
+      ctx.fillStyle = "rgba(0,0,0,0.12)";
+      for (let y = 0; y < 512; y += 22) {
+        ctx.fillRect(i * step + 3, y + (i % 5) * 4, step * 0.64, 1);
+      }
+    }
+  } else if (style === "hex-cyber") {
+    ctx.fillStyle = "#101626";
+    ctx.fillRect(0, 0, 512, 512);
+    const r = 34;
+    const dx = r * 1.5;
+    const dy = r * Math.sqrt(3);
+    for (let row = -1; row < 12; row++) {
+      for (let col = -1; col < 12; col++) {
+        const cx = col * dx;
+        const cy = row * dy + (col % 2 === 0 ? 0 : dy / 2);
+        ctx.beginPath();
+        for (let k = 0; k < 6; k++) {
+          const a = (k * Math.PI) / 3;
+          const px = cx + Math.cos(a) * (r - 2);
+          const py = cy + Math.sin(a) * (r - 2);
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fillStyle = (row + col) % 3 === 0 ? "#162138" : "#121a2e";
+        ctx.fill();
+        ctx.strokeStyle = (row * 3 + col) % 7 === 0 ? "rgba(34, 211, 238, 0.35)" : "rgba(148, 163, 184, 0.14)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    }
+  } else if (style === "starry-night") {
+    const g = ctx.createLinearGradient(0, 0, 0, 512);
+    g.addColorStop(0, "#0a0e24");
+    g.addColorStop(0.55, "#141838");
+    g.addColorStop(1, "#1e1a3a");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 512, 512);
+    let seed = 9187;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 180; i++) {
+      const sx = rnd() * 512;
+      const sy = rnd() * 512;
+      const sr = 0.7 + rnd() * 1.9;
+      ctx.fillStyle = `rgba(224, 235, 255, ${0.25 + rnd() * 0.7})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (style === "concrete-loft") {
+    ctx.fillStyle = "#343944";
+    ctx.fillRect(0, 0, 512, 512);
+    let seed = 7331;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 240; i++) {
+      const cx = rnd() * 512;
+      const cy = rnd() * 512;
+      const rad = 18 + rnd() * 56;
+      const lum = rnd() > 0.5 ? 255 : 0;
+      ctx.fillStyle = `rgba(${lum},${lum},${lum},0.035)`;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = "rgba(0,0,0,0.14)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(0, 0, 512, 256);
+    ctx.strokeRect(0, 256, 256, 256);
+  } else if (style === "cream-cozy") {
+    ctx.fillStyle = "#dcd6ca";
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.fillStyle = "rgba(130, 118, 98, 0.045)";
+    for (let y = 0; y < 512; y += 6) ctx.fillRect(0, y, 512, 2);
+  } else {
+    // dark-slate (padrão gamer aconchegante)
+    ctx.fillStyle = "#171422";
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.fillStyle = "rgba(255,255,255,0.015)";
+    for (let y = 0; y < 512; y += 8) ctx.fillRect(0, y, 512, 1);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(style === "starry-night" ? 2 : 3.5, style === "starry-night" ? 1.5 : 2);
+  configureTex(tex, aniso);
+  return { tex, tint: 0xffffff };
+}
+
+/* ==========================================================================
+   7. CAIXA DE PRESENTE 3D COM LAÇO (PARA ACTION FIGURES DE AMIGOS ATRÁS DA PORTA!)
+   ========================================================================== */
+
+export function buildGiftBox3D(
+  boxColor = "#dc2626",
+  ribbonColor = "#fbbf24",
+): { root: THREE.Group; lidPivot: THREE.Group; glowRing: THREE.Mesh } {
+  const root = new THREE.Group();
+  const boxMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(boxColor),
+    roughness: 0.45,
+    metalness: 0.08,
+  });
+  const ribbonMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(ribbonColor),
+    roughness: 0.25,
+    metalness: 0.45,
+    emissive: new THREE.Color(ribbonColor),
+    emissiveIntensity: 0.18,
+  });
+
+  // Base da caixa (0.28 × 0.24 × 0.28m)
+  const base = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.24, 0.28), boxMat);
+  base.position.y = 0.12;
+  base.castShadow = true;
+  base.receiveShadow = true;
+  root.add(base);
+
+  // Fitas verticais cruzadas na base
+  const rib1 = new THREE.Mesh(new THREE.BoxGeometry(0.286, 0.242, 0.042), ribbonMat);
+  rib1.position.y = 0.12;
+  const rib2 = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.242, 0.286), ribbonMat);
+  rib2.position.y = 0.12;
+  root.add(rib1, rib2);
+
+  // Tampa articulada com laço 3D no topo
+  const lidPivot = new THREE.Group();
+  lidPivot.position.set(0, 0.24, -0.14);
+  root.add(lidPivot);
+
+  const lid = new THREE.Mesh(new THREE.BoxGeometry(0.305, 0.055, 0.305), boxMat);
+  lid.position.set(0, 0.02, 0.14);
+  lid.castShadow = true;
+  lidPivot.add(lid);
+
+  const lRib1 = new THREE.Mesh(new THREE.BoxGeometry(0.312, 0.06, 0.044), ribbonMat);
+  lRib1.position.set(0, 0.02, 0.14);
+  const lRib2 = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.06, 0.312), ribbonMat);
+  lRib2.position.set(0, 0.02, 0.14);
+  lidPivot.add(lRib1, lRib2);
+
+  // Laço fofinho no topo da tampa (4 alças + nó central!)
+  const knot = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 10), ribbonMat);
+  knot.position.set(0, 0.06, 0.14);
+  lidPivot.add(knot);
+  for (let i = 0; i < 4; i++) {
+    const ang = (i * Math.PI) / 2 + Math.PI / 4;
+    const loop = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.011, 8, 16), ribbonMat);
+    loop.position.set(Math.cos(ang) * 0.036, 0.072, 0.14 + Math.sin(ang) * 0.036);
+    loop.rotation.y = -ang;
+    loop.rotation.x = 0.5;
+    lidPivot.add(loop);
+  }
+
+  // Anel luminoso dourado no chão chamando atenção pro presente!
+  const glowRingGeo = new THREE.RingGeometry(0.22, 0.27, 32);
+  glowRingGeo.rotateX(-Math.PI / 2);
+  const glowRing = new THREE.Mesh(
+    glowRingGeo,
+    new THREE.MeshBasicMaterial({
+      color: new THREE.Color(ribbonColor),
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+    }),
+  );
+  glowRing.position.y = 0.008;
+  root.add(glowRing);
+
+  return { root, lidPivot, glowRing };
+}
+
+/* ==========================================================================
+   8. ADESIVOS (STICKERS) PERSONALIZADOS PRA COLAR NA ESTANTE!
+   ========================================================================== */
+
+export function createStickerCanvasTexture(
+  sticker: Pick<ShelfSticker, "preset" | "label" | "imageUrl">,
+  aniso = 4,
+): { tex: THREE.CanvasTexture; refreshWithImage: (img: HTMLImageElement) => void } {
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext("2d")!;
+
+  const drawPreset = () => {
+    ctx.clearRect(0, 0, 256, 256);
+    const p =
+      STICKER_PRESETS.find((x) => x.key === sticker.preset) ?? STICKER_PRESETS[0]!;
+    // Borda branca de vinil (visual autêntico de adesivo colado!)
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(128, 128, 118, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Miolo colorido vibrante
+    const g = ctx.createRadialGradient(105, 92, 16, 128, 128, 112);
+    g.addColorStop(0, p.accent);
+    g.addColorStop(1, p.bg);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(128, 128, 106, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Emoji central
+    ctx.font = "700 84px 'Segoe UI Emoji', 'Apple Color Emoji', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(p.emoji, 128, 108);
+
+    // Texto na faixa inferior
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "900 24px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText((sticker.label || p.label).toUpperCase().slice(0, 12), 128, 186);
+  };
+
+  drawPreset();
+  const tex = new THREE.CanvasTexture(c);
+  configureTex(tex, aniso);
+
+  return {
+    tex,
+    refreshWithImage(img: HTMLImageElement) {
+      ctx.clearRect(0, 0, 256, 256);
+      // Borda branca suave estilo adesivo die-cut
+      ctx.save();
+      ctx.shadowColor = "#ffffff";
+      ctx.shadowBlur = 0;
+      const scale = Math.min(220 / Math.max(1, img.naturalWidth), 220 / Math.max(1, img.naturalHeight));
+      const dw = img.naturalWidth * scale;
+      const dh = img.naturalHeight * scale;
+      const dx = (256 - dw) / 2;
+      const dy = (256 - dh) / 2;
+      // Halo branco de borda de vinil ao redor da imagem recortada
+      for (const [ox, oy] of [
+        [-5, 0], [5, 0], [0, -5], [0, 5],
+        [-4, -4], [4, -4], [-4, 4], [4, 4],
+      ] as const) {
+        ctx.drawImage(img, dx + ox, dy + oy, dw, dh);
+      }
+      ctx.globalCompositeOperation = "source-in";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, 256, 256);
+      ctx.globalCompositeOperation = "source-over";
+      ctx.drawImage(img, dx, dy, dw, dh);
+      ctx.restore();
+      tex.needsUpdate = true;
+    },
+  };
+}
+
+
+/* ==========================================================================
+   9. GUARDA-ROUPAS 3D COMPACTO + ESTAMPAS DE CAMISAS DO AVATAR!
+   ========================================================================== */
+
+export const SHIRT_DESIGNS: Array<{ key: string; label: string; emoji: string }> = [
+  { key: "gamepad", label: "Controle", emoji: "🎮" },
+  { key: "star", label: "Estrela", emoji: "⭐" },
+  { key: "skull", label: "Caveira", emoji: "💀" },
+  { key: "heart", label: "Coração", emoji: "❤️" },
+  { key: "bolt", label: "Raio", emoji: "⚡" },
+  { key: "crown", label: "Coroa", emoji: "👑" },
+  { key: "fire", label: "Fogo", emoji: "🔥" },
+  { key: "sword", label: "Espada", emoji: "⚔️" },
+  { key: "trophy", label: "Platina", emoji: "🏆" },
+  { key: "none", label: "Lisa", emoji: "✨" },
+];
+
+export const BOTTOM_DESIGNS: Array<{ key: string; label: string; emoji: string }> = [
+  { key: "none", label: "Lisa", emoji: "✨" },
+  { key: "jeans", label: "Jeans", emoji: "👖" },
+  { key: "stripes", label: "Listras", emoji: "🏃" },
+  { key: "camo", label: "Camuflada", emoji: "🪖" },
+  { key: "cargo", label: "Cargo", emoji: "🎒" },
+  { key: "neon", label: "Cyber Neon", emoji: "⚡" },
+  { key: "stars", label: "Estrelas", emoji: "⭐" },
+  { key: "checker", label: "Xadrez", emoji: "🏁" },
+];
+
+/** Gera textura de tecido realista pra Calça ou Bermuda do bonequinho 3D! */
+export function drawBottomFabricToCanvas(
+  canvas: HTMLCanvasElement,
+  color: string,
+  design: string,
+  customImg: HTMLImageElement | null,
+) {
+  const W = 512;
+  const H = 512;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d")!;
+
+  ctx.fillStyle = color || "#1e293b";
+  ctx.fillRect(0, 0, W, H);
+
+  // Micro-trama de tecido + sombreamento natural
+  ctx.fillStyle = "rgba(255,255,255,0.035)";
+  for (let y = 0; y < H; y += 5) ctx.fillRect(0, y, W, 1);
+  const vShade = ctx.createLinearGradient(0, 0, 0, H);
+  vShade.addColorStop(0, "rgba(0,0,0,0.16)");
+  vShade.addColorStop(0.5, "rgba(255,255,255,0.04)");
+  vShade.addColorStop(1, "rgba(0,0,0,0.22)");
+  ctx.fillStyle = vShade;
+  ctx.fillRect(0, 0, W, H);
+
+  if (customImg && customImg.naturalWidth > 0) {
+    // Estampa centralizada na frente/lateral da perna
+    const sc = Math.min(200 / customImg.naturalWidth, 200 / customImg.naturalHeight);
+    const dw = customImg.naturalWidth * sc;
+    const dh = customImg.naturalHeight * sc;
+    ctx.drawImage(customImg, W * 0.5 - dw / 2, H * 0.45 - dh / 2, dw, dh);
+    return;
+  }
+
+  if (design === "jeans") {
+    ctx.strokeStyle = "rgba(255,255,255,0.08)";
+    ctx.lineWidth = 2;
+    for (let i = -H; i < W + H; i += 9) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i + H * 0.4, H);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = "#d97706";
+    ctx.lineWidth = 3;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.moveTo(W * 0.25, 0);
+    ctx.lineTo(W * 0.25, H);
+    ctx.moveTo(W * 0.75, 0);
+    ctx.lineTo(W * 0.75, H);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else if (design === "stripes") {
+    ctx.fillStyle = "rgba(255,255,255,0.88)";
+    for (const sx of [W * 0.24, W * 0.76]) {
+      ctx.fillRect(sx - 18, 0, 10, H);
+      ctx.fillRect(sx + 4, 0, 10, H);
+    }
+  } else if (design === "camo") {
+    const blobs = [
+      { x: 90, y: 100, r: 70, c: "rgba(34, 62, 34, 0.55)" },
+      { x: 260, y: 180, r: 85, c: "rgba(72, 62, 42, 0.52)" },
+      { x: 420, y: 110, r: 74, c: "rgba(20, 32, 22, 0.58)" },
+      { x: 160, y: 340, r: 82, c: "rgba(20, 32, 22, 0.55)" },
+      { x: 360, y: 370, r: 78, c: "rgba(52, 82, 48, 0.52)" },
+    ];
+    for (const b of blobs) {
+      ctx.fillStyle = b.c;
+      ctx.beginPath();
+      ctx.ellipse(b.x, b.y, b.r, b.r * 0.65, 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (design === "cargo") {
+    for (const sx of [W * 0.25, W * 0.75]) {
+      ctx.fillStyle = "rgba(0,0,0,0.22)";
+      ctx.beginPath();
+      ctx.roundRect(sx - 44, H * 0.34, 88, 108, 10);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,0.2)";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.fillStyle = "rgba(255,255,255,0.16)";
+      ctx.fillRect(sx - 44, H * 0.34, 88, 26);
+    }
+  } else if (design === "neon") {
+    ctx.strokeStyle = "#22d3ee";
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(W * 0.25, 0);
+    ctx.lineTo(W * 0.25, H);
+    ctx.moveTo(W * 0.75, 0);
+    ctx.lineTo(W * 0.75, H);
+    ctx.stroke();
+    ctx.strokeStyle = "#f472b6";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(0, H - 36);
+    ctx.lineTo(W, H - 36);
+    ctx.stroke();
+  } else if (design === "stars") {
+    ctx.font = "700 44px 'Segoe UI Emoji', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const [sx, sy] of [
+      [128, 128],
+      [384, 128],
+      [256, 256],
+      [128, 384],
+      [384, 384],
+    ] as const) {
+      ctx.fillText("⭐", sx, sy);
+    }
+  } else if (design === "checker") {
+    const cell = 64;
+    for (let y = 0; y < H; y += cell) {
+      for (let x = 0; x < W; x += cell) {
+        if (((x / cell + y / cell) | 0) % 2 === 0) {
+          ctx.fillStyle = "rgba(255,255,255,0.18)";
+          ctx.fillRect(x, y, cell, cell);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Gera uma textura cilíndrica realista de camiseta de algodão 360° (frente centralizada em u=0.5 / -Z!)
+ * com trama sutil de tecido, gola sombreada, costuras laterais, barra inferior e estampa integrada sem quadrado feio!
+ */
+export function drawShirtPrintToCanvas(
+  canvas: HTMLCanvasElement,
+  shirtColor: string,
+  design: string,
+  customImg: HTMLImageElement | null,
+) {
+  const W = 1024;
+  const H = 512;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d")!;
+
+  const baseCol = shirtColor || "#38bdf8";
+  ctx.fillStyle = baseCol;
+  ctx.fillRect(0, 0, W, H);
+
+  // Micro-trama realista de algodão + dobras sutis verticais de tecido
+  ctx.fillStyle = "rgba(255,255,255,0.035)";
+  for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 1);
+  ctx.fillStyle = "rgba(0,0,0,0.04)";
+  for (let x = 0; x < W; x += 6) ctx.fillRect(x, 0, 1, H);
+
+  // Sombreamento anatômico suave (iluminação no peito + sombra debaixo das axilas e na barra)
+  const vShade = ctx.createLinearGradient(0, 0, 0, H);
+  vShade.addColorStop(0, "rgba(0,0,0,0.16)");
+  vShade.addColorStop(0.14, "rgba(255,255,255,0.09)");
+  vShade.addColorStop(0.65, "rgba(0,0,0,0.02)");
+  vShade.addColorStop(0.92, "rgba(0,0,0,0.14)");
+  vShade.addColorStop(1, "rgba(0,0,0,0.28)");
+  ctx.fillStyle = vShade;
+  ctx.fillRect(0, 0, W, H);
+
+  // Costuras laterais sutis em u = 0.25 e u = 0.75 (debaixo dos braços!)
+  for (const sx of [W * 0.25, W * 0.75]) {
+    const seamG = ctx.createLinearGradient(sx - 28, 0, sx + 28, 0);
+    seamG.addColorStop(0, "rgba(0,0,0,0)");
+    seamG.addColorStop(0.5, "rgba(0,0,0,0.14)");
+    seamG.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = seamG;
+    ctx.fillRect(sx - 28, 0, 56, H);
+  }
+
+  // Costura dupla da barra inferior da camiseta
+  ctx.strokeStyle = "rgba(0,0,0,0.22)";
+  ctx.lineWidth = 2.5;
+  ctx.setLineDash([8, 5]);
+  ctx.beginPath();
+  ctx.moveTo(0, H - 24);
+  ctx.lineTo(W, H - 24);
+  ctx.moveTo(0, H - 16);
+  ctx.lineTo(W, H - 16);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Decote frontal sutil centralizado em u = 0.5 (x = 512)
+  ctx.fillStyle = "rgba(0,0,0,0.18)";
+  ctx.beginPath();
+  ctx.ellipse(W * 0.5, 6, 78, 30, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Estampa centralizada no peito (x = W * 0.5, y = H * 0.44) integrada direto no tecido!
+  const cx = W * 0.5;
+  const cy = H * 0.44;
+  if (customImg && customImg.naturalWidth > 0) {
+    const maxW = 220;
+    const maxH = 220;
+    const sc = Math.min(maxW / customImg.naturalWidth, maxH / customImg.naturalHeight);
+    const dw = customImg.naturalWidth * sc;
+    const dh = customImg.naturalHeight * sc;
+    ctx.save();
+    // Recorte arredondado elegante se for foto retangular
+    ctx.beginPath();
+    ctx.roundRect(cx - dw / 2, cy - dh / 2, dw, dh, 14);
+    ctx.clip();
+    ctx.drawImage(customImg, cx - dw / 2, cy - dh / 2, dw, dh);
+    ctx.restore();
+    return;
+  }
+
+  if (design === "none") return;
+
+  const found = SHIRT_DESIGNS.find((d) => d.key === design) ?? SHIRT_DESIGNS[0]!;
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.35)";
+  ctx.shadowBlur = 10;
+  ctx.shadowOffsetY = 4;
+  ctx.font = "700 132px 'Segoe UI Emoji', 'Apple Color Emoji', sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(found.emoji, cx, cy + 6);
+  ctx.restore();
+}
+
+/** Constrói um Espelho 3D de corpo inteiro com moldura de madeira, LED suave e superfície espelhada real! */
+export function buildMirror3D(
+  woodMatH: THREE.Material,
+  woodMatV: THREE.Material,
+): { root: THREE.Group; glassMesh: THREE.Mesh; glassMat: THREE.MeshBasicMaterial } {
+  const root = new THREE.Group();
+  const mirrorW = 0.72;
+  const mirrorH = 1.62;
+  const frameT = 0.055;
+  const frameD = 0.06;
+  const baseY = 0.14;
+
+  // Moldura de madeira (4 barras + fundo fechado!)
+  const topBar = new THREE.Mesh(
+    new THREE.BoxGeometry(mirrorW + frameT * 2, frameT, frameD),
+    woodMatH,
+  );
+  topBar.position.set(0, baseY + mirrorH + frameT / 2, 0);
+  topBar.castShadow = true;
+  root.add(topBar);
+
+  const botBar = new THREE.Mesh(
+    new THREE.BoxGeometry(mirrorW + frameT * 2, frameT, frameD),
+    woodMatH,
+  );
+  botBar.position.set(0, baseY - frameT / 2, 0);
+  botBar.castShadow = true;
+  root.add(botBar);
+
+  for (const sx of [-1, 1]) {
+    const side = new THREE.Mesh(new THREE.BoxGeometry(frameT, mirrorH, frameD), woodMatV);
+    side.position.set(sx * (mirrorW / 2 + frameT / 2), baseY + mirrorH / 2, 0);
+    side.castShadow = true;
+    root.add(side);
+  }
+
+  // Fundo escuro + pezinhos de apoio
+  const backPanel = new THREE.Mesh(
+    new THREE.BoxGeometry(mirrorW + frameT, mirrorH + frameT, 0.02),
+    new THREE.MeshStandardMaterial({ color: 0x181622, roughness: 0.8 }),
+  );
+  backPanel.position.set(0, baseY + mirrorH / 2, -frameD / 2 + 0.008);
+  root.add(backPanel);
+
+  const standMat = new THREE.MeshStandardMaterial({
+    color: 0x1c1e28,
+    roughness: 0.35,
+    metalness: 0.65,
+  });
+  for (const sx of [-0.32, 0.32]) {
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.04, 0.22), standMat);
+    foot.position.set(sx, 0.02, 0.02);
+    foot.castShadow = true;
+    root.add(foot);
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, 0.04), standMat);
+    post.position.set(sx, 0.08, 0);
+    root.add(post);
+  }
+
+  // LED discreto branco quente nas bordas internas da moldura (visual de espelho camarim gamer!)
+  const ledMat = new THREE.MeshBasicMaterial({ color: 0xfff3d6 });
+  for (const sx of [-1, 1]) {
+    const ledV = new THREE.Mesh(new THREE.BoxGeometry(0.009, mirrorH - 0.04, 0.01), ledMat);
+    ledV.position.set(sx * (mirrorW / 2 - 0.008), baseY + mirrorH / 2, frameD / 2 - 0.004);
+    root.add(ledV);
+  }
+  const ledTop = new THREE.Mesh(new THREE.BoxGeometry(mirrorW - 0.04, 0.009, 0.01), ledMat);
+  ledTop.position.set(0, baseY + mirrorH - 0.008, frameD / 2 - 0.004);
+  root.add(ledTop);
+
+  // Superfície refletora (+Z local, onde a câmera de reflexo renderiza em tempo real!)
+  const glassMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+  });
+  const glassMesh = new THREE.Mesh(new THREE.PlaneGeometry(mirrorW, mirrorH), glassMat);
+  glassMesh.position.set(0, baseY + mirrorH / 2, frameD / 2 - 0.008);
+  glassMesh.userData.mirrorGlass = true;
+  root.add(glassMesh);
+
+  return { root, glassMesh, glassMat };
+}
+
+/** Constrói um pequeno Guarda-Roupas 3D de madeira escura com duas portas e puxadores dourados! */
+export function buildWardrobe3D(woodMatH: THREE.Material, woodMatV: THREE.Material): THREE.Group {
+  const group = new THREE.Group();
+  const w = 0.92;
+  const h = 1.84;
+  const d = 0.48;
+
+  // Corpo principal do guarda-roupas
+  const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), woodMatV);
+  body.position.set(0, h / 2, 0);
+  body.castShadow = true;
+  body.receiveShadow = true;
+  group.add(body);
+
+  // Rodapé + cornija superior elegantes
+  const basePlinth = new THREE.Mesh(new THREE.BoxGeometry(w + 0.03, 0.08, d + 0.03), woodMatH);
+  basePlinth.position.set(0, 0.04, 0.01);
+  group.add(basePlinth);
+
+  const topCrown = new THREE.Mesh(new THREE.BoxGeometry(w + 0.05, 0.06, d + 0.05), woodMatH);
+  topCrown.position.set(0, h + 0.02, 0.01);
+  topCrown.castShadow = true;
+  group.add(topCrown);
+
+  // Duas portas com moldura em relevo na frente (+Z)
+  const doorPanelMat = new THREE.MeshStandardMaterial({
+    color: 0x2c180e,
+    roughness: 0.48,
+    metalness: 0.06,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xe6bf68,
+    roughness: 0.25,
+    metalness: 0.85,
+  });
+  for (const sx of [-1, 1]) {
+    const door = new THREE.Mesh(new THREE.BoxGeometry(w / 2 - 0.035, h - 0.2, 0.022), doorPanelMat);
+    door.position.set(sx * (w / 4), h / 2 + 0.02, d / 2 + 0.01);
+    door.castShadow = true;
+    group.add(door);
+
+    // Puxador vertical dourado
+    const handle = new THREE.Mesh(new THREE.CapsuleGeometry(0.008, 0.14, 4, 8), brassMat);
+    handle.position.set(sx * 0.048, h * 0.52, d / 2 + 0.034);
+    group.add(handle);
+  }
+
+  // Plaquinha discreta com ícone de camisa no topo pra indicar que é clicável!
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 96;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "rgba(18, 16, 28, 0.88)";
+  ctx.beginPath();
+  ctx.roundRect(8, 8, 240, 80, 18);
+  ctx.fill();
+  ctx.strokeStyle = "#f59e0b";
+  ctx.lineWidth = 4;
+  ctx.stroke();
+  ctx.fillStyle = "#fde68a";
+  ctx.font = "800 28px 'Segoe UI Emoji', 'Segoe UI', sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("👕 ROUPAS", 128, 50);
+  const badgeTex = new THREE.CanvasTexture(c);
+  badgeTex.colorSpace = THREE.SRGBColorSpace;
+  const badge = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.36, 0.135),
+    new THREE.MeshBasicMaterial({ map: badgeTex, transparent: true }),
+  );
+  badge.position.set(0, h - 0.18, d / 2 + 0.028);
+  group.add(badge);
+
+  return group;
 }

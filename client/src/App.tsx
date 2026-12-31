@@ -10,6 +10,8 @@ import {
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowLeft,
+  Bell,
   BookOpen,
   CalendarDays,
   Car,
@@ -21,10 +23,12 @@ import {
   Crosshair,
   Crown,
   Disc3,
+  Eye,
   FlipHorizontal2,
   Gamepad2,
   Gem,
   Ghost,
+  Gift,
   Globe,
   Hand,
   ImagePlus,
@@ -51,6 +55,7 @@ import {
   Trash2,
   TreePine,
   Trophy,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -82,7 +87,10 @@ import {
 } from "./mediaConfig";
 import { GenreBadgeIcon, PlatformConsoleArt } from "./dashboardVisuals";
 import { GameRoomBackdrop } from "./GameRoomBackdrop";
+import { subscribeSocialNotifications } from "./roomMultiplayer";
 import { RoomShelf3D } from "./RoomShelf3D";
+import { FriendsSocialModal, ProfileAvatar, ProfileEditModal } from "./SocialModals";
+import type { RoomInviteEntry, UserProfile } from "./supabaseApi";
 
 import cover007 from "./assets/covers/007.jpg";
 import coverAcOrigins from "./assets/covers/ac-origins.jpg";
@@ -2569,9 +2577,79 @@ export function App({
   onSignOut?: () => void;
 } = {}) {
   const queryClient = useQueryClient();
+
+  // Perfil próprio, amigos, convites ao vivo e modo visitante (somente leitura!)
+  const [visitingProfile, setVisitingProfile] = useState<UserProfile | null>(null);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [friendsModalOpen, setFriendsModalOpen] = useState(false);
+  const [friendsModalTab, setFriendsModalTab] = useState<"friends" | "requests" | "search">(
+    "friends",
+  );
+  const isVisiting = visitingProfile !== null;
+
+  const myProfileQuery = useQuery({
+    queryKey: ["my-profile"],
+    queryFn: () => api.getMyProfile(),
+  });
+  const myProfile = myProfileQuery.data ?? null;
+
+  const friendsQuery = useQuery({
+    queryKey: ["friends"],
+    queryFn: () => api.listFriends(),
+  });
+  const friendsList = friendsQuery.data?.friends ?? [];
+  const incomingRequests = friendsQuery.data?.incoming ?? [];
+  const outgoingRequests = friendsQuery.data?.outgoing ?? [];
+
+  const invitesQuery = useQuery({
+    queryKey: ["room-invites"],
+    queryFn: () => api.listIncomingRoomInvites(),
+    refetchInterval: 25000,
+  });
+  const incomingInvites = invitesQuery.data ?? [];
+
+  const giftsQuery = useQuery({
+    queryKey: ["unopened-gifts"],
+    queryFn: () => api.listUnopenedGifts(),
+    refetchInterval: 25000,
+  });
+  const unopenedGifts = giftsQuery.data ?? [];
+
+  const clothingGiftsQuery = useQuery({
+    queryKey: ["unclaimed-clothing-gifts"],
+    queryFn: () => api.listUnclaimedClothingGifts(),
+    refetchInterval: 25000,
+  });
+  const unclaimedClothingGifts = clothingGiftsQuery.data ?? [];
+
+  const totalPendingDoorGifts = unopenedGifts.length + unclaimedClothingGifts.length;
+  const firstDoorGiftSender =
+    unopenedGifts[0]?.senderProfile ?? unclaimedClothingGifts[0]?.senderProfile ?? null;
+  const socialBadgeCount = incomingRequests.length + incomingInvites.length;
+
+  useEffect(() => {
+    if (!myProfile?.userId) return;
+    return subscribeSocialNotifications(myProfile.userId, {
+      onInviteChange: () => {
+        void queryClient.invalidateQueries({ queryKey: ["room-invites"] });
+      },
+      onFriendshipChange: () => {
+        void queryClient.invalidateQueries({ queryKey: ["friends"] });
+      },
+      onGiftChange: () => {
+        void queryClient.invalidateQueries({ queryKey: ["unopened-gifts"] });
+      },
+      onClothingGiftChange: () => {
+        void queryClient.invalidateQueries({ queryKey: ["unclaimed-clothing-gifts"] });
+        setNotice("🎁 Um amigo enviou uma roupa de presente! Entre no seu Quarto 3D e olhe atrás da porta!");
+      },
+    });
+  }, [myProfile?.userId, queryClient]);
+
   const gamesQuery = useQuery({
-    queryKey: ["games"],
-    queryFn: () => api.listGames({}),
+    queryKey: ["games", visitingProfile?.userId ?? "me"],
+    queryFn: () =>
+      api.listGames(visitingProfile ? { userId: visitingProfile.userId } : {}),
   });
   const games = useMemo(() => gamesQuery.data?.games ?? [], [gamesQuery.data]);
 
@@ -2594,7 +2672,41 @@ export function App({
     setFilterReleaseYear("");
   }, [section]);
 
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["games"] });
+  const invalidate = () =>
+    queryClient.invalidateQueries({
+      queryKey: ["games", visitingProfile?.userId ?? "me"],
+    });
+
+  function enterFriendProfile(profile: UserProfile) {
+    setVisitingProfile(profile);
+    setSelectedId(null);
+    setFormGame(null);
+    setQuery("");
+    clearShelfFilters();
+    setTab("dashboard");
+  }
+
+  function enterFriendRoom3D(profile: UserProfile) {
+    setVisitingProfile(profile);
+    setSelectedId(null);
+    setFormGame(null);
+    setTab("quarto");
+  }
+
+  function acceptRoomInvite(invite: RoomInviteEntry) {
+    void api.dismissRoomInvite(invite.id).finally(() => {
+      void queryClient.invalidateQueries({ queryKey: ["room-invites"] });
+    });
+    enterFriendRoom3D(invite.hostProfile);
+    setNotice(`Você entrou no Quarto 3D de @${invite.hostProfile.username}!`);
+  }
+
+  function exitVisiting() {
+    setVisitingProfile(null);
+    setSelectedId(null);
+    setQuery("");
+    clearShelfFilters();
+  }
 
   const deleteGame = useMutation({
     mutationFn: (id: number) => api.deleteGame({ id }),
@@ -2749,39 +2861,187 @@ export function App({
     <div className="relative min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <GameRoomBackdrop />
       <div className="relative z-10">
+      {/* Alerta ao vivo quando um amigo enviou um PRESENTE (Action Figure ou Roupa — só abre lá no Quarto 3D atrás da porta!) */}
+      {!isVisiting && totalPendingDoorGifts > 0 && firstDoorGiftSender && tab !== "quarto" && (
+        <div className="mx-auto max-w-5xl px-4 pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-gradient-to-r from-red-600/90 via-rose-600/90 to-amber-600/90 px-4 py-2.5 text-white shadow-lg ring-2 ring-[#fbbf24]/70 backdrop-blur">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Gift size={18} className="shrink-0 animate-bounce text-[#fef08a]" />
+              <div className="min-w-0">
+                <p className="truncate text-xs font-extrabold sm:text-sm">
+                  🎁 {firstDoorGiftSender.displayName} (@{firstDoorGiftSender.username}) te enviou um presente!
+                </p>
+                <p className="truncate text-[11px] text-white/90">
+                  Entre no seu Quarto 3D e olhe atrás da porta pra abrir!
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab("quarto")}
+              className="rounded-full bg-[#fef08a] px-3.5 py-1.5 text-xs font-extrabold text-[#141a38] shadow"
+            >
+              Ir pro meu Quarto 3D
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Banner ao vivo quando um amigo convida pro Quarto 3D dele! */}
+      {incomingInvites.length > 0 &&
+        !(isVisiting && tab === "quarto" && visitingProfile?.userId === incomingInvites[0]?.hostUserId) && (
+          <div className="mx-auto max-w-5xl px-4 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-gradient-to-r from-purple-600/90 to-indigo-600/90 px-4 py-2.5 text-white shadow-lg ring-1 ring-purple-300/40 backdrop-blur">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Bell size={16} className="shrink-0 animate-bounce text-[#ffd166]" />
+                <ProfileAvatar profile={incomingInvites[0]!.hostProfile} size="sm" />
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-extrabold sm:text-sm">
+                    {incomingInvites[0]!.hostProfile.displayName} (@
+                    {incomingInvites[0]!.hostProfile.username}) te convidou pro Quarto 3D!
+                  </p>
+                  <p className="truncate text-[11px] text-white/80">
+                    {incomingInvites[0]!.message || "Entre agora pra explorar o quarto juntos em tempo real!"}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => acceptRoomInvite(incomingInvites[0]!)}
+                  className="rounded-full bg-[#ffb627] px-3.5 py-1.5 text-xs font-extrabold text-[#141a38] shadow"
+                >
+                  Entrar no Quarto 3D
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void api.dismissRoomInvite(incomingInvites[0]!.id).finally(() => {
+                      void queryClient.invalidateQueries({ queryKey: ["room-invites"] });
+                    });
+                  }}
+                  aria-label="Dispensar convite"
+                  className="rounded-full bg-white/15 p-1.5 text-white/85 hover:bg-white/25"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
       {/* Resumo da coleção */}
       <header className="pt-safe">
         <div className="mx-auto max-w-5xl px-4 pt-5">
-          <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#1b2450] via-[#232c63] to-[#3b2a6e] px-5 py-6 text-white shadow-lg">
+          <div
+            className={`relative overflow-hidden rounded-3xl px-5 py-6 text-white shadow-lg ${
+              isVisiting
+                ? "bg-gradient-to-br from-[#142d4c] via-[#1c3963] to-[#2e2664] ring-2 ring-sky-400/50"
+                : "bg-gradient-to-br from-[#1b2450] via-[#232c63] to-[#3b2a6e]"
+            }`}
+          >
             <div
               aria-hidden
               className="absolute -top-10 -right-6 opacity-15"
             >
               <Gamepad2 size={170} />
             </div>
-            <div className="relative z-10 flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-white/75">
-                  Zerados, rezerados, platinados e infinitos
-                </p>
-                <h1 className="font-[family-name:var(--font-display)] mt-1 text-3xl font-extrabold tracking-tight">
-                  Minha coleção
-                </h1>
+            <div className="relative z-10 flex flex-wrap items-start justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                {isVisiting ? (
+                  <>
+                    <ProfileAvatar profile={visitingProfile} size="md" />
+                    <div className="min-w-0">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-sky-400/20 px-2.5 py-0.5 text-[10px] font-extrabold tracking-wide text-sky-200 uppercase ring-1 ring-sky-300/40">
+                        <Eye size={11} /> Visitando perfil (somente leitura)
+                      </span>
+                      <h1 className="font-[family-name:var(--font-display)] mt-1 truncate text-2xl font-extrabold tracking-tight sm:text-3xl">
+                        {visitingProfile.displayName}
+                      </h1>
+                      <p className="text-xs font-semibold text-white/70">
+                        @{visitingProfile.username}
+                      </p>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setProfileModalOpen(true)}
+                      title="Editar foto, nome e @usuario do seu perfil"
+                      className="group flex min-w-0 items-center gap-3 rounded-2xl pr-2 text-left transition hover:bg-white/8"
+                    >
+                      <ProfileAvatar profile={myProfile} size="md" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-white/75">
+                          {myProfile
+                            ? `@${myProfile.username} · Editar perfil`
+                            : "Zerados, rezerados, platinados e infinitos"}
+                        </p>
+                        <h1 className="font-[family-name:var(--font-display)] mt-0.5 truncate text-2xl font-extrabold tracking-tight sm:text-3xl">
+                          {myProfile ? myProfile.displayName : "Minha coleção"}
+                        </h1>
+                      </div>
+                    </button>
+                  </>
+                )}
               </div>
-              {onSignOut && (
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {isVisiting && (
+                  <button
+                    type="button"
+                    onClick={exitVisiting}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#ffb627] px-3.5 py-1.5 text-xs font-extrabold text-[#141a38] shadow"
+                  >
+                    <ArrowLeft size={14} /> Voltar pro meu perfil
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  onClick={onSignOut}
-                  title={userEmail ? `Conectado como ${userEmail}` : "Sair da conta"}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/12 px-3 py-1.5 text-xs font-bold text-white/95 ring-1 ring-white/20 backdrop-blur transition hover:bg-white/20"
+                  onClick={() => {
+                    setFriendsModalTab(socialBadgeCount > 0 ? "requests" : "friends");
+                    setFriendsModalOpen(true);
+                  }}
+                  className="relative inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/12 px-3 py-1.5 text-xs font-bold text-white/95 ring-1 ring-white/20 backdrop-blur transition hover:bg-white/20"
                 >
-                  <LogOut size={14} />
-                  <span>Sair</span>
+                  <Users size={14} />
+                  <span>Amigos</span>
+                  {socialBadgeCount > 0 && (
+                    <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] leading-none font-black text-white">
+                      {socialBadgeCount}
+                    </span>
+                  )}
                 </button>
-              )}
+
+                {!isVisiting && myProfile && (
+                  <button
+                    type="button"
+                    onClick={() => setProfileModalOpen(true)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white/90 ring-1 ring-white/15 backdrop-blur transition hover:bg-white/20"
+                    title="Editar meu perfil"
+                  >
+                    <Pencil size={12} />
+                    <span className="hidden sm:inline">Perfil</span>
+                  </button>
+                )}
+
+                {onSignOut && !isVisiting && (
+                  <button
+                    type="button"
+                    onClick={onSignOut}
+                    title={userEmail ? `Conectado como ${userEmail}` : "Sair da conta"}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/12 px-3 py-1.5 text-xs font-bold text-white/95 ring-1 ring-white/20 backdrop-blur transition hover:bg-white/20"
+                  >
+                    <LogOut size={14} />
+                    <span>Sair</span>
+                  </button>
+                )}
+              </div>
             </div>
-            {userEmail && (
-              <p className="relative z-10 mt-1 truncate text-xs text-white/60">
+            {!isVisiting && userEmail && (
+              <p className="relative z-10 mt-1.5 truncate text-xs text-white/60">
                 Sincronizado na nuvem · {userEmail}
               </p>
             )}
@@ -2932,9 +3192,31 @@ export function App({
           )
         ) : tab === "quarto" ? (
           <RoomShelf3D
+            key={visitingProfile?.userId ?? "my-room"}
             games={games}
             coverOf={coverSrc}
             backCoverOf={backCoverSrc}
+            roomOwnerUserId={visitingProfile?.userId ?? myProfile?.userId ?? null}
+            roomOwnerProfile={visitingProfile ?? myProfile}
+            myProfile={myProfile}
+            readOnly={isVisiting}
+            friends={friendsList}
+            unopenedGifts={isVisiting ? [] : unopenedGifts}
+            unclaimedClothingGifts={isVisiting ? [] : unclaimedClothingGifts}
+            onGiftsChanged={() => {
+              void queryClient.invalidateQueries({ queryKey: ["unopened-gifts"] });
+            }}
+            onClothingGiftsChanged={() => {
+              void queryClient.invalidateQueries({ queryKey: ["unclaimed-clothing-gifts"] });
+            }}
+            onProfileUpdated={(updated) => {
+              queryClient.setQueryData(["my-profile"], updated);
+            }}
+            onOpenInviteFriends={() => {
+              setFriendsModalTab("friends");
+              setFriendsModalOpen(true);
+            }}
+            onExitVisit={exitVisiting}
           />
         ) : (
           <>
@@ -3132,7 +3414,7 @@ export function App({
               >
                 <X size={17} /> Limpar busca e filtros
               </button>
-            ) : (
+            ) : !isVisiting ? (
               <button
                 type="button"
                 onClick={() => setFormGame("new")}
@@ -3141,7 +3423,7 @@ export function App({
               >
                 <Plus size={19} /> Adicionar jogo
               </button>
-            )}
+            ) : null}
           </div>
         ) : (
           <ul className="mt-4 grid grid-cols-2 items-start gap-x-4 gap-y-6 sm:grid-cols-3 lg:grid-cols-4">
@@ -3181,14 +3463,16 @@ export function App({
       </main>
       </div>
 
-      {/* Botão de adicionar */}
-      <button
-        type="button"
-        onClick={() => setFormGame("new")}
-        className="fixed right-4 bottom-safe-offset-4 z-30 inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-3.5 font-bold text-[var(--on-accent)] shadow-xl transition active:scale-95"
-      >
-        <Plus size={20} /> Adicionar jogo
-      </button>
+      {/* Botão de adicionar (oculto ao visitar o perfil de um amigo!) */}
+      {!isVisiting && (
+        <button
+          type="button"
+          onClick={() => setFormGame("new")}
+          className="fixed right-4 bottom-safe-offset-4 z-30 inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-3.5 font-bold text-[var(--on-accent)] shadow-xl transition active:scale-95"
+        >
+          <Plus size={20} /> Adicionar jogo
+        </button>
+      )}
 
       {notice && (
         <div
@@ -3224,10 +3508,11 @@ export function App({
           }}
           onDelete={() => deleteGame.mutate(selected.id)}
           deleting={deleteGame.isPending}
+          readOnly={isVisiting}
         />
       )}
 
-      {formGame && (
+      {!isVisiting && formGame && (
         <GameForm
           key={formGame === "new" ? `new-${section}` : `edit-${formGame.id}`}
           game={formGame === "new" ? null : formGame}
@@ -3239,6 +3524,37 @@ export function App({
             setNotice(msg);
             invalidate();
           }}
+        />
+      )}
+
+      {profileModalOpen && myProfile && (
+        <ProfileEditModal
+          profile={myProfile}
+          onClose={() => setProfileModalOpen(false)}
+          onSaved={(updated) => {
+            queryClient.setQueryData(["my-profile"], updated);
+            setNotice(`Perfil atualizado: ${updated.displayName} (@${updated.username})!`);
+          }}
+        />
+      )}
+
+      {friendsModalOpen && (
+        <FriendsSocialModal
+          myProfile={myProfile}
+          friends={friendsList}
+          incoming={incomingRequests}
+          outgoing={outgoingRequests}
+          invites={incomingInvites}
+          initialTab={friendsModalTab}
+          onClose={() => setFriendsModalOpen(false)}
+          onRefresh={() => {
+            void queryClient.invalidateQueries({ queryKey: ["friends"] });
+            void queryClient.invalidateQueries({ queryKey: ["room-invites"] });
+          }}
+          onVisitProfile={enterFriendProfile}
+          onVisitRoom3D={enterFriendRoom3D}
+          onAcceptInvite={acceptRoomInvite}
+          onNotify={(msg) => setNotice(msg)}
         />
       )}
     </div>
@@ -6054,6 +6370,7 @@ function DetailSheet({
   onEdit,
   onDelete,
   deleting,
+  readOnly = false,
 }: {
   game: Game;
   /** Posição na navegação anterior/próximo (1-based) e total. */
@@ -6069,6 +6386,7 @@ function DetailSheet({
   onEdit: () => void;
   onDelete: () => void;
   deleting: boolean;
+  readOnly?: boolean;
 }) {
   const [confirming, setConfirming] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -6339,6 +6657,7 @@ function DetailSheet({
         ))}
       </dl>
 
+      {!readOnly ? (
       <div className="flex gap-2 px-5 pt-2 pb-6">
         <button
           type="button"
@@ -6375,6 +6694,11 @@ function DetailSheet({
           </button>
         )}
       </div>
+      ) : (
+        <div className="px-5 pt-2 pb-6 text-center text-xs font-semibold text-[var(--dim)]">
+          Visualizando a coleção de um amigo (somente leitura)
+        </div>
+      )}
       </div>
     </Sheet>
   );

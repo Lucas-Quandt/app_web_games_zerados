@@ -63,7 +63,23 @@ export interface BookcaseUnit {
   /** Quantidade de prateleiras (4 .. 6). */
   shelfCount: number;
   style: BookcaseStyleKey;
+  /** Cor personalizada individual pra essa estante (opcional — permite cada estante ter uma cor!). */
+  customColor?: string | null;
+  /** Cor individual da fita LED dessa estante (ex.: "#ffb627" ou "#a855f7"; null = segue o LED geral). */
+  ledColor?: string | null;
 }
+
+export const BOOKCASE_COLOR_SWATCHES: Array<{ label: string; color: string | null }> = [
+  { label: "Padrão do estilo", color: null },
+  { label: "Azul Gamer", color: "#1d4ed8" },
+  { label: "Roxo Neon", color: "#6d28d9" },
+  { label: "Vermelho Rubi", color: "#b91c1c" },
+  { label: "Verde Esmeralda", color: "#047857" },
+  { label: "Rosa Chiclete", color: "#be185d" },
+  { label: "Amarelo Ouro", color: "#b45309" },
+  { label: "Ciano Tech", color: "#0e7490" },
+  { label: "Cinza Grafite", color: "#334155" },
+];
 
 export function getBookcaseCenterX(bookcaseIndex: number): number {
   if (bookcaseIndex === 1) return BOOKCASE_STEP_X;
@@ -139,7 +155,7 @@ function obbOverlap2D(
   return true;
 }
 
-export type MovableFurnitureId = "bed" | "nightstand" | "desk" | "chair";
+export type MovableFurnitureId = "bed" | "nightstand" | "desk" | "chair" | "wardrobe" | "mirror";
 
 export interface FurnitureTransform {
   x: number;
@@ -186,6 +202,20 @@ export const FURNITURE_SPECS: Record<MovableFurnitureId, FurnitureSpec> = {
     hd: 0.34,
     defaultPos: { x: 4.18, z: 3.24, rotY: Math.PI / 2 - 0.18 },
   },
+  wardrobe: {
+    id: "wardrobe",
+    label: "Guarda-roupas",
+    hw: 0.48,
+    hd: 0.27,
+    defaultPos: { x: -5.24, z: 1.15, rotY: Math.PI / 2 },
+  },
+  mirror: {
+    id: "mirror",
+    label: "Espelho 3D",
+    hw: 0.42,
+    hd: 0.14,
+    defaultPos: { x: 0.85, z: 5.92, rotY: Math.PI },
+  },
 };
 
 export function createDefaultFurnitureLayout(): RoomFurnitureLayout {
@@ -194,6 +224,8 @@ export function createDefaultFurnitureLayout(): RoomFurnitureLayout {
     nightstand: { ...FURNITURE_SPECS.nightstand.defaultPos },
     desk: { ...FURNITURE_SPECS.desk.defaultPos },
     chair: { ...FURNITURE_SPECS.chair.defaultPos },
+    wardrobe: { ...FURNITURE_SPECS.wardrobe.defaultPos },
+    mirror: { ...FURNITURE_SPECS.mirror.defaultPos },
   };
 }
 
@@ -241,8 +273,8 @@ export function checkRoomItemCollision(
     return { blocked: true, reason: "Área de abertura da porta" };
   }
 
-  // Colisão com móveis do quarto (cama, criado-mudo, mesa, cadeira)
-  for (const fid of ["bed", "nightstand", "desk", "chair"] as MovableFurnitureId[]) {
+  // Colisão com móveis do quarto (cama, criado-mudo, mesa, cadeira, guarda-roupas, espelho)
+  for (const fid of ["bed", "nightstand", "desk", "chair", "wardrobe", "mirror"] as MovableFurnitureId[]) {
     if (candidate.kind === "furniture" && candidate.furnitureId === fid) continue;
     const fPos = furniture[fid];
     const spec = FURNITURE_SPECS[fid];
@@ -339,6 +371,8 @@ export interface RoomPlacement {
   flat: boolean;
   /** Nível de empilhamento quando deitada (0 = tábua, 1 = em cima de outra, etc.). */
   stackLevel: number;
+  /** Posição 3D livre fora da estante (ex.: Mesa do PC, Prateleira Avulsa, Criado-mudo, Topo de estante!). */
+  freePos?: { x: number; y: number; z: number } | null;
   source: "collection" | "wishlist";
   gameId?: number;
   wishlistId?: string;
@@ -450,6 +484,11 @@ export interface ActionFigureItem {
   z: number;
   rotY: number;
   scale: number;
+  /** Se true, foi recebido de presente de um amigo (tamanho original bloqueado + gravação embaixo do pedestal!). */
+  isGift?: boolean;
+  giftedBy?: string | null;
+  giftedByName?: string | null;
+  giftedAt?: string | null;
   parts?: ActionFigurePart3D[];
 }
 
@@ -471,6 +510,80 @@ export function createDefaultAgumonFigure(): ActionFigureItem {
   };
 }
 
+export type RoomWallStyleKey =
+  | "dark-slate"
+  | "brick-dark"
+  | "wood-slats"
+  | "hex-cyber"
+  | "starry-night"
+  | "concrete-loft"
+  | "cream-cozy"
+  | "custom";
+
+export interface RoomWallStyleSpec {
+  key: RoomWallStyleKey;
+  label: string;
+  swatch: string;
+  accent: string;
+}
+
+export const ROOM_WALL_STYLES: RoomWallStyleSpec[] = [
+  { key: "dark-slate", label: "Escuro gamer", swatch: "#15131f", accent: "#252038" },
+  { key: "brick-dark", label: "Tijolinho loft", swatch: "#261b1c", accent: "#422b2b" },
+  { key: "wood-slats", label: "Ripado madeira", swatch: "#3d2616", accent: "#6e472a" },
+  { key: "hex-cyber", label: "Hexágono cyber", swatch: "#10192b", accent: "#22d3ee" },
+  { key: "starry-night", label: "Noite estrelada", swatch: "#0c1228", accent: "#818cf8" },
+  { key: "concrete-loft", label: "Cimento queimado", swatch: "#353944", accent: "#525866" },
+  { key: "cream-cozy", label: "Off-white clean", swatch: "#dcd6ca", accent: "#bfb6a4" },
+];
+
+export interface WallShelfItem {
+  id: string;
+  wall: Exclude<RoomWallId, "door">;
+  /** Coordenada horizontal ao longo da parede. */
+  u: number;
+  /** Altura da prateleira avulsa na parede (metros). */
+  y: number;
+  /** Largura em metros (0.60 .. 1.90). */
+  width: number;
+  style: BookcaseStyleKey;
+  lit: boolean;
+}
+
+export interface ShelfSticker {
+  id: string;
+  /** Se colado livremente em QUALQUER superfície 3D (fundo da estante, tábua, mesa, cadeira, guarda-roupas, parede...). */
+  freePos?: { x: number; y: number; z: number } | null;
+  freeNormal?: { x: number; y: number; z: number } | null;
+  /** Se colado numa parede/porta livre (ao arrastar pra qualquer lugar!), usa wall; senão usa bookcase + face! */
+  wall?: RoomWallId | null;
+  bookcase: number;
+  /** Em qual face da estante o adesivo está colado! */
+  face: "left" | "right" | "back" | "front";
+  /** Posição horizontal (na parede em metros, ou relativa na face da estante). */
+  u: number;
+  /** Altura em metros (0.15 .. 2.7). */
+  y: number;
+  /** Tamanho em metros (0.10 .. 0.36). */
+  size: number;
+  /** Rotação leve do adesivo em radianos. */
+  rotZ: number;
+  label: string;
+  imageUrl?: string | null;
+  preset?: string | null;
+}
+
+export const STICKER_PRESETS: Array<{ key: string; label: string; emoji: string; bg: string; accent: string }> = [
+  { key: "gamepad", label: "Gamer Pro", emoji: "🎮", bg: "#1d4ed8", accent: "#38bdf8" },
+  { key: "star5", label: "5 Estrelas", emoji: "⭐", bg: "#b45309", accent: "#fde047" },
+  { key: "trophy", label: "Platina", emoji: "🏆", bg: "#6d28d9", accent: "#c4b5fd" },
+  { key: "heart", label: "Vida Extra", emoji: "❤️", bg: "#be123c", accent: "#fda4af" },
+  { key: "bolt", label: "Turbo RGB", emoji: "⚡", bg: "#0f766e", accent: "#5eead4" },
+  { key: "fire", label: "Boss Fight", emoji: "🔥", bg: "#c2410c", accent: "#fdba74" },
+  { key: "skull", label: "Survival", emoji: "💀", bg: "#1e293b", accent: "#cbd5e1" },
+  { key: "crown", label: "Zerado 100%", emoji: "👑", bg: "#854d0e", accent: "#fef08a" },
+];
+
 export type MobileQualityMode = "auto" | "low" | "medium" | "high";
 
 export interface RoomState {
@@ -490,6 +603,13 @@ export interface RoomState {
   actionFigures: ActionFigureItem[];
   /** Posições e rotações livres dos móveis do quarto (cama, criado-mudo, mesa do PC, cadeira gamer!). */
   furniture: RoomFurnitureLayout;
+  /** Estilo ou foto do papel de parede das paredes do quarto 3D! */
+  roomWallStyle: RoomWallStyleKey;
+  roomWallCustomUrl: string | null;
+  /** Prateleiras avulsas flutuantes presas direto nas paredes! */
+  wallShelves: WallShelfItem[];
+  /** Adesivos personalizados colados nas estantes! */
+  shelfStickers: ShelfSticker[];
   /** Brilho geral da iluminação do quarto (0 .. 100). */
   roomBrightness: number;
   /** Intensidade das fitas LED da estante (0 .. 100). */
@@ -582,6 +702,7 @@ export function normalizeRoomState(
           Math.min(MAX_SHELF_COUNT, b.shelfCount ?? legacyShelfCount),
         ),
         style: BOOKCASE_STYLES.some((s) => s.key === b.style) ? b.style : "dark-walnut",
+        customColor: typeof b.customColor === "string" ? b.customColor : null,
       }));
     } else {
       bookcases = Array.from({ length: legacyBcCount }, (_, i) =>
@@ -623,6 +744,28 @@ export function normalizeRoomState(
               rotY: Number.isFinite(rawFurn.chair.rotY) ? rawFurn.chair.rotY : defFurn.chair.rotY,
             }
           : defFurn.chair,
+      wardrobe:
+        rawFurn?.wardrobe &&
+        Number.isFinite(rawFurn.wardrobe.x) &&
+        Number.isFinite(rawFurn.wardrobe.z)
+          ? {
+              x: rawFurn.wardrobe.x,
+              z: rawFurn.wardrobe.z,
+              rotY: Number.isFinite(rawFurn.wardrobe.rotY)
+                ? rawFurn.wardrobe.rotY
+                : defFurn.wardrobe.rotY,
+            }
+          : defFurn.wardrobe,
+      mirror:
+        rawFurn?.mirror &&
+        typeof rawFurn.mirror.x === "number" &&
+        typeof rawFurn.mirror.z === "number"
+          ? {
+              x: rawFurn.mirror.x,
+              z: rawFurn.mirror.z,
+              rotY: typeof rawFurn.mirror.rotY === "number" ? rawFurn.mirror.rotY : defFurn.mirror.rotY,
+            }
+          : defFurn.mirror,
     };
 
     const parsedQuality: MobileQualityMode =
@@ -652,6 +795,16 @@ export function normalizeRoomState(
       wallPosters: Array.isArray(parsed.wallPosters) ? parsed.wallPosters : [],
       actionFigures,
       furniture,
+      roomWallStyle:
+        parsed.roomWallStyle &&
+        (parsed.roomWallStyle === "custom" ||
+          ROOM_WALL_STYLES.some((s) => s.key === parsed.roomWallStyle))
+          ? parsed.roomWallStyle
+          : "dark-slate",
+      roomWallCustomUrl:
+        typeof parsed.roomWallCustomUrl === "string" ? parsed.roomWallCustomUrl : null,
+      wallShelves: Array.isArray(parsed.wallShelves) ? parsed.wallShelves : [],
+      shelfStickers: Array.isArray(parsed.shelfStickers) ? parsed.shelfStickers : [],
       roomBrightness:
         typeof parsed.roomBrightness === "number"
           ? Math.max(0, Math.min(100, parsed.roomBrightness))
@@ -766,6 +919,10 @@ function createSeededRoomState(collectionGames: Game[]): RoomState {
     wallPosters: [],
     actionFigures: [createDefaultAgumonFigure()],
     furniture: createDefaultFurnitureLayout(),
+    roomWallStyle: "dark-slate",
+    roomWallCustomUrl: null,
+    wallShelves: [],
+    shelfStickers: [],
     roomBrightness: 65,
     ledBrightness: 80,
     pcWallpaperUrl: null,

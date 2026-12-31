@@ -306,6 +306,110 @@ function createPlaqueTexture(text: string, accentHex: string): THREE.CanvasTextu
   return tex;
 }
 
+function formatGiftDateBr(raw?: string | null): string {
+  const d = raw ? new Date(raw) : new Date();
+  if (Number.isNaN(d.getTime())) return (raw ?? "").slice(0, 10);
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const yyyy = String(d.getFullYear());
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+/** Cria a medalha metálica gravada EMBAIXO do pedestal (exclusiva para Action Figures recebidos de presente!). */
+function createGiftUndersideEngravingTexture(figure: ActionFigureItem): THREE.CanvasTexture {
+  const S = 512;
+  const c = document.createElement("canvas");
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext("2d")!;
+
+  // Disco de latão/bronze dourado bem nítido e iluminado pra leitura perfeita embaixo do pedestal!
+  const grad = ctx.createRadialGradient(S * 0.42, S * 0.36, 20, S / 2, S / 2, S * 0.52);
+  grad.addColorStop(0, "#6b4f23");
+  grad.addColorStop(0.58, "#3f2e15");
+  grad.addColorStop(1, "#241a0c");
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(S / 2, S / 2, S / 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Ranhuras sutis de metal escovado circular
+  ctx.strokeStyle = "rgba(253, 224, 71, 0.14)";
+  ctx.lineWidth = 1.6;
+  for (let r = 36; r < S * 0.46; r += 10) {
+    ctx.beginPath();
+    ctx.arc(S / 2, S / 2, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Moldura dupla dourada gravada
+  ctx.strokeStyle = "#fbbf24";
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.arc(S / 2, S / 2, S * 0.455, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = "rgba(254, 240, 138, 0.75)";
+  ctx.lineWidth = 3;
+  ctx.setLineDash([9, 6]);
+  ctx.beginPath();
+  ctx.arc(S / 2, S / 2, S * 0.415, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  // Ícone e título da dedicatória
+  ctx.font = "700 50px 'Segoe UI Emoji', 'Apple Color Emoji', sans-serif";
+  ctx.fillText("🎁", S / 2, 124);
+
+  ctx.fillStyle = "#fde047";
+  ctx.font = '900 25px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText("PRESENTE ESPECIAL DE", S / 2, 182);
+
+  // Nome / @usuario de quem presenteou
+  const displayName = (figure.giftedByName || "").trim();
+  const handle = figure.giftedBy ? `@${figure.giftedBy.replace(/^@+/, "")}` : "@amigo";
+  const mainLine = displayName ? displayName.slice(0, 18) : handle.slice(0, 18);
+
+  let fz = 44;
+  ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
+  while (ctx.measureText(mainLine).width > 345 && fz > 24) {
+    fz -= 2;
+    ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
+  }
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(mainLine, S / 2, 246);
+
+  if (displayName && handle) {
+    ctx.fillStyle = "#fde047";
+    ctx.font = '800 27px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(handle.slice(0, 22), S / 2, 294);
+  }
+
+  // Linha divisória gravada
+  ctx.strokeStyle = "rgba(253, 224, 71, 0.72)";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(S * 0.24, 334);
+  ctx.lineTo(S * 0.76, 334);
+  ctx.stroke();
+
+  // Data em que foi enviado
+  const dateStr = formatGiftDateBr(figure.giftedAt);
+  ctx.fillStyle = "#fef08a";
+  ctx.font = '800 22px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText("ENVIADO EM", S / 2, 366);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = '900 34px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(dateStr, S / 2, 408);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function addCollectorBase(
   root: THREE.Group,
   figure: ActionFigureItem,
@@ -376,6 +480,22 @@ function addCollectorBase(
   plaque.position.set(0, baseH * 0.52, baseR - 0.002);
   plaque.rotation.x = -0.22;
   root.add(plaque);
+
+  // Gravação exclusiva EMBAIXO do pedestal para Action Figures recebidos de presente (nome de quem deu + data!)
+  // MeshBasicMaterial garante leitura perfeita e brilhante mesmo quando a luz do quarto está atrás!
+  if (figure.isGift) {
+    const underTex = createGiftUndersideEngravingTexture(figure);
+    const underGeo = new THREE.CircleGeometry(baseR * 0.94, 40);
+    const underMat = new THREE.MeshBasicMaterial({
+      map: underTex,
+      side: THREE.DoubleSide,
+    });
+    const underMesh = new THREE.Mesh(underGeo, underMat);
+    underMesh.rotation.x = Math.PI / 2;
+    underMesh.position.set(0, -0.0022, 0);
+    root.add(underMesh);
+    disposables.push(underTex, underGeo, underMat);
+  }
 
   disposables.push(
     baseGeo,

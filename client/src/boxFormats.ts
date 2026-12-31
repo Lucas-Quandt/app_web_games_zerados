@@ -162,6 +162,7 @@ export function realCaseDimensions3D(
     case "xbox-one":
     case "xbox-series":
     case "wii-u":
+    case "pc":
       return { w: 0.246, h: 0.31, d: 0.03 };
     case "switch":
     case "switch-2":
@@ -188,8 +189,6 @@ export function realCaseDimensions3D(
       return { w: 0.232, h: 0.318, d: 0.044 };
     case "saturn":
       return { w: 0.196, h: 0.348, d: 0.038 };
-    case "pc":
-      return { w: 0.285, h: 0.378, d: 0.072 };
     case "celular":
       return { w: 0.165, h: 0.295, d: 0.02 };
     default:
