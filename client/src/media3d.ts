@@ -295,10 +295,74 @@ export function physicalMediaInfo(format: BoxFormatKey): PhysicalMediaInfo {
         trayBg: "#151d38",
         trayAccent: "#2dd4bf",
       };
+    case "bluray":
+      return {
+        label: "Blu-ray Disc · Cinema HD",
+        subtitle: "Disco Blu-ray azul cobalto iridescente com arte do título",
+        kind: "disc",
+        trayBg: "#0a2a6b",
+        trayAccent: "#38bdf8",
+      };
+    case "dvd":
+      return {
+        label: "DVD Video",
+        subtitle: "Disco DVD prateado/dourado clássico com rótulo",
+        kind: "disc",
+        trayBg: "#14161c",
+        trayAccent: "#fbbf24",
+      };
+    case "uhd4k":
+      return {
+        label: "4K Ultra HD Blu-ray",
+        subtitle: "Disco 4K UHD escuro com reflexo prismático",
+        kind: "disc",
+        trayBg: "#0a0b10",
+        trayAccent: "#e2e8f0",
+      };
+    case "boxset":
+      return {
+        label: "Blu-ray · Edição Colecionador",
+        subtitle: "Disco especial de Box de Temporada / Colecionador",
+        kind: "disc",
+        trayBg: "#1d1838",
+        trayAccent: "#fbbf24",
+      };
+    case "vhs":
+      return {
+        label: "Fita VHS Hi-Fi",
+        subtitle: "Cassete VHS retrô com janelinhas e etiqueta frontal",
+        kind: "cartridge",
+        trayBg: "#1c1917",
+        trayAccent: "#f59e0b",
+      };
+    case "livro":
+      return {
+        label: "Livro físico · Páginas internas",
+        subtitle: "Folhas em papel creme com texto literário ao abrir",
+        kind: "card",
+        trayBg: "#2c1e16",
+        trayAccent: "#f59e0b",
+      };
+    case "manga":
+      return {
+        label: "Mangá · Quadros internos",
+        subtitle: "Páginas de mangá em preto e branco com cenas reais",
+        kind: "card",
+        trayBg: "#181a24",
+        trayAccent: "#f472b6",
+      };
+    case "hq":
+      return {
+        label: "Revista HQ · Páginas coloridas",
+        subtitle: "Quadros coloridos da revista em quadrinhos",
+        kind: "card",
+        trayBg: "#2a1215",
+        trayAccent: "#ef4444",
+      };
     default:
       return {
         label: "Disco da coleção",
-        subtitle: "Mídia física 3D com a arte do jogo",
+        subtitle: "Mídia física 3D com a arte do título",
         kind: "disc",
         trayBg: "#171f42",
         trayAccent: "#ffb627",
@@ -1422,6 +1486,50 @@ function buildMeshForFormat(
       });
       dist = 3.45;
       break;
+    case "bluray":
+      m.addOpticalDisc({
+        outerR: 0.96,
+        labelInnerR: 0.34,
+        holeR: 0.14,
+        thickness: 0.042,
+        edgeHex: "#0b4ec2",
+        hubHex: "#bae6fd",
+        backHex: "#a8cef5",
+        backFinish: 2.0,
+      });
+      dist = 3.45;
+      break;
+    case "uhd4k":
+      m.addOpticalDisc({
+        outerR: 0.96,
+        labelInnerR: 0.34,
+        holeR: 0.14,
+        thickness: 0.042,
+        edgeHex: "#1e293b",
+        hubHex: "#e2e8f0",
+        backHex: "#94a3b8",
+        backFinish: 2.0,
+      });
+      dist = 3.45;
+      break;
+    case "dvd":
+    case "boxset":
+      m.addOpticalDisc({
+        outerR: 0.96,
+        labelInnerR: 0.34,
+        holeR: 0.14,
+        thickness: 0.042,
+        edgeHex: format === "boxset" ? "#f59e0b" : "#cbd5e1",
+        hubHex: "#fef3c7",
+        backHex: "#d8c8e8",
+        backFinish: 2.0,
+      });
+      dist = 3.45;
+      break;
+    case "vhs":
+      buildNesCart(m, sp);
+      dist = 3.65;
+      break;
     default:
       m.addOpticalDisc({
         outerR: 0.96,
@@ -1463,6 +1571,11 @@ function consoleBadgeFor(format: BoxFormatKey): {
     snes: { text: "SUPER NINTENDO", barBg: "#111218", barFg: "#ef4444" },
     n64: { text: "NINTENDO 64", barBg: "#111827", barFg: "#facc15" },
     gamecube: { text: "GAMECUBE", barBg: "#2b215a", barFg: "#ffffff" },
+    bluray: { text: "Blu-ray Disc", barBg: "#0b4ec2", barFg: "#ffffff" },
+    dvd: { text: "DVD VIDEO", barBg: "#14161c", barFg: "#fbbf24" },
+    uhd4k: { text: "4K ULTRA HD", barBg: "#090a0f", barFg: "#f8fafc" },
+    boxset: { text: "COLLECTOR BOX", barBg: "#1d1838", barFg: "#fbbf24" },
+    vhs: { text: "VHS Hi-Fi", barBg: "#1c1917", barFg: "#f59e0b" },
     wii: { text: "Wii", barBg: "#f8fafc", barFg: "#64748b" },
     "wii-u": { text: "Wii U", barBg: "#009ac7", barFg: "#ffffff" },
     switch: { text: "NINTENDO SWITCH", barBg: "#e60012", barFg: "#ffffff" },

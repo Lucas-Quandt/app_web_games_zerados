@@ -4,7 +4,37 @@
 // - Campainha ao vivo (ding-dong!) + abertura sincronizada da porta 3D quando o dono deixa entrar!
 
 import type { RealtimeChannel } from "@supabase/supabase-js";
+import type { BedsideMusicState } from "./roomShelfStore";
 import { supabase } from "./supabase";
+
+export interface RoomMediaSyncPayload {
+  bedsideMusic?: BedsideMusicState | null;
+  pcYoutube?: {
+    url: string | null;
+    title?: string | null;
+    playing: boolean;
+    volume: number;
+  } | null;
+}
+
+export interface RoomChatMessage {
+  id: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarColor: string;
+  text: string;
+  createdAt: number;
+}
+
+export interface GlobalOnlinePeer {
+  userId: string;
+  username: string;
+  displayName: string;
+  status: "online" | "in_own_room" | "visiting_room";
+  roomOwnerId: string | null;
+  updatedAt: number;
+}
 
 export interface HeldItemSync {
   kind: "case" | "figure" | "book";
@@ -38,6 +68,7 @@ export interface RemoteRoomPeer {
   pitch: number;
   activity: string | null;
   heldItem: HeldItemSync | null;
+  seated?: boolean;
   isHost: boolean;
   updatedAt: number;
 }
@@ -69,6 +100,17 @@ export interface LocalPoseUpdate {
   pitch: number;
   activity?: string | null;
   heldItem?: HeldItemSync | null;
+  seated?: boolean;
+}
+
+export interface CinemaSyncPayload {
+  mode: "idle" | "youtube" | "mp4" | "screenshare";
+  url?: string | null;
+  title?: string | null;
+  playing: boolean;
+  currentTime: number;
+  volume: number;
+  updatedAt: number;
 }
 
 export interface CasePlacementPatch {
@@ -216,6 +258,9 @@ export class RoomMultiplayerClient {
   private onKicked?: () => void;
   private onCaseMoveBroadcast?: (fromUserId: string, patch: CasePlacementPatch) => void;
   private onPlacementsSync?: (patches: CasePlacementPatch[]) => void;
+  private onRoomMediaSync?: (payload: RoomMediaSyncPayload, fromUserId: string) => void;
+  private onCinemaSync?: (payload: CinemaSyncPayload, fromUserId: string) => void;
+  private onChatMessage?: (msg: RoomChatMessage) => void;
   private onPeerJoined?: (userId: string) => void;
   private onPeerLeft?: (userId: string) => void;
   private authorizedHelperIds: string[] = [];
@@ -237,6 +282,9 @@ export class RoomMultiplayerClient {
       onKicked?: () => void;
       onCaseMoveBroadcast?: (fromUserId: string, patch: CasePlacementPatch) => void;
       onPlacementsSync?: (patches: CasePlacementPatch[]) => void;
+      onRoomMediaSync?: (payload: RoomMediaSyncPayload, fromUserId: string) => void;
+      onCinemaSync?: (payload: CinemaSyncPayload, fromUserId: string) => void;
+      onChatMessage?: (msg: RoomChatMessage) => void;
       onPeerJoined?: (userId: string) => void;
       onPeerLeft?: (userId: string) => void;
       initialPose?: LocalPoseUpdate;
@@ -252,6 +300,9 @@ export class RoomMultiplayerClient {
     this.onKicked = options?.onKicked;
     this.onCaseMoveBroadcast = options?.onCaseMoveBroadcast;
     this.onPlacementsSync = options?.onPlacementsSync;
+    this.onRoomMediaSync = options?.onRoomMediaSync;
+    this.onCinemaSync = options?.onCinemaSync;
+    this.onChatMessage = options?.onChatMessage;
     this.onPeerJoined = options?.onPeerJoined;
     this.onPeerLeft = options?.onPeerLeft;
     if (options?.initialPose) this.lastSent = options.initialPose;
@@ -314,6 +365,32 @@ export class RoomMultiplayerClient {
         if (p.fromUserId === this.me.userId || !Array.isArray(p.patches)) return;
         this.onPlacementsSync?.(p.patches);
       })
+      .on("broadcast", { event: "room_media" }, ({ payload }) => {
+        if (this.disposed || !payload || typeof payload !== "object") return;
+        const p = payload as { fromUserId?: string; media?: RoomMediaSyncPayload };
+        if (!p.fromUserId || p.fromUserId === this.me.userId || !p.media) return;
+        this.onRoomMediaSync?.(p.media, p.fromUserId);
+      })
+      .on("broadcast", { event: "cinema_sync" }, ({ payload }) => {
+        if (this.disposed || !payload || typeof payload !== "object") return;
+        const p = payload as { fromUserId?: string; cinema?: CinemaSyncPayload };
+        if (!p.fromUserId || p.fromUserId === this.me.userId || !p.cinema) return;
+        this.onCinemaSync?.(p.cinema, p.fromUserId);
+      })
+      .on("broadcast", { event: "room_chat" }, ({ payload }) => {
+        if (this.disposed || !payload || typeof payload !== "object") return;
+        const p = payload as Partial<RoomChatMessage>;
+        if (!p.id || !p.userId || p.userId === this.me.userId || !p.text) return;
+        this.onChatMessage?.({
+          id: String(p.id),
+          userId: String(p.userId),
+          username: String(p.username ?? "jogador"),
+          displayName: String(p.displayName ?? "Amigo"),
+          avatarColor: String(p.avatarColor ?? "#38bdf8"),
+          text: String(p.text).slice(0, 220),
+          createdAt: typeof p.createdAt === "number" ? p.createdAt : Date.now(),
+        });
+      })
       .on("broadcast", { event: "doorbell" }, ({ payload }) => {
         if (this.disposed || this.me.userId !== this.hostUserId) return;
         if (!payload || typeof payload !== "object") return;
@@ -367,6 +444,7 @@ export class RoomMultiplayerClient {
           pitch: typeof p.pitch === "number" && Number.isFinite(p.pitch) ? p.pitch : (prev?.pitch ?? 0),
           activity: p.activity !== undefined ? p.activity : (prev?.activity ?? null),
           heldItem: p.heldItem !== undefined ? p.heldItem : (prev?.heldItem ?? null),
+          seated: p.seated !== undefined ? Boolean(p.seated) : (prev?.seated ?? false),
           isHost: p.userId === this.hostUserId,
           updatedAt: Date.now(),
         };
@@ -529,6 +607,7 @@ export class RoomMultiplayerClient {
       Math.abs(pose.yaw - prev.yaw) > 0.03 ||
       Math.abs(pose.pitch - prev.pitch) > 0.04 ||
       (pose.activity ?? null) !== (prev.activity ?? null) ||
+      Boolean(pose.seated) !== Boolean(prev.seated) ||
       prevHeld !== nextHeld;
 
     const minInterval = moved ? 68 : 2600;
@@ -565,6 +644,7 @@ export class RoomMultiplayerClient {
         pitch: Number(pose.pitch.toFixed(3)),
         activity: pose.activity ?? null,
         heldItem: pose.heldItem ?? null,
+        seated: Boolean(pose.seated),
         ...(this.me.userId === this.hostUserId
           ? { authorizedHelperIds: this.authorizedHelperIds }
           : {}),
@@ -627,6 +707,36 @@ export class RoomMultiplayerClient {
       type: "broadcast",
       event: "placements_sync",
       payload: { fromUserId: this.me.userId, patches },
+    });
+  }
+
+  /** Sincroniza em tempo real a música do celular (Spotify/Deezer) e o vídeo do YouTube no PC pros amigos ouvirem junto! */
+  public broadcastRoomMedia(media: RoomMediaSyncPayload) {
+    if (this.disposed || !this.joined) return;
+    void this.channel.send({
+      type: "broadcast",
+      event: "room_media",
+      payload: { fromUserId: this.me.userId, media },
+    });
+  }
+
+  /** Sincroniza em tempo real o Telão da Sala de Cinema (YouTube, MP4 ou Transmissão de Tela + segundo exato!) */
+  public broadcastCinemaState(cinema: CinemaSyncPayload) {
+    if (this.disposed || !this.joined) return;
+    void this.channel.send({
+      type: "broadcast",
+      event: "cinema_sync",
+      payload: { fromUserId: this.me.userId, cinema },
+    });
+  }
+
+  /** Envia mensagem no chatbox do Quarto 3D (aparece no chat E no balãozinho em cima da cabeça do avatar!). */
+  public broadcastChatMessage(msg: RoomChatMessage) {
+    if (this.disposed || !this.joined) return;
+    void this.channel.send({
+      type: "broadcast",
+      event: "room_chat",
+      payload: msg,
     });
   }
 
@@ -706,4 +816,90 @@ export function subscribeSocialNotifications(
   return () => {
     void supabase.removeChannel(ch);
   };
+}
+
+/**
+ * Presença global na aplicação (Supabase Realtime Presence):
+ * - Mostra na lista de amigos quem está online no app ou dentro do Quarto 3D agora!
+ * - Dispara notificação ao vivo na aplicação assim que um amigo entra no Quarto 3D dele!
+ */
+export class GlobalAppPresenceClient {
+  private channel: RealtimeChannel;
+  private me: { userId: string; username: string; displayName: string };
+  private currentStatus: GlobalOnlinePeer["status"] = "online";
+  private currentRoomOwnerId: string | null = null;
+  private joined = false;
+  private disposed = false;
+
+  constructor(
+    me: { userId: string; username: string; displayName: string },
+    onOnlineChange: (onlineMap: Map<string, GlobalOnlinePeer>) => void,
+  ) {
+    this.me = me;
+    this.channel = supabase.channel("app-presence:global", {
+      config: { presence: { key: me.userId } },
+    });
+
+    const emit = () => {
+      if (this.disposed) return;
+      const state = this.channel.presenceState<Record<string, unknown>>();
+      const map = new Map<string, GlobalOnlinePeer>();
+      for (const [key, metas] of Object.entries(state)) {
+        const meta = metas[metas.length - 1];
+        if (!key || !meta) continue;
+        const st =
+          meta.status === "in_own_room" || meta.status === "visiting_room"
+            ? meta.status
+            : "online";
+        map.set(key, {
+          userId: key,
+          username: typeof meta.username === "string" ? meta.username : "jogador",
+          displayName: typeof meta.displayName === "string" ? meta.displayName : "Amigo",
+          status: st,
+          roomOwnerId: typeof meta.roomOwnerId === "string" ? meta.roomOwnerId : null,
+          updatedAt: typeof meta.updatedAt === "number" ? meta.updatedAt : Date.now(),
+        });
+      }
+      onOnlineChange(map);
+    };
+
+    this.channel
+      .on("presence", { event: "sync" }, emit)
+      .on("presence", { event: "join" }, emit)
+      .on("presence", { event: "leave" }, emit)
+      .subscribe(async (status) => {
+        if (this.disposed) return;
+        if (status === "SUBSCRIBED") {
+          this.joined = true;
+          await this.trackNow();
+        }
+      });
+  }
+
+  private async trackNow() {
+    if (this.disposed || !this.joined) return;
+    await this.channel.track({
+      userId: this.me.userId,
+      username: this.me.username,
+      displayName: this.me.displayName,
+      status: this.currentStatus,
+      roomOwnerId: this.currentRoomOwnerId,
+      updatedAt: Date.now(),
+    });
+  }
+
+  public setStatus(status: GlobalOnlinePeer["status"], roomOwnerId: string | null = null) {
+    if (this.disposed) return;
+    if (this.currentStatus === status && this.currentRoomOwnerId === roomOwnerId) return;
+    this.currentStatus = status;
+    this.currentRoomOwnerId = roomOwnerId;
+    void this.trackNow();
+  }
+
+  public dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    void this.channel.untrack();
+    void supabase.removeChannel(this.channel);
+  }
 }

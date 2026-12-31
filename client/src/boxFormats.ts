@@ -2,7 +2,7 @@
 // lombada, moldura e faixa), compartilhados entre as prateleiras principais,
 // o Dashboard e o Meu Quarto 3D.
 
-import type { BoxFormatKey } from "./supabaseApi";
+import type { BoxFormatKey, MediaType } from "./supabaseApi";
 
 export interface BoxBand {
   bg?: string;
@@ -29,6 +29,10 @@ export interface BoxFormatSpec {
   faceClass?: string;
   band?: BoxBand;
   rainbow?: boolean;
+  /** True para Livro, Mangá e Revista HQ — renderiza bordas com folhinhas fechadas e abre mostrando páginas reais por dentro! */
+  isPrintMedia?: "livro" | "manga" | "hq";
+  /** Cor base das folhinhas fechadas (creme pra livro, papel jornal pra mangá, branco brilhante pra HQ). */
+  pageColor?: string;
 }
 
 export const BOX_FORMATS: BoxFormatSpec[] = [
@@ -64,14 +68,31 @@ export const BOX_FORMATS: BoxFormatSpec[] = [
   { key: "atari-2600", label: "Atari 2600 (papelão anos 80)", aspect: 0.74, depth: 32, radius: 5, spineBg: "#191919", spineText: "#ffffff", edge: "#191919", faceClass: "box-cardboard", band: { bg: "#191919", text: "ATARI 2600", color: "#ffffff", height: "11%" }, rainbow: true },
   { key: "pc", label: "PC (caixa grande)", aspect: 0.75, depth: 44, radius: 6, spineBg: "#1d2a52", spineText: "#ffffff", edge: "#141d3a", faceClass: "box-cardboard", band: { bg: "#1d2a52", text: "PC", color: "#ffffff", height: "10%" } },
   { key: "celular", label: "Celular", aspect: 0.56, depth: 14, radius: 18, spineText: "#ffffff", edge: "#1b2450" },
+  // Mídias físicas de Cinema, Animes, Séries e Doramas!
+  { key: "bluray", label: "Blu-ray Disc", aspect: 0.78, depth: 20, radius: 9, spineBg: "#0b4ec2", spineText: "#ffffff", edge: "#093a94", frame: "#0c56d6", framePad: 1.8, band: { bg: "#0b4ec2", text: "Blu-ray Disc", color: "#ffffff", height: "10%" } },
+  { key: "dvd", label: "DVD Video", aspect: 0.71, depth: 26, radius: 7, spineBg: "#14161c", spineText: "#fde68a", edge: "#1c2029", frame: "#171a22", framePad: 1.4, band: { bg: "#12141a", text: "DVD VIDEO", color: "#f5c542", height: "9%" } },
+  { key: "uhd4k", label: "4K Ultra HD", aspect: 0.78, depth: 20, radius: 9, spineBg: "#090a0f", spineText: "#e2e8f0", edge: "#151821", frame: "#11131a", framePad: 1.8, band: { bg: "#090a0f", text: "4K ULTRA HD", color: "#f8fafc", height: "10%" } },
+  { key: "boxset", label: "Box Colecionador / Temporada", aspect: 0.73, depth: 42, radius: 5, spineBg: "#1d1838", spineText: "#fde68a", edge: "#2a2252", frame: "#2b2254", framePad: 1.8, faceClass: "box-cardboard", band: { bg: "#1a1433", text: "COLLECTOR BOX", color: "#fbbf24", height: "9%" } },
+  { key: "vhs", label: "Fita VHS Retrô", aspect: 0.58, depth: 42, radius: 4, spineBg: "#1c1917", spineText: "#fde68a", edge: "#292524", frame: "#272320", framePad: 1.6, faceClass: "box-cardboard", band: { bg: "#1c1917", text: "VHS Hi-Fi", color: "#f59e0b", height: "10%" } },
+  // Modelos físicos 3D de Livros, Mangás e Revistas HQ (com folhinhas fechadas na lateral, topo e base!)
+  { key: "livro", label: "Livro (Capa Dura / Brochura)", aspect: 0.66, depth: 38, radius: 4, spineBg: "#2c1e16", spineText: "#fde68a", edge: "#3b281e", faceClass: "box-cardboard", isPrintMedia: "livro", pageColor: "#f3ead6" },
+  { key: "manga", label: "Mangá (Volume Tankōbon)", aspect: 0.68, depth: 18, radius: 3, spineBg: "#1b1e29", spineText: "#ffffff", edge: "#252938", isPrintMedia: "manga", pageColor: "#eee8dc" },
+  { key: "hq", label: "Revista HQ / Quadrinhos", aspect: 0.65, depth: 10, radius: 2, spineBg: "#b91c1c", spineText: "#ffffff", edge: "#7f1d1d", isPrintMedia: "hq", pageColor: "#f5f7fb" },
 ];
 
 export function boxFormatSpec(key: BoxFormatKey): BoxFormatSpec {
   return BOX_FORMATS.find((f) => f.key === key) ?? BOX_FORMATS[0]!;
 }
 
-/** Detecta o formato da caixa pelo texto livre do campo plataforma. */
-export function detectBoxFormat(platform: string | null): BoxFormatSpec {
+/** Detecta o formato da caixa pelo texto livre da plataforma ou pelo nicho (Filmes/Animes/Séries/Doramas/Livros). */
+export function detectBoxFormat(
+  platform: string | null,
+  mediaType?: MediaType | null,
+): BoxFormatSpec {
+  // Animes, Séries e Doramas sempre usam o modelo Blu-ray (independente de Crunchyroll, Netflix, Viki, etc.)!
+  if (mediaType === "animes" || mediaType === "series" || mediaType === "doramas") {
+    return boxFormatSpec("bluray");
+  }
   const text = ` ${(platform ?? "")
     .toLowerCase()
     .normalize("NFD")
@@ -79,6 +100,14 @@ export function detectBoxFormat(platform: string | null): BoxFormatSpec {
     .replace(/[^a-z0-9]+/g, " ")
     .trim()} `;
   const rules: Array<[RegExp, BoxFormatKey]> = [
+    [/ manga | tankobon | manhwa | manhua | light novel /, "manga"],
+    [/ hq | quadrinho | quadrinhos | comic | comics | gibi | graphic novel | marvel | dc /, "hq"],
+    [/ livro | book | capa dura | brochura | kindle | romance | literatura /, "livro"],
+    [/ 4k | uhd | ultra hd | imax /, "uhd4k"],
+    [/ blu ?ray | bluray | bd /, "bluray"],
+    [/ vhs | fita /, "vhs"],
+    [/ box | colecionador | temporada | season /, "boxset"],
+    [/ dvd /, "dvd"],
     [/ ps ?5 | playstation ?5 /, "ps5"],
     [/ ps ?4 | playstation ?4 /, "ps4"],
     [/ ps ?3 | playstation ?3 /, "ps3"],
@@ -115,6 +144,8 @@ export function detectBoxFormat(platform: string | null): BoxFormatSpec {
   for (const [pattern, key] of rules) {
     if (pattern.test(text)) return boxFormatSpec(key);
   }
+  if (mediaType === "filmes") return boxFormatSpec("bluray");
+  if (mediaType === "livros") return boxFormatSpec("livro");
   return boxFormatSpec("padrao");
 }
 
@@ -191,6 +222,21 @@ export function realCaseDimensions3D(
       return { w: 0.196, h: 0.348, d: 0.038 };
     case "celular":
       return { w: 0.165, h: 0.295, d: 0.02 };
+    case "bluray":
+    case "uhd4k":
+      return { w: 0.246, h: 0.31, d: 0.026 };
+    case "dvd":
+      return { w: 0.246, h: 0.346, d: 0.031 };
+    case "boxset":
+      return { w: 0.25, h: 0.346, d: 0.052 };
+    case "vhs":
+      return { w: 0.195, h: 0.348, d: 0.048 };
+    case "livro":
+      return { w: 0.22, h: 0.335, d: 0.05 };
+    case "manga":
+      return { w: 0.195, h: 0.285, d: 0.022 };
+    case "hq":
+      return { w: 0.242, h: 0.365, d: 0.015 };
     default:
       return { w: 0.246, h: 0.328, d: 0.034 };
   }

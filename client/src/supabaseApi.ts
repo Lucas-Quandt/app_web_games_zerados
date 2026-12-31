@@ -7,6 +7,8 @@ import { supabase } from "./supabase";
 
 export type SectionKey = "zerados" | "rezerados" | "platinados" | "infinitos";
 
+export type MediaType = "games" | "filmes" | "animes" | "series" | "doramas" | "livros";
+
 export type BoxFormatKey =
   | "padrao"
   | "ps1"
@@ -39,7 +41,69 @@ export type BoxFormatKey =
   | "dreamcast"
   | "atari-2600"
   | "pc"
-  | "celular";
+  | "celular"
+  | "bluray"
+  | "dvd"
+  | "uhd4k"
+  | "boxset"
+  | "vhs"
+  | "livro"
+  | "manga"
+  | "hq";
+
+const LEGACY_DB_BOX_FORMATS = new Set<string>([
+  "padrao",
+  "ps1",
+  "ps2",
+  "ps3",
+  "ps4",
+  "ps5",
+  "xbox-classico",
+  "xbox-360",
+  "xbox-one",
+  "nes",
+  "snes",
+  "n64",
+  "gamecube",
+  "wii",
+  "wii-u",
+  "switch",
+  "game-boy",
+  "gba",
+  "ds",
+  "3ds",
+  "master-system",
+  "mega-drive",
+  "saturn",
+  "dreamcast",
+  "atari-2600",
+  "pc",
+  "celular",
+]);
+
+function splitBoxFormatForDb(format: BoxFormatKey | null): {
+  box_format: string | null;
+  media_box_format: string | null;
+} {
+  if (!format) return { box_format: null, media_box_format: null };
+  if (LEGACY_DB_BOX_FORMATS.has(format)) {
+    return { box_format: format, media_box_format: null };
+  }
+  return { box_format: null, media_box_format: format };
+}
+
+function normalizeRowMediaType(raw?: string | null): MediaType {
+  if (
+    raw === "filmes" ||
+    raw === "animes" ||
+    raw === "series" ||
+    raw === "doramas" ||
+    raw === "livros"
+  ) {
+    return raw;
+  }
+  return "games";
+}
 
 export interface CustomPrimitive3D {
   shape: "box" | "sphere" | "cylinder" | "cone" | "gem" | "torus";
@@ -154,6 +218,7 @@ export interface MascotSpec {
 
 export interface Game {
   id: number;
+  mediaType: MediaType;
   section: SectionKey;
   title: string;
   finishedOn: string | null;
@@ -165,6 +230,13 @@ export interface Game {
   releaseOn: string | null;
   replayNumber: number | null;
   platinumTotal: number | null;
+  watchedInCinema: boolean;
+  seasonsWatched: string | null;
+  totalEpisodes: number | null;
+  totalSeasons: number | null;
+  totalPages: number | null;
+  readingExcerpt: string | null;
+  issueNumber: string | null;
   coverKey: string | null;
   coverUrl: string | null;
   coverBackUrl: string | null;
@@ -175,6 +247,7 @@ export interface Game {
 }
 
 export interface GameInput {
+  mediaType?: MediaType;
   section: SectionKey;
   title: string;
   finishedOn: string | null;
@@ -186,6 +259,13 @@ export interface GameInput {
   releaseOn: string | null;
   replayNumber: number | null;
   platinumTotal: number | null;
+  watchedInCinema?: boolean;
+  seasonsWatched?: string | null;
+  totalEpisodes?: number | null;
+  totalSeasons?: number | null;
+  totalPages?: number | null;
+  readingExcerpt?: string | null;
+  issueNumber?: string | null;
   coverUrl: string | null;
   coverBackUrl: string | null;
   coverChoice: "manual" | "search" | "auto" | null;
@@ -243,6 +323,10 @@ export interface ArtSearchResponse {
     releaseOn: string | null;
     themeTitle: string | null;
     themeUrl: string | null;
+    totalEpisodes?: number | null;
+    totalSeasons?: number | null;
+    totalPages?: number | null;
+    readingExcerpt?: string | null;
   };
   identified: {
     title: string;
@@ -265,6 +349,7 @@ export interface ArtSearchResponse {
 interface GameRow {
   id: number;
   user_id: string;
+  media_type?: string | null;
   section: SectionKey;
   title: string;
   finished_on: string | null;
@@ -276,11 +361,19 @@ interface GameRow {
   release_on: string | null;
   replay_number: number | null;
   platinum_total: number | null;
+  watched_in_cinema?: boolean | null;
+  seasons_watched?: string | null;
+  total_episodes?: number | null;
+  total_seasons?: number | null;
+  total_pages?: number | null;
+  reading_excerpt?: string | null;
+  issue_number?: string | null;
   cover_key: string | null;
   cover_blob_key: string | null;
   cover_back_blob_key: string | null;
   backdrop_blob_key: string | null;
   box_format: BoxFormatKey | null;
+  media_box_format?: BoxFormatKey | null;
   theme_url: string | null;
   mascot_spec: MascotSpec | null;
 }
@@ -994,6 +1087,7 @@ async function dehydrateRoomForCloud(
 ): Promise<Record<string, unknown>> {
   const pcWallpaperUrl = await prepareRoomAssetForCloud(userId, state.pcWallpaperUrl);
   const roomWallCustomUrl = await prepareRoomAssetForCloud(userId, state.roomWallCustomUrl);
+  const rugImageUrl = await prepareRoomAssetForCloud(userId, state.rugImageUrl ?? null);
 
   const wallPosters = await Promise.all(
     state.wallPosters.map(async (p) => ({
@@ -1035,6 +1129,7 @@ async function dehydrateRoomForCloud(
     ...state,
     pcWallpaperUrl,
     roomWallCustomUrl,
+    rugImageUrl,
     wallPosters,
     shelfStickers,
     actionFigures,
@@ -1054,6 +1149,7 @@ async function hydrateRoomFromCloud(
 
   collect(rawState.pcWallpaperUrl);
   collect(rawState.roomWallCustomUrl);
+  collect(rawState.rugImageUrl);
   for (const p of rawState.wallPosters ?? []) collect(p.imageUrl);
   for (const s of rawState.shelfStickers ?? []) collect(s.imageUrl);
   for (const f of rawState.actionFigures ?? []) collect(f.imageUrl);
@@ -1082,6 +1178,7 @@ async function hydrateRoomFromCloud(
     ...rawState,
     pcWallpaperUrl: resolveUrl(rawState.pcWallpaperUrl),
     roomWallCustomUrl: resolveUrl(rawState.roomWallCustomUrl),
+    rugImageUrl: resolveUrl(rawState.rugImageUrl),
     wallPosters: (rawState.wallPosters ?? []).map((p) => ({
       ...p,
       imageUrl: resolveUrl(p.imageUrl),
@@ -1125,6 +1222,7 @@ export const supabaseApi = {
     return {
       games: rows.map((row) => ({
         id: Number(row.id),
+        mediaType: normalizeRowMediaType(row.media_type),
         section: row.section,
         title: row.title,
         finishedOn: row.finished_on,
@@ -1136,6 +1234,13 @@ export const supabaseApi = {
         releaseOn: row.release_on,
         replayNumber: row.replay_number,
         platinumTotal: row.platinum_total,
+        watchedInCinema: Boolean(row.watched_in_cinema),
+        seasonsWatched: row.seasons_watched ?? null,
+        totalEpisodes: row.total_episodes != null ? Number(row.total_episodes) : null,
+        totalSeasons: row.total_seasons != null ? Number(row.total_seasons) : null,
+        totalPages: row.total_pages != null ? Number(row.total_pages) : null,
+        readingExcerpt: row.reading_excerpt ?? null,
+        issueNumber: row.issue_number ?? null,
         coverKey: row.cover_key,
         coverUrl: row.cover_blob_key ? (signed.get(row.cover_blob_key) ?? null) : null,
         coverBackUrl: row.cover_back_blob_key
@@ -1144,7 +1249,7 @@ export const supabaseApi = {
         backdropUrl: row.backdrop_blob_key
           ? (signed.get(row.backdrop_blob_key) ?? null)
           : null,
-        boxFormat: row.box_format,
+        boxFormat: (row.media_box_format || row.box_format || null) as BoxFormatKey | null,
         themeUrl: row.theme_url,
         mascotSpec: row.mascot_spec,
       })),
@@ -1417,10 +1522,12 @@ export const supabaseApi = {
     const explicitBackdrop =
       args.backdropChoice === "manual" || args.backdropChoice === "search";
 
+    const dbFormats = splitBoxFormatForDb(args.boxFormat);
     const { data: inserted, error: insertError } = await supabase
       .from("games")
       .insert({
         user_id: userId,
+        media_type: args.mediaType ?? "games",
         section: args.section,
         title: args.title.trim(),
         finished_on: args.finishedOn,
@@ -1432,8 +1539,25 @@ export const supabaseApi = {
         release_on: args.releaseOn,
         replay_number: args.replayNumber,
         platinum_total: args.platinumTotal,
+        watched_in_cinema: Boolean(args.watchedInCinema),
+        seasons_watched: clean(args.seasonsWatched ?? null),
+        total_episodes:
+          args.totalEpisodes != null && args.totalEpisodes > 0
+            ? Math.round(args.totalEpisodes)
+            : null,
+        total_seasons:
+          args.totalSeasons != null && args.totalSeasons > 0
+            ? Math.round(args.totalSeasons)
+            : null,
+        total_pages:
+          args.totalPages != null && args.totalPages > 0
+            ? Math.round(args.totalPages)
+            : null,
+        reading_excerpt: args.readingExcerpt?.trim().slice(0, 2400) || null,
+        issue_number: clean(args.issueNumber ?? null),
         cover_key: known?.coverKey ?? null,
-        box_format: args.boxFormat,
+        box_format: dbFormats.box_format,
+        media_box_format: dbFormats.media_box_format,
         theme_url: clean(args.themeUrl),
         mascot_spec: args.mascotSpec,
       })
@@ -1683,9 +1807,11 @@ export const supabaseApi = {
 
     const mascotSpec = args.mascotSpec ?? (titleChanged ? null : row.mascot_spec);
 
+    const dbFormats = splitBoxFormatForDb(args.boxFormat);
     const { error: updateErr } = await supabase
       .from("games")
       .update({
+        media_type: args.mediaType ?? normalizeRowMediaType(row.media_type),
         section: args.section,
         title: args.title.trim(),
         finished_on: args.finishedOn,
@@ -1697,11 +1823,46 @@ export const supabaseApi = {
         release_on: args.releaseOn,
         replay_number: args.replayNumber,
         platinum_total: args.platinumTotal,
+        watched_in_cinema:
+          args.watchedInCinema !== undefined
+            ? Boolean(args.watchedInCinema)
+            : Boolean(row.watched_in_cinema),
+        seasons_watched:
+          args.seasonsWatched !== undefined
+            ? clean(args.seasonsWatched)
+            : (row.seasons_watched ?? null),
+        total_episodes:
+          args.totalEpisodes !== undefined
+            ? args.totalEpisodes != null && args.totalEpisodes > 0
+              ? Math.round(args.totalEpisodes)
+              : null
+            : (row.total_episodes ?? null),
+        total_seasons:
+          args.totalSeasons !== undefined
+            ? args.totalSeasons != null && args.totalSeasons > 0
+              ? Math.round(args.totalSeasons)
+              : null
+            : (row.total_seasons ?? null),
+        total_pages:
+          args.totalPages !== undefined
+            ? args.totalPages != null && args.totalPages > 0
+              ? Math.round(args.totalPages)
+              : null
+            : (row.total_pages ?? null),
+        reading_excerpt:
+          args.readingExcerpt !== undefined
+            ? args.readingExcerpt?.trim().slice(0, 2400) || null
+            : (row.reading_excerpt ?? null),
+        issue_number:
+          args.issueNumber !== undefined
+            ? clean(args.issueNumber)
+            : (row.issue_number ?? null),
         cover_key: coverKey,
         cover_blob_key: coverBlobKey,
         cover_back_blob_key: coverBackBlobKey,
         backdrop_blob_key: backdropBlobKey,
-        box_format: args.boxFormat,
+        box_format: dbFormats.box_format,
+        media_box_format: dbFormats.media_box_format,
         theme_url: clean(args.themeUrl),
         mascot_spec: mascotSpec,
       })
@@ -2580,6 +2741,28 @@ export const supabaseApi = {
     });
     if (error) throw new Error(error.message);
     return { ok: true };
+  },
+
+  async notifyFriendsEnteredMyRoom(): Promise<{
+    sent: number;
+    friendsCount: number;
+    emailConfigured: boolean;
+  }> {
+    try {
+      const { data, error } = await supabase.functions.invoke<{
+        sent?: number;
+        friendsCount?: number;
+        emailConfigured?: boolean;
+      }>("notify-friend-room", { body: {} });
+      if (error || !data) return { sent: 0, friendsCount: 0, emailConfigured: false };
+      return {
+        sent: data.sent ?? 0,
+        friendsCount: data.friendsCount ?? 0,
+        emailConfigured: Boolean(data.emailConfigured),
+      };
+    } catch {
+      return { sent: 0, friendsCount: 0, emailConfigured: false };
+    }
   },
 
   async listIncomingRoomInvites(): Promise<RoomInviteEntry[]> {

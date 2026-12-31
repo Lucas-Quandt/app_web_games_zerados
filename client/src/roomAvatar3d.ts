@@ -11,8 +11,91 @@ export interface RemoteAvatar3DHandle {
   userId: string;
   root: THREE.Group;
   updatePeer: (peer: RemoteRoomPeer) => void;
+  setSpeechBubble: (text: string | null, durationMs?: number) => void;
+  setSpeaking: (speaking: boolean) => void;
   tick: (dt: number, now: number) => void;
   dispose: () => void;
+}
+
+function drawSpeechBubbleCanvas(
+  canvas: HTMLCanvasElement,
+  text: string,
+  accentColor: string,
+) {
+  canvas.width = 560;
+  canvas.height = 230;
+  const ctx = canvas.getContext("2d")!;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Quebra texto em até 3 linhas confortáveis
+  ctx.font = "800 28px 'Segoe UI', system-ui, sans-serif";
+  const words = text.trim().slice(0, 140).split(/\s+/);
+  const lines: string[] = [];
+  let curr = "";
+  for (const w of words) {
+    const cand = curr ? `${curr} ${w}` : w;
+    if (ctx.measureText(cand).width > 470 && curr) {
+      lines.push(curr);
+      curr = w;
+      if (lines.length === 2) break;
+    } else {
+      curr = cand;
+    }
+  }
+  if (curr && lines.length < 3) lines.push(curr);
+  if (lines.length === 0) return;
+
+  const lineH = 38;
+  const padX = 28;
+  const padY = 20;
+  const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width), 120);
+  const bw = Math.min(520, Math.max(180, maxLineW + padX * 2));
+  const bh = lines.length * lineH + padY * 2;
+  const bx = (canvas.width - bw) / 2;
+  const by = Math.max(10, 190 - bh);
+
+  // Sombra suave do balão
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.45)";
+  ctx.shadowBlur = 14;
+  ctx.shadowOffsetY = 6;
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.roundRect(bx, by, bw, bh, 26);
+  ctx.fill();
+  ctx.restore();
+
+  // Borda colorida combinando com o jogador + pontinha apontando pra cabeça!
+  ctx.strokeStyle = accentColor || "#38bdf8";
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.roundRect(bx, by, bw, bh, 26);
+  ctx.stroke();
+
+  const tailY = by + bh;
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.moveTo(canvas.width / 2 - 18, tailY - 2);
+  ctx.lineTo(canvas.width / 2, tailY + 24);
+  ctx.lineTo(canvas.width / 2 + 18, tailY - 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = accentColor || "#38bdf8";
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(canvas.width / 2 - 18, tailY);
+  ctx.lineTo(canvas.width / 2, tailY + 24);
+  ctx.lineTo(canvas.width / 2 + 18, tailY);
+  ctx.stroke();
+
+  // Texto escuro nítido dentro do balãozinho
+  ctx.fillStyle = "#0f172a";
+  ctx.font = "800 28px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  lines.forEach((line, idx) => {
+    ctx.fillText(line, canvas.width / 2, by + padY + lineH * idx + lineH / 2);
+  });
 }
 
 function drawNametagCanvas(
@@ -809,6 +892,41 @@ export function buildRemoteAvatar3D(
   tagSprite.visible = !options?.hideNametag;
   root.add(tagSprite);
 
+  // Balãozinho de fala 3D em cima da cabeça quando o jogador manda mensagem no chat!
+  const speechCanvas = document.createElement("canvas");
+  speechCanvas.width = 560;
+  speechCanvas.height = 230;
+  const speechTex = new THREE.CanvasTexture(speechCanvas);
+  speechTex.colorSpace = THREE.SRGBColorSpace;
+  speechTex.minFilter = THREE.LinearFilter;
+  speechTex.magFilter = THREE.LinearFilter;
+  const speechMat = new THREE.SpriteMaterial({
+    map: speechTex,
+    transparent: true,
+    depthTest: true,
+  });
+  const speechSprite = new THREE.Sprite(speechMat);
+  speechSprite.scale.set(1.18, 0.48, 1);
+  const speechBaseY = options?.hideNametag ? 1.88 : 2.12;
+  speechSprite.position.set(0, speechBaseY, 0);
+  speechSprite.visible = false;
+  root.add(speechSprite);
+  let speechExpiresAt = 0;
+
+  // Anel verde pulsante quando o jogador está falando na call por proximidade 3D!
+  const voiceRingMat = new THREE.MeshBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+  });
+  const voiceRing = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.4, 32), voiceRingMat);
+  voiceRing.rotation.x = -Math.PI / 2;
+  voiceRing.position.y = 0.02;
+  voiceRing.visible = false;
+  root.add(voiceRing);
+  let isSpeakingNow = false;
+
   const loadAvatarIfNeeded = (url: string | null) => {
     if (options?.hideNametag || url === lastAvatarUrl) return;
     lastAvatarUrl = url;
@@ -926,6 +1044,23 @@ export function buildRemoteAvatar3D(
       loadAvatarIfNeeded(next.avatarUrl);
       rebuildHeldItem(next.heldItem);
     },
+    setSpeechBubble(text: string | null, durationMs = 7200) {
+      const clean = (text ?? "").trim();
+      if (!clean) {
+        speechExpiresAt = 0;
+        speechSprite.visible = false;
+        return;
+      }
+      drawSpeechBubbleCanvas(speechCanvas, clean, currentPeer.avatarColor || "#38bdf8");
+      speechTex.needsUpdate = true;
+      speechMat.opacity = 1;
+      speechSprite.visible = true;
+      speechExpiresAt = performance.now() + durationMs;
+    },
+    setSpeaking(speaking: boolean) {
+      isSpeakingNow = speaking;
+      voiceRing.visible = speaking;
+    },
     tick(dt: number, now: number) {
       const posDamp = 1 - Math.exp(-dt * 12);
       const prevX = root.position.x;
@@ -943,7 +1078,15 @@ export function buildRemoteAvatar3D(
       const holdArmX = 1.18;
       const holdArmInward = 0.24;
 
-      if (moveAmt > 0.04) {
+      const isSeated = Boolean(currentPeer.seated);
+      if (isSeated) {
+        // Pose sentada confortável na poltrona do cinema olhando pro telão!
+        leftLeg.rotation.x += (-1.45 - leftLeg.rotation.x) * posDamp;
+        rightLeg.rotation.x += (-1.45 - rightLeg.rotation.x) * posDamp;
+        leftArm.rotation.x += (-0.42 - leftArm.rotation.x) * posDamp;
+        rightArm.rotation.x += (-0.42 - rightArm.rotation.x) * posDamp;
+        bodyGroup.position.y += (-0.28 - bodyGroup.position.y) * posDamp;
+      } else if (moveAmt > 0.04) {
         walkPhase += dt * (7.5 + moveAmt * 4.5);
         const swing = Math.sin(walkPhase) * 0.55 * moveAmt;
         leftLeg.rotation.x = swing;
@@ -962,6 +1105,12 @@ export function buildRemoteAvatar3D(
         bodyGroup.position.y = Math.sin(now * 0.0024) * 0.011;
       }
 
+      if (isSpeakingNow) {
+        const pulse = 1 + Math.sin(now * 0.014) * 0.14;
+        voiceRing.scale.set(pulse, pulse, 1);
+        voiceRingMat.opacity = 0.65 + Math.sin(now * 0.014) * 0.25;
+      }
+
       // Aproxima levemente as mãos pra dentro pra segurar as laterais da caixinha / figure!
       const targetLZ = isHolding ? holdArmInward : 0;
       const targetRZ = isHolding ? -holdArmInward : 0;
@@ -970,6 +1119,17 @@ export function buildRemoteAvatar3D(
 
       if (!options?.hideNametag) {
         tagSprite.position.y = 1.76 + Math.sin(now * 0.003) * 0.018;
+      }
+      if (speechExpiresAt > 0) {
+        const rem = speechExpiresAt - now;
+        if (rem <= 0) {
+          speechExpiresAt = 0;
+          speechSprite.visible = false;
+        } else {
+          speechSprite.visible = true;
+          speechSprite.position.y = speechBaseY + Math.sin(now * 0.0045) * 0.022;
+          speechMat.opacity = rem < 900 ? Math.max(0, rem / 900) : 1;
+        }
       }
       if (heldItemGroup.visible) {
         heldItemGroup.rotation.y = Math.sin(now * 0.002) * 0.16;
@@ -983,6 +1143,9 @@ export function buildRemoteAvatar3D(
       pantsTex.dispose();
       tagTex.dispose();
       tagMat.dispose();
+      speechTex.dispose();
+      speechMat.dispose();
+      voiceRingMat.dispose();
       root.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry?.dispose();

@@ -4,7 +4,13 @@
 // 3. Livro 3D interativo ("Guia do Quarto 3D") com abertura real da capa, páginas virando em 3D e ilustrações completas!
 
 import * as THREE from "three";
-import { STICKER_PRESETS, type RoomWallStyleKey, type ShelfSticker } from "./roomShelfStore";
+import {
+  STICKER_PRESETS,
+  type BedsideMusicState,
+  type RoomWallStyleKey,
+  type RugStyleKey,
+  type ShelfSticker,
+} from "./roomShelfStore";
 
 function configureTex(tex: THREE.CanvasTexture, aniso: number) {
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1953,17 +1959,273 @@ function createPlushRugTextures(aniso: number): {
   return { map, bumpMap };
 }
 
-/** Constrói um tapete 3D fofinho arredondado com textura peluda (bump) e franjinhas nas pontas! */
-export function buildPlushShagRug3D(aniso = 4): THREE.Group {
+export interface PlushRug3DHandle {
+  root: THREE.Group;
+  hitMesh: THREE.Mesh;
+  updateAppearance: (style: RugStyleKey, color: string | null, imageUrl: string | null) => void;
+  dispose: () => void;
+}
+
+/** Aplica efeito realista de fibras/pelinhos macios + costura bordada sobre QUALQUER desenho ou foto de tapete! */
+function applyPlushCarpetFibersOverlay(
+  ctx: CanvasRenderingContext2D,
+  W: number,
+  H: number,
+  hasArtwork: boolean,
+) {
+  let seed = 4219;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  // Trama de milhares de pelinhos macios (shag/tufted) por cima do desenho pra manter aspecto 100% tapete fofinho!
+  const fiberCount = hasArtwork ? 9000 : 10500;
+  for (let i = 0; i < fiberCount; i++) {
+    const x = rand() * W;
+    const y = rand() * H;
+    const len = 4 + rand() * 8;
+    const ang = (rand() - 0.5) * 1.6;
+    const lum = rand();
+    if (lum > 0.62) {
+      ctx.strokeStyle = `rgba(255, 255, 255, ${hasArtwork ? 0.065 + rand() * 0.085 : 0.09 + rand() * 0.14})`;
+    } else if (lum < 0.36) {
+      ctx.strokeStyle = `rgba(10, 8, 18, ${hasArtwork ? 0.085 + rand() * 0.105 : 0.14 + rand() * 0.16})`;
+    } else {
+      ctx.strokeStyle = `rgba(190, 180, 210, ${hasArtwork ? 0.04 + rand() * 0.05 : 0.07 + rand() * 0.09})`;
+    }
+    ctx.lineWidth = 1.4 + rand() * 1.8;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    ctx.stroke();
+  }
+
+  // Sombra acolchoada nas bordas arredondadas + costura de acabamento de tapete de verdade!
+  const edgeShade = ctx.createRadialGradient(W / 2, H / 2, W * 0.34, W / 2, H / 2, W * 0.62);
+  edgeShade.addColorStop(0, "rgba(0,0,0,0)");
+  edgeShade.addColorStop(1, "rgba(0,0,0,0.28)");
+  ctx.fillStyle = edgeShade;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.save();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.24)";
+  ctx.lineWidth = 5;
+  ctx.setLineDash([10, 7]);
+  ctx.strokeRect(24, 24, W - 48, H - 48);
+  ctx.restore();
+}
+
+function drawPlushRugPatternCanvas(
+  canvas: HTMLCanvasElement,
+  style: RugStyleKey,
+  solidColor: string,
+  customImg: HTMLImageElement | null,
+): number {
+  const W = 768;
+  const H = 768;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d")!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  if (style === "custom" && customImg && customImg.naturalWidth > 0) {
+    // Desenha a foto da internet cobrindo o tapete sem distorcer e mistura fibras fofinhas de carpete!
+    const sc = Math.max(W / customImg.naturalWidth, H / customImg.naturalHeight);
+    const dw = customImg.naturalWidth * sc;
+    const dh = customImg.naturalHeight * sc;
+    ctx.drawImage(customImg, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    // Suaviza levemente o brilho de foto lisa para parecer tinta tecida em algodão/lã felpuda
+    ctx.fillStyle = "rgba(28, 22, 34, 0.08)";
+    ctx.fillRect(0, 0, W, H);
+    applyPlushCarpetFibersOverlay(ctx, W, H, true);
+    // Amostra a cor média pra tingir as franjinhas laterais combinando com a imagem!
+    try {
+      const px = ctx.getImageData(W * 0.12, H * 0.5, 1, 1).data;
+      const r = Math.min(255, Math.round((px[0] ?? 180) * 0.78 + 45));
+      const g = Math.min(255, Math.round((px[1] ?? 170) * 0.78 + 45));
+      const b = Math.min(255, Math.round((px[2] ?? 200) * 0.78 + 45));
+      return (r << 16) | (g << 8) | b;
+    } catch {
+      return 0xd6cfc8;
+    }
+  }
+
+  let fringeHex = 0xbcb0d8;
+
+  if (style === "solid-color") {
+    const base = /^#[0-9a-f]{3,8}$/i.test(solidColor) ? solidColor : "#31284a";
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, W, H);
+    applyPlushCarpetFibersOverlay(ctx, W, H, false);
+    const col = new THREE.Color(base).lerp(new THREE.Color(0xffffff), 0.35);
+    fringeHex = col.getHex();
+  } else if (style === "persian-wine") {
+    const g = ctx.createRadialGradient(W / 2, H / 2, 40, W / 2, H / 2, W * 0.62);
+    g.addColorStop(0, "#751f32");
+    g.addColorStop(0.75, "#541524");
+    g.addColorStop(1, "#380d18");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    // Moldura ornamental persa em ouro e creme
+    ctx.strokeStyle = "#eab308";
+    ctx.lineWidth = 14;
+    ctx.strokeRect(52, 52, W - 104, H - 104);
+    ctx.strokeStyle = "#f8e7b8";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(76, 76, W - 152, H - 152);
+    // Medalhão central persa
+    ctx.fillStyle = "#1c2842";
+    ctx.beginPath();
+    ctx.moveTo(W / 2, H * 0.22);
+    ctx.lineTo(W * 0.74, H / 2);
+    ctx.lineTo(W / 2, H * 0.78);
+    ctx.lineTo(W * 0.26, H / 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = "#eab308";
+    ctx.lineWidth = 8;
+    ctx.stroke();
+    ctx.fillStyle = "#d97706";
+    ctx.beginPath();
+    ctx.arc(W / 2, H / 2, 62, 0, Math.PI * 2);
+    ctx.fill();
+    applyPlushCarpetFibersOverlay(ctx, W, H, false);
+    fringeHex = 0xe8d5a8;
+  } else if (style === "cream-cloud") {
+    const g = ctx.createRadialGradient(W / 2, H / 2, 50, W / 2, H / 2, W * 0.65);
+    g.addColorStop(0, "#efeae0");
+    g.addColorStop(1, "#d8d0c0");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "rgba(156, 140, 118, 0.26)";
+    ctx.lineWidth = 4;
+    for (let y = 96; y < H - 64; y += 120) {
+      for (let x = 96; x < W - 64; x += 120) {
+        ctx.beginPath();
+        ctx.moveTo(x, y - 42);
+        ctx.lineTo(x + 42, y);
+        ctx.lineTo(x, y + 42);
+        ctx.lineTo(x - 42, y);
+        ctx.closePath();
+        ctx.stroke();
+      }
+    }
+    applyPlushCarpetFibersOverlay(ctx, W, H, false);
+    fringeHex = 0xe7dfd1;
+  } else if (style === "gamer-grid") {
+    ctx.fillStyle = "#10172a";
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "rgba(34, 211, 238, 0.35)";
+    ctx.lineWidth = 4;
+    for (let i = 64; i < W; i += 64) {
+      ctx.beginPath();
+      ctx.moveTo(i, 40);
+      ctx.lineTo(i, H - 40);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(40, i);
+      ctx.lineTo(W - 40, i);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = "#a855f7";
+    ctx.lineWidth = 10;
+    ctx.strokeRect(42, 42, W - 84, H - 84);
+    applyPlushCarpetFibersOverlay(ctx, W, H, false);
+    fringeHex = 0x67e8f9;
+  } else if (style === "forest-moss") {
+    const g = ctx.createRadialGradient(W / 2, H / 2, 40, W / 2, H / 2, W * 0.65);
+    g.addColorStop(0, "#244d3b");
+    g.addColorStop(1, "#163025");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "rgba(134, 239, 172, 0.22)";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(56, 56, W - 112, H - 112);
+    applyPlushCarpetFibersOverlay(ctx, W, H, false);
+    fringeHex = 0x9fc9b4;
+  } else if (style === "retro-check") {
+    const cells = 8;
+    const cw = W / cells;
+    for (let r = 0; r < cells; r++) {
+      for (let col = 0; col < cells; col++) {
+        ctx.fillStyle = (r + col) % 2 === 0 ? "#2d2542" : "#e5a63a";
+        ctx.fillRect(col * cw, r * cw, cw, cw);
+      }
+    }
+    applyPlushCarpetFibersOverlay(ctx, W, H, false);
+    fringeHex = 0xf2d29b;
+  } else if (style === "galaxy-shag") {
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, "#120c2c");
+    g.addColorStop(0.5, "#2b164e");
+    g.addColorStop(1, "#0f1e3a");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    const neb = ctx.createRadialGradient(W * 0.42, H * 0.48, 20, W * 0.42, H * 0.48, 260);
+    neb.addColorStop(0, "rgba(236, 72, 153, 0.45)");
+    neb.addColorStop(0.5, "rgba(56, 189, 248, 0.24)");
+    neb.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = neb;
+    ctx.fillRect(0, 0, W, H);
+    let s = 777;
+    const r = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    for (let i = 0; i < 160; i++) {
+      ctx.fillStyle = `rgba(255,255,255,${0.35 + r() * 0.65})`;
+      ctx.beginPath();
+      ctx.arc(r() * W, r() * H, 1.5 + r() * 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    applyPlushCarpetFibersOverlay(ctx, W, H, false);
+    fringeHex = 0xc4b5fd;
+  } else {
+    // plush-purple padrão
+    const g = ctx.createRadialGradient(W / 2, H / 2, 40, W / 2, H / 2, W * 0.68);
+    g.addColorStop(0, "#31284a");
+    g.addColorStop(0.75, "#261f3b");
+    g.addColorStop(1, "#1e1830");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "rgba(186, 164, 232, 0.16)";
+    ctx.lineWidth = 3.5;
+    for (let y = 96; y <= H - 96; y += 128) {
+      for (let x = 96; x <= W - 96; x += 128) {
+        ctx.beginPath();
+        ctx.moveTo(x, y - 48);
+        ctx.lineTo(x + 48, y);
+        ctx.lineTo(x, y + 48);
+        ctx.lineTo(x - 48, y);
+        ctx.closePath();
+        ctx.stroke();
+      }
+    }
+    applyPlushCarpetFibersOverlay(ctx, W, H, false);
+    fringeHex = 0xbcb0d8;
+  }
+
+  return fringeHex;
+}
+
+/** Constrói um tapete 3D fofinho arredondado personalizável (padrões, cores ou imagem do Google com textura peluda real!) */
+export function buildPlushShagRug3D(aniso = 4): PlushRug3DHandle {
   const group = new THREE.Group();
   const w = 3.55;
   const d = 2.35;
 
-  const { map, bumpMap } = createPlushRugTextures(aniso);
+  const { bumpMap } = createPlushRugTextures(aniso);
+  const rugCanvas = document.createElement("canvas");
+  drawPlushRugPatternCanvas(rugCanvas, "plush-purple", "#31284a", null);
+  const rugTex = new THREE.CanvasTexture(rugCanvas);
+  configureTex(rugTex, aniso);
+
   const rugMat = new THREE.MeshStandardMaterial({
-    map,
+    map: rugTex,
     bumpMap,
-    bumpScale: 0.022,
+    bumpScale: 0.026,
     roughness: 0.98,
     metalness: 0.0,
   });
@@ -1973,12 +2235,11 @@ export function buildPlushShagRug3D(aniso = 4): THREE.Group {
   const rugGeo = new THREE.ExtrudeGeometry(rugShape, {
     depth: 0.018,
     bevelEnabled: true,
-    bevelSize: 0.03,
-    bevelThickness: 0.016,
+    bevelSize: 0.032,
+    bevelThickness: 0.018,
     bevelSegments: 5,
   });
   rugGeo.rotateX(Math.PI / 2);
-  // Normaliza UVs do topo pro padrão peludo encaixar certinho
   const pAttr = rugGeo.attributes.position;
   const uAttr = rugGeo.attributes.uv;
   if (pAttr && uAttr) {
@@ -2006,12 +2267,56 @@ export function buildPlushShagRug3D(aniso = 4): THREE.Group {
       const fz = t * (d * 0.41);
       const f = new THREE.Mesh(fringeGeo, fringeMat);
       f.position.set(sx * (w / 2 + 0.065), 0.01, fz);
-      f.rotation.y = (Math.sin(i * 1.9) * 0.14);
+      f.rotation.y = Math.sin(i * 1.9) * 0.14;
       group.add(f);
     }
   }
 
-  return group;
+  let activeReq = 0;
+  const updateAppearance = (
+    style: RugStyleKey,
+    color: string | null,
+    imageUrl: string | null,
+  ) => {
+    const reqId = ++activeReq;
+    if (style === "custom" && imageUrl) {
+      const img = new Image();
+      if (!imageUrl.startsWith("data:")) img.crossOrigin = "anonymous";
+      img.onload = () => {
+        if (reqId !== activeReq) return;
+        const fringeHex = drawPlushRugPatternCanvas(rugCanvas, "custom", color || "#31284a", img);
+        fringeMat.color.setHex(fringeHex);
+        rugTex.needsUpdate = true;
+        rugMat.needsUpdate = true;
+      };
+      img.onerror = () => {
+        if (reqId !== activeReq) return;
+        const fringeHex = drawPlushRugPatternCanvas(rugCanvas, "plush-purple", color || "#31284a", null);
+        fringeMat.color.setHex(fringeHex);
+        rugTex.needsUpdate = true;
+      };
+      img.src = imageUrl;
+      return;
+    }
+    const fringeHex = drawPlushRugPatternCanvas(rugCanvas, style, color || "#31284a", null);
+    fringeMat.color.setHex(fringeHex);
+    rugTex.needsUpdate = true;
+    rugMat.needsUpdate = true;
+  };
+
+  return {
+    root: group,
+    hitMesh: rugMesh,
+    updateAppearance,
+    dispose: () => {
+      rugTex.dispose();
+      bumpMap.dispose();
+      rugMat.dispose();
+      rugGeo.dispose();
+      fringeMat.dispose();
+      fringeGeo.dispose();
+    },
+  };
 }
 
 /* ==========================================================================
@@ -2021,13 +2326,30 @@ export function buildPlushShagRug3D(aniso = 4): THREE.Group {
 export function createRoomWallTexture(
   style: RoomWallStyleKey,
   aniso = 4,
+  solidColor = "#1b1c26",
 ): { tex: THREE.CanvasTexture; tint: number } {
   const c = document.createElement("canvas");
   c.width = 512;
   c.height = 512;
   const ctx = c.getContext("2d")!;
 
-  if (style === "brick-dark") {
+  if (style === "solid-color") {
+    // Tinta de parede lisa com textura fosca sutil e realista
+    ctx.fillStyle = /^#[0-9a-f]{3,8}$/i.test(solidColor) ? solidColor : "#1b1c26";
+    ctx.fillRect(0, 0, 512, 512);
+    let seed = 4219;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 900; i++) {
+      const x = rnd() * 512;
+      const y = rnd() * 512;
+      const lum = rnd() > 0.5 ? 255 : 0;
+      ctx.fillStyle = `rgba(${lum},${lum},${lum},0.018)`;
+      ctx.fillRect(x, y, 2 + rnd() * 4, 2 + rnd() * 4);
+    }
+  } else if (style === "brick-dark") {
     ctx.fillStyle = "#181316";
     ctx.fillRect(0, 0, 512, 512);
     const rows = 12;
@@ -2044,6 +2366,111 @@ export function createRoomWallTexture(
         ctx.fill();
       }
     }
+  } else if (style === "brick-white") {
+    ctx.fillStyle = "#c9c4ba";
+    ctx.fillRect(0, 0, 512, 512);
+    const rows = 12;
+    const cols = 6;
+    const bh = 512 / rows;
+    const bw = 512 / cols;
+    for (let r = 0; r < rows; r++) {
+      const off = (r % 2) * (bw / 2);
+      for (let col = -1; col <= cols; col++) {
+        const shade = ((r * 11 + col * 7) & 7) * 2;
+        ctx.fillStyle = `rgb(${232 - shade}, ${229 - shade}, ${223 - shade})`;
+        ctx.beginPath();
+        ctx.roundRect(col * bw + off + 3, r * bh + 3, bw - 6, bh - 6, 4);
+        ctx.fill();
+      }
+    }
+  } else if (style === "marble-dark") {
+    ctx.fillStyle = "#121318";
+    ctx.fillRect(0, 0, 512, 512);
+    let seed = 8821;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 90; i++) {
+      ctx.fillStyle = `rgba(255,255,255,${0.01 + rnd() * 0.02})`;
+      ctx.beginPath();
+      ctx.arc(rnd() * 512, rnd() * 512, 24 + rnd() * 70, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let v = 0; v < 12; v++) {
+      ctx.strokeStyle = v % 3 === 0 ? "rgba(218, 178, 76, 0.28)" : "rgba(220, 226, 240, 0.14)";
+      ctx.lineWidth = v % 3 === 0 ? 1.8 : 1.1;
+      ctx.beginPath();
+      let x = rnd() * 512;
+      let y = 0;
+      ctx.moveTo(x, y);
+      for (let s = 0; s < 14; s++) {
+        x += (rnd() - 0.35) * 62;
+        y += 512 / 14;
+        ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  } else if (style === "striped-retro") {
+    const stripes = 12;
+    const sw = 512 / stripes;
+    for (let i = 0; i < stripes; i++) {
+      ctx.fillStyle = i % 2 === 0 ? "#1a2235" : "#222e47";
+      ctx.fillRect(i * sw, 0, sw, 512);
+      ctx.fillStyle = "rgba(255,255,255,0.035)";
+      ctx.fillRect(i * sw, 0, 2, 512);
+    }
+  } else if (style === "geometric-gold") {
+    ctx.fillStyle = "#162030";
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.strokeStyle = "rgba(234, 179, 8, 0.32)";
+    ctx.lineWidth = 2;
+    const step = 64;
+    for (let y = 0; y <= 512; y += step) {
+      for (let x = 0; x <= 512; x += step) {
+        ctx.beginPath();
+        ctx.moveTo(x, y - step / 2);
+        ctx.lineTo(x + step / 2, y);
+        ctx.lineTo(x, y + step / 2);
+        ctx.lineTo(x - step / 2, y);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.strokeStyle = "rgba(234, 179, 8, 0.14)";
+        ctx.beginPath();
+        ctx.arc(x, y, step * 0.22, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = "rgba(234, 179, 8, 0.32)";
+      }
+    }
+  } else if (style === "pixel-arcade") {
+    ctx.fillStyle = "#120d26";
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.strokeStyle = "rgba(139, 92, 246, 0.14)";
+    ctx.lineWidth = 1;
+    for (let p = 0; p < 512; p += 32) {
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, 512);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, p);
+      ctx.lineTo(512, p);
+      ctx.stroke();
+    }
+    const colors = ["#ec4899", "#22d3ee", "#fbbf24", "#a855f7"];
+    let seed = 31337;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 42; i++) {
+      const gx = Math.floor(rnd() * 16) * 32 + 8;
+      const gy = Math.floor(rnd() * 16) * 32 + 8;
+      ctx.fillStyle = colors[i % colors.length]!;
+      ctx.globalAlpha = 0.22 + rnd() * 0.25;
+      ctx.fillRect(gx, gy, 16, 16);
+    }
+    ctx.globalAlpha = 1;
   } else if (style === "wood-slats") {
     // Painel ripado acústico moderno (tiras de madeira sobre feltro escuro!)
     ctx.fillStyle = "#141114";
@@ -2649,7 +3076,7 @@ export function buildMirror3D(
   return { root, glassMesh, glassMat };
 }
 
-/** Constrói um pequeno Guarda-Roupas 3D de madeira escura com duas portas e puxadores dourados! */
+/** Constrói um pequeno Guarda-Roupas 3D personalizável (cor e estilo!) com duas portas e puxadores! */
 export function buildWardrobe3D(woodMatH: THREE.Material, woodMatV: THREE.Material): THREE.Group {
   const group = new THREE.Group();
   const w = 0.92;
@@ -2661,16 +3088,19 @@ export function buildWardrobe3D(woodMatH: THREE.Material, woodMatV: THREE.Materi
   body.position.set(0, h / 2, 0);
   body.castShadow = true;
   body.receiveShadow = true;
+  body.userData.wardrobePart = "body";
   group.add(body);
 
   // Rodapé + cornija superior elegantes
   const basePlinth = new THREE.Mesh(new THREE.BoxGeometry(w + 0.03, 0.08, d + 0.03), woodMatH);
   basePlinth.position.set(0, 0.04, 0.01);
+  basePlinth.userData.wardrobePart = "trim";
   group.add(basePlinth);
 
   const topCrown = new THREE.Mesh(new THREE.BoxGeometry(w + 0.05, 0.06, d + 0.05), woodMatH);
   topCrown.position.set(0, h + 0.02, 0.01);
   topCrown.castShadow = true;
+  topCrown.userData.wardrobePart = "trim";
   group.add(topCrown);
 
   // Duas portas com moldura em relevo na frente (+Z)
@@ -2688,11 +3118,13 @@ export function buildWardrobe3D(woodMatH: THREE.Material, woodMatV: THREE.Materi
     const door = new THREE.Mesh(new THREE.BoxGeometry(w / 2 - 0.035, h - 0.2, 0.022), doorPanelMat);
     door.position.set(sx * (w / 4), h / 2 + 0.02, d / 2 + 0.01);
     door.castShadow = true;
+    door.userData.wardrobePart = "door";
     group.add(door);
 
-    // Puxador vertical dourado
+    // Puxador vertical
     const handle = new THREE.Mesh(new THREE.CapsuleGeometry(0.008, 0.14, 4, 8), brassMat);
     handle.position.set(sx * 0.048, h * 0.52, d / 2 + 0.034);
+    handle.userData.wardrobePart = "handle";
     group.add(handle);
   }
 
@@ -2723,4 +3155,239 @@ export function buildWardrobe3D(woodMatH: THREE.Material, woodMatV: THREE.Materi
   group.add(badge);
 
   return group;
+}
+
+export interface BedsidePhone3DHandle {
+  root: THREE.Group;
+  hitMesh: THREE.Mesh;
+  highlightMesh: THREE.Mesh;
+  updateScreen: (music: BedsideMusicState | null) => void;
+  dispose: () => void;
+}
+
+/**
+ * Smartphone 3D em pé num suporte/dock inclinado no criado-mudo ao lado do abajur!
+ * Tela acesa interativa para Spotify & Deezer.
+ */
+export function buildBedsidePhone3D(maxAniso = 4): BedsidePhone3DHandle {
+  const root = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  // Base do dock carregador
+  const dockMat = new THREE.MeshStandardMaterial({
+    color: 0x1b1d26,
+    roughness: 0.35,
+    metalness: 0.65,
+  });
+  const dockBaseGeo = new THREE.CylinderGeometry(0.044, 0.05, 0.014, 24);
+  const dockBase = new THREE.Mesh(dockBaseGeo, dockMat);
+  dockBase.position.set(0, 0.007, 0);
+  dockBase.castShadow = true;
+  dockBase.receiveShadow = true;
+  dockBase.userData.bedsidePhone = true;
+  root.add(dockBase);
+
+  const dockBackGeo = new THREE.BoxGeometry(0.046, 0.085, 0.01);
+  const dockBack = new THREE.Mesh(dockBackGeo, dockMat);
+  dockBack.position.set(0, 0.048, -0.018);
+  dockBack.rotation.x = -0.24;
+  dockBack.userData.bedsidePhone = true;
+  root.add(dockBack);
+
+  const dockLipGeo = new THREE.BoxGeometry(0.056, 0.012, 0.018);
+  const dockLip = new THREE.Mesh(dockLipGeo, dockMat);
+  dockLip.position.set(0, 0.016, 0.015);
+  dockLip.userData.bedsidePhone = true;
+  root.add(dockLip);
+
+  // Grupo inclinado do smartphone em pé
+  const phonePivot = new THREE.Group();
+  phonePivot.position.set(0, 0.098, 0.002);
+  phonePivot.rotation.x = -0.24;
+  root.add(phonePivot);
+
+  const bodyGeo = new THREE.BoxGeometry(0.084, 0.168, 0.01);
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: 0x12141c,
+    roughness: 0.25,
+    metalness: 0.82,
+  });
+  const body = new THREE.Mesh(bodyGeo, bodyMat);
+  body.castShadow = true;
+  body.userData.bedsidePhone = true;
+  phonePivot.add(body);
+
+  // Módulo de câmeras na traseira
+  const camIslandGeo = new THREE.BoxGeometry(0.032, 0.036, 0.004);
+  const camIsland = new THREE.Mesh(camIslandGeo, dockMat);
+  camIsland.position.set(0.018, 0.054, -0.006);
+  camIsland.userData.bedsidePhone = true;
+  phonePivot.add(camIsland);
+
+  // Tela emissiva acesa
+  const screenCanvas = document.createElement("canvas");
+  screenCanvas.width = 256;
+  screenCanvas.height = 512;
+  const screenTex = new THREE.CanvasTexture(screenCanvas);
+  screenTex.colorSpace = THREE.SRGBColorSpace;
+  screenTex.anisotropy = Math.min(4, maxAniso);
+
+  const screenGeo = new THREE.PlaneGeometry(0.075, 0.156);
+  const screenMat = new THREE.MeshStandardMaterial({
+    map: screenTex,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: screenTex,
+    emissiveIntensity: 0.82,
+    roughness: 0.12,
+    metalness: 0.08,
+  });
+  const screen = new THREE.Mesh(screenGeo, screenMat);
+  screen.position.set(0, 0, 0.0056);
+  screen.userData.bedsidePhone = true;
+  phonePivot.add(screen);
+
+  // Hitbox generosa invisível pra facilitar clique no celular no PC e no celular
+  const hitGeo = new THREE.BoxGeometry(0.13, 0.21, 0.11);
+  const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+  const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+  hitMesh.position.set(0, 0.105, 0);
+  hitMesh.userData.bedsidePhone = true;
+  root.add(hitMesh);
+
+  // Borda de destaque verde ao passar o mouse
+  const hlGeo = new THREE.PlaneGeometry(0.095, 0.178);
+  const hlMat = new THREE.MeshBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0.42,
+    side: THREE.DoubleSide,
+  });
+  const highlightMesh = new THREE.Mesh(hlGeo, hlMat);
+  highlightMesh.position.set(0, 0, 0.0068);
+  highlightMesh.visible = false;
+  phonePivot.add(highlightMesh);
+
+  disposables.push(
+    dockMat,
+    dockBaseGeo,
+    dockBackGeo,
+    dockLipGeo,
+    bodyGeo,
+    bodyMat,
+    camIslandGeo,
+    screenTex,
+    screenGeo,
+    screenMat,
+    hitGeo,
+    hitMat,
+    hlGeo,
+    hlMat,
+  );
+
+  const updateScreen = (music: BedsideMusicState | null) => {
+    const ctx = screenCanvas.getContext("2d")!;
+    const W = screenCanvas.width;
+    const H = screenCanvas.height;
+    const isSpotify = music?.provider === "spotify";
+    const isDeezer = music?.provider === "deezer";
+    const playing = Boolean(music?.playing);
+
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    if (isSpotify) {
+      g.addColorStop(0, "#0b2e1b");
+      g.addColorStop(0.55, "#0d1b16");
+      g.addColorStop(1, "#090d14");
+    } else if (isDeezer) {
+      g.addColorStop(0, "#2d124a");
+      g.addColorStop(0.55, "#19102e");
+      g.addColorStop(1, "#090b14");
+    } else {
+      g.addColorStop(0, "#141d38");
+      g.addColorStop(0.6, "#111322");
+      g.addColorStop(1, "#090b14");
+    }
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // Ilha dinâmica superior
+    ctx.fillStyle = "#050608";
+    ctx.beginPath();
+    ctx.roundRect(W / 2 - 34, 14, 68, 16, 8);
+    ctx.fill();
+
+    // Horário atual
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "800 44px 'Segoe UI', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(`${hh}:${mm}`, W / 2, 92);
+
+    // Badge do app de música
+    const accent = isSpotify ? "#1db954" : isDeezer ? "#a855f7" : "#38bdf8";
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.roundRect(38, 128, W - 76, 36, 18);
+    ctx.fill();
+    ctx.fillStyle = isSpotify ? "#04160b" : "#ffffff";
+    ctx.font = "900 18px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText(
+      isSpotify ? "● SPOTIFY" : isDeezer ? "● DEEZER" : "♫ SPOTIFY / DEEZER",
+      W / 2,
+      152,
+    );
+
+    // Disco / capa estilizada no centro
+    ctx.save();
+    ctx.translate(W / 2, 266);
+    ctx.fillStyle = "rgba(255,255,255,0.08)";
+    ctx.beginPath();
+    ctx.arc(0, 0, 68, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 60, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "900 46px 'Segoe UI Emoji', sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.fillText(playing ? "♫" : "▶", 0, 4);
+    ctx.restore();
+    ctx.textBaseline = "alphabetic";
+
+    // Barras de equalizador
+    const barHeights = playing ? [22, 42, 30, 50, 34, 46, 24] : [10, 14, 10, 16, 12, 14, 10];
+    barHeights.forEach((bh, idx) => {
+      const bx = 56 + idx * 22;
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.roundRect(bx, 398 - bh, 12, bh, 6);
+      ctx.fill();
+    });
+
+    // Título da música ou dica
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "700 18px 'Segoe UI', system-ui, sans-serif";
+    const label = (music?.title || (music ? "Playlist conectada" : "Toque para ouvir")).slice(0, 22);
+    ctx.fillText(label, W / 2, 438);
+    ctx.fillStyle = "rgba(255,255,255,0.62)";
+    ctx.font = "600 14px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText(playing ? "Tocando no quarto" : "Clique no celular", W / 2, 468);
+
+    screenTex.needsUpdate = true;
+  };
+
+  updateScreen(null);
+
+  return {
+    root,
+    hitMesh,
+    highlightMesh,
+    updateScreen,
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+    },
+  };
 }

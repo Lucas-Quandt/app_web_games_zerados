@@ -24,6 +24,7 @@ import {
   Crown,
   Disc3,
   Eye,
+  Film,
   FlipHorizontal2,
   Gamepad2,
   Gem,
@@ -31,6 +32,7 @@ import {
   Gift,
   Globe,
   Hand,
+  Heart,
   ImagePlus,
   Infinity as InfinityIcon,
   LayoutDashboard,
@@ -52,9 +54,11 @@ import {
   Sparkles,
   Star,
   Swords,
+  Ticket,
   Trash2,
   TreePine,
   Trophy,
+  Tv,
   Users,
   Volume2,
   VolumeX,
@@ -85,12 +89,38 @@ import {
   type MediaLabelCandidate,
   type MediaOverride,
 } from "./mediaConfig";
+import {
+  BOX_FORMATS,
+  boxFormatSpec,
+  detectBoxFormat,
+  type BoxFormatSpec,
+} from "./boxFormats";
+import {
+  MEDIA_NICHES,
+  nicheOf,
+  nicheSectionOf,
+  READING_BOX_FORMAT_KEYS,
+  VIDEO_BOX_FORMAT_KEYS,
+  type NicheConfig,
+} from "./mediaNiches";
+import {
+  fetchReadingInteriorContent,
+  lookupEpisodeStats,
+  lookupPageStats,
+  searchVisualMediaArt,
+  type ReadingInteriorContent,
+} from "./mediaSearchClient";
 import { GenreBadgeIcon, PlatformConsoleArt } from "./dashboardVisuals";
 import { GameRoomBackdrop } from "./GameRoomBackdrop";
-import { subscribeSocialNotifications } from "./roomMultiplayer";
+import {
+  GlobalAppPresenceClient,
+  playDoorbellChime,
+  subscribeSocialNotifications,
+  type GlobalOnlinePeer,
+} from "./roomMultiplayer";
 import { RoomShelf3D } from "./RoomShelf3D";
 import { FriendsSocialModal, ProfileAvatar, ProfileEditModal } from "./SocialModals";
-import type { RoomInviteEntry, UserProfile } from "./supabaseApi";
+import type { BoxFormatKey, MediaType, RoomInviteEntry, UserProfile } from "./supabaseApi";
 
 import cover007 from "./assets/covers/007.jpg";
 import coverAcOrigins from "./assets/covers/ac-origins.jpg";
@@ -335,7 +365,7 @@ const THEME_ART: Record<string, ThemeArt> = {
 function themeArtOf(game: Game): ThemeArt {
   const known = game.coverKey ? THEME_ART[game.coverKey] : undefined;
   if (known) return known;
-  const s = sectionOf(game.section);
+  const s = sectionOf(game.section, game.mediaType);
   if (game.backdropUrl) {
     return {
       wash: "linear-gradient(180deg, rgb(8 10 30 / 0.62), transparent 34%, transparent 62%, rgb(8 10 30 / 0.55))",
@@ -380,176 +410,15 @@ function backdropSrc(game: Game): string | null {
   return game.coverKey ? (BACKDROPS[game.coverKey] ?? null) : null;
 }
 
-const SECTIONS: Array<{
-  key: SectionKey;
-  label: string;
-  color: string;
-  dateLabel: string;
-  emptyTitle: string;
-  emptyText: string;
-}> = [
-  {
-    key: "zerados",
-    label: "Zerados",
-    color: "#ffb627",
-    dateLabel: "Zerado em",
-    emptyTitle: "Nenhum jogo zerado ainda",
-    emptyText: "Quando tu zerar o primeiro, ele entra aqui com a capinha e tudo.",
-  },
-  {
-    key: "rezerados",
-    label: "Rezerados",
-    color: "#22d3ee",
-    dateLabel: "Rezerado em",
-    emptyTitle: "Nenhum rezerado ainda",
-    emptyText: "Zerou de novo aquele jogão? Registra aqui pra guardar a revanche.",
-  },
-  {
-    key: "platinados",
-    label: "Platinados",
-    color: "#a78bfa",
-    dateLabel: "Platina em",
-    emptyTitle: "Nenhuma platina ainda",
-    emptyText: "A primeira platina vai brilhar aqui, com troféu e tudo.",
-  },
-  {
-    key: "infinitos",
-    label: "Infinitos",
-    color: "#34d399",
-    dateLabel: "Data",
-    emptyTitle: "Nenhum infinito ainda",
-    emptyText: "Aqueles jogos sem fim, que tu sempre volta a jogar, moram aqui.",
-  },
-];
-
-function sectionOf(key: SectionKey) {
-  return SECTIONS.find((s) => s.key === key) ?? SECTIONS[0]!;
+function sectionOf(key: SectionKey, mediaType?: MediaType | null) {
+  return nicheSectionOf(mediaType ?? "games", key);
 }
 
-/**
- * Formato físico da caixinha de cada plataforma: proporção (largura/altura),
- * espessura, cor da lombada, faixa do topo e detalhes característicos,
- * imitando a caixa original de cada console.
- */
-type BoxFormatKey = NonNullable<Game["boxFormat"]>;
-
-interface BoxBand {
-  bg?: string;
-  className?: string;
-  text: string;
-  color: string;
-  height: string;
-  align?: "center" | "left";
-  italic?: boolean;
-}
-
-interface BoxFormatSpec {
-  key: BoxFormatKey;
-  label: string;
-  aspect: number;
-  depth: number;
-  radius: number;
-  spineBg?: string;
-  spineClass?: string;
-  spineText: string;
-  edge: string;
-  frame?: string;
-  framePad?: number;
-  faceClass?: string;
-  band?: BoxBand;
-  rainbow?: boolean;
-}
-
-const BOX_FORMATS: BoxFormatSpec[] = [
-  { key: "padrao", label: "Padrão da coleção", aspect: 0.75, depth: 30, radius: 12, spineText: "#ffffff", edge: "#1b2450" },
-  { key: "ps1", label: "PlayStation 1 (jewel case)", aspect: 1.08, depth: 18, radius: 4, spineBg: "#e8ecf4", spineText: "#1a1a2e", edge: "#cfd6e4", frame: "#dfe5ef", framePad: 1.6, faceClass: "box-jewel-edge" },
-  { key: "ps2", label: "PlayStation 2", aspect: 0.71, depth: 26, radius: 8, spineBg: "#111111", spineText: "#ffffff", edge: "#1a1a1a", band: { bg: "#111111", text: "PS2", color: "#ffffff", height: "8%" } },
-  { key: "ps3", label: "PlayStation 3", aspect: 0.79, depth: 24, radius: 10, spineBg: "#151515", spineText: "#ffffff", edge: "#222222", band: { bg: "#151515", text: "PS3", color: "#ffffff", height: "10%" } },
-  { key: "ps4", label: "PlayStation 4", aspect: 0.79, depth: 24, radius: 10, spineBg: "#0a2a6b", spineText: "#ffffff", edge: "#0a2a6b", band: { bg: "#0652c5", text: "PS4", color: "#ffffff", height: "11%" } },
-  { key: "ps5", label: "PlayStation 5", aspect: 0.79, depth: 24, radius: 10, spineBg: "#f4f4f6", spineText: "#111111", edge: "#e8e8ec", frame: "#f4f4f6", framePad: 2, band: { bg: "#ffffff", text: "PS5", color: "#111111", height: "11%" } },
-  { key: "psp", label: "PSP (PlayStation Portable)", aspect: 0.59, depth: 18, radius: 7, spineBg: "#15171e", spineText: "#ffffff", edge: "#1b1f29", band: { bg: "#15171e", text: "PSP", color: "#ffffff", height: "10%" } },
-  { key: "ps-vita", label: "PlayStation Vita", aspect: 0.78, depth: 16, radius: 8, spineBg: "#0652c5", spineText: "#ffffff", edge: "#0a2a6b", band: { bg: "#0652c5", text: "PS VITA", color: "#ffffff", height: "11%" } },
-  { key: "xbox-classico", label: "Xbox clássico", aspect: 0.71, depth: 26, radius: 8, spineBg: "#0e5a12", spineText: "#ffffff", edge: "#0e5a12", band: { bg: "#107c10", text: "XBOX", color: "#ffffff", height: "11%" } },
-  { key: "xbox-360", label: "Xbox 360", aspect: 0.71, depth: 26, radius: 8, spineBg: "#eef6ee", spineText: "#107c10", edge: "#d8e8d8", band: { bg: "#58a618", text: "XBOX 360", color: "#ffffff", height: "11%" } },
-  { key: "xbox-one", label: "Xbox One", aspect: 0.79, depth: 24, radius: 10, spineBg: "#107c10", spineText: "#ffffff", edge: "#0e5a12", band: { bg: "#107c10", text: "XBOX ONE", color: "#ffffff", height: "11%" } },
-  { key: "xbox-series", label: "Xbox Series X|S", aspect: 0.79, depth: 24, radius: 10, spineBg: "#0c4f10", spineText: "#ffffff", edge: "#0c4f10", band: { bg: "#0e5a12", text: "XBOX SERIES X|S", color: "#ffffff", height: "11%" } },
-  { key: "nes", label: "NES / Nintendinho (papelão)", aspect: 0.74, depth: 34, radius: 5, spineBg: "#111111", spineText: "#ffffff", edge: "#1a1a1a", faceClass: "box-cardboard", band: { bg: "#111111", text: "Nintendo", color: "#ffffff", height: "10%", italic: true } },
-  { key: "snes", label: "Super Nintendo (papelão horizontal)", aspect: 1.41, depth: 38, radius: 4, spineBg: "#15161b", spineText: "#ffffff", edge: "#111217", frame: "#15161b", framePad: 1.6, faceClass: "box-cardboard", band: { bg: "#15161b", text: "SUPER NINTENDO", color: "#ef4444", height: "11%" } },
-  { key: "n64", label: "Nintendo 64 (papelão)", aspect: 0.74, depth: 34, radius: 5, spineBg: "#c8102e", spineText: "#ffffff", edge: "#8f0b21", faceClass: "box-cardboard", band: { bg: "#111111", text: "NINTENDO 64", color: "#ffffff", height: "10%" } },
-  { key: "gamecube", label: "GameCube", aspect: 0.71, depth: 26, radius: 8, spineBg: "#23233d", spineText: "#ffffff", edge: "#23233d", band: { bg: "#23233d", text: "NINTENDO GAMECUBE", color: "#ffffff", height: "9%" } },
-  { key: "wii", label: "Wii", aspect: 0.71, depth: 26, radius: 8, spineBg: "#f5f5f7", spineText: "#555b66", edge: "#e8e8ec", frame: "#f7f7f9", framePad: 2.6, band: { bg: "#f7f7f9", text: "Wii", color: "#8a8f98", height: "10%", align: "left" } },
-  { key: "wii-u", label: "Wii U", aspect: 0.79, depth: 24, radius: 10, spineBg: "#009ac7", spineText: "#ffffff", edge: "#00779c", band: { bg: "#009ac7", text: "Wii U", color: "#ffffff", height: "11%" } },
-  { key: "switch", label: "Nintendo Switch", aspect: 0.61, depth: 16, radius: 7, spineBg: "#e60012", spineText: "#ffffff", edge: "#b3000e", band: { bg: "#e60012", text: "NINTENDO SWITCH", color: "#ffffff", height: "9%" } },
-  { key: "switch-2", label: "Nintendo Switch 2", aspect: 0.61, depth: 16, radius: 7, spineBg: "#e60012", spineText: "#ffffff", edge: "#b3000e", frame: "#e60012", framePad: 1.8, band: { bg: "#e60012", text: "NINTENDO SWITCH 2", color: "#ffffff", height: "11%" } },
-  { key: "game-boy", label: "Game Boy (papelão)", aspect: 0.98, depth: 22, radius: 5, spineBg: "#9aa0a6", spineText: "#22242a", edge: "#8b9096", frame: "#c9ccd1", framePad: 2, faceClass: "box-cardboard", band: { bg: "#c9ccd1", text: "GAME BOY", color: "#2b2f6e", height: "12%" } },
-  { key: "gbc", label: "Game Boy Color (papelão)", aspect: 0.98, depth: 22, radius: 5, spineBg: "#6d28d9", spineText: "#ffffff", edge: "#4c1d95", faceClass: "box-cardboard", band: { bg: "#5b21b6", text: "GAME BOY COLOR", color: "#fde047", height: "12%" } },
-  { key: "gba", label: "Game Boy Advance (papelão quadrado)", aspect: 1.0, depth: 32, radius: 3, spineBg: "linear-gradient(180deg, #34394b 0%, #1d202b 100%)", spineText: "#ffffff", edge: "#202430", faceClass: "box-cardboard" },
-  { key: "ds", label: "Nintendo DS", aspect: 0.9, depth: 20, radius: 7, spineBg: "#1c1c22", spineText: "#ffffff", edge: "#1c1c22", band: { bg: "#1c1c22", text: "NINTENDO DS", color: "#ffffff", height: "10%" } },
-  { key: "3ds", label: "Nintendo 3DS", aspect: 0.9, depth: 20, radius: 7, spineBg: "#f2f2f4", spineText: "#c8102e", edge: "#e6e6ea", frame: "#f7f7f9", framePad: 2, band: { bg: "#f7f7f9", text: "NINTENDO 3DS", color: "#d40000", height: "10%" } },
-  { key: "master-system", label: "Master System (quadriculada)", aspect: 0.74, depth: 28, radius: 6, spineClass: "box-grid-master", spineText: "#d5001c", edge: "#eeeeee", frame: "#f8f8f8", framePad: 1.5, band: { className: "box-grid-master", text: "MASTER SYSTEM", color: "#d5001c", height: "13%" } },
-  { key: "mega-drive", label: "Mega Drive (caixa plástica)", aspect: 0.72, depth: 30, radius: 6, spineClass: "box-grid-mega", spineText: "#ffffff", edge: "#111111", band: { className: "box-grid-mega", text: "MEGA DRIVE", color: "#ffffff", height: "13%" } },
-  { key: "saturn", label: "Sega Saturn", aspect: 0.56, depth: 28, radius: 6, spineBg: "#101018", spineText: "#ffffff", edge: "#101018", band: { bg: "#101018", text: "SEGA SATURN", color: "#ffffff", height: "8%" } },
-  { key: "dreamcast", label: "Dreamcast (jewel case)", aspect: 1.08, depth: 18, radius: 4, spineBg: "#f4f4f6", spineText: "#e85d04", edge: "#e2e2e8", frame: "#f0f0f4", framePad: 1.6, faceClass: "box-jewel-edge", band: { bg: "#ffffff", text: "Dreamcast", color: "#e85d04", height: "11%", italic: true } },
-  { key: "atari-2600", label: "Atari 2600 (papelão anos 80)", aspect: 0.74, depth: 32, radius: 5, spineBg: "#191919", spineText: "#ffffff", edge: "#191919", faceClass: "box-cardboard", band: { bg: "#191919", text: "ATARI 2600", color: "#ffffff", height: "11%" }, rainbow: true },
-  { key: "pc", label: "PC (caixa grande)", aspect: 0.75, depth: 44, radius: 6, spineBg: "#1d2a52", spineText: "#ffffff", edge: "#141d3a", faceClass: "box-cardboard", band: { bg: "#1d2a52", text: "PC", color: "#ffffff", height: "10%" } },
-  { key: "celular", label: "Celular", aspect: 0.56, depth: 14, radius: 18, spineText: "#ffffff", edge: "#1b2450" },
-];
-
-function boxFormatSpec(key: BoxFormatKey): BoxFormatSpec {
-  return BOX_FORMATS.find((f) => f.key === key) ?? BOX_FORMATS[0]!;
-}
-
-/** Detecta o formato da caixa pelo texto livre do campo plataforma. */
-function detectBoxFormat(platform: string | null): BoxFormatSpec {
-  const text = ` ${(platform ?? "")
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim()} `;
-  const rules: Array<[RegExp, BoxFormatKey]> = [
-    [/ ps ?5 | playstation ?5 /, "ps5"],
-    [/ ps ?4 | playstation ?4 /, "ps4"],
-    [/ ps ?3 | playstation ?3 /, "ps3"],
-    [/ ps ?2 | playstation ?2 /, "ps2"],
-    [/ ps ?vita | vita /, "ps-vita"],
-    [/ psp | playstation portable /, "psp"],
-    [/ ps ?1 | psx | playstation ?1 | playstation /, "ps1"],
-    [/ xbox series /, "xbox-series"],
-    [/ xbox one /, "xbox-one"],
-    [/ xbox ?360 /, "xbox-360"],
-    [/ xbox classico | xbox original /, "xbox-classico"],
-    [/ xbox /, "xbox-one"],
-    [/ switch ?2 | nintendo switch ?2 /, "switch-2"],
-    [/ switch /, "switch"],
-    [/ wii ?u /, "wii-u"],
-    [/ wii /, "wii"],
-    [/ gamecube | game cube | gc /, "gamecube"],
-    [/ nintendo ?64 | n64 /, "n64"],
-    [/ super nintendo | snes /, "snes"],
-    [/ game boy advance | gba /, "gba"],
-    [/ game boy color | gbc /, "gbc"],
-    [/ game boy | gb /, "game-boy"],
-    [/ 3ds /, "3ds"],
-    [/ nintendo ds | ds | nds /, "ds"],
-    [/ nes | nintendinho | nintendo /, "nes"],
-    [/ master system /, "master-system"],
-    [/ mega drive | megadrive | genesis /, "mega-drive"],
-    [/ saturn /, "saturn"],
-    [/ dreamcast /, "dreamcast"],
-    [/ atari /, "atari-2600"],
-    [/ pc | windows | computador | steam | epic /, "pc"],
-    [/ celular | android | ios | mobile | smartphone /, "celular"],
-  ];
-  for (const [pattern, key] of rules) {
-    if (pattern.test(text)) return boxFormatSpec(key);
-  }
-  return boxFormatSpec("padrao");
-}
-
-/** Formato do jogo: o escolhido manualmente, ou o detectado pela plataforma. */
+/** Formato da caixinha: o escolhido manualmente, ou o detectado pela plataforma/nicho. */
 function boxFormatOf(game: Game): BoxFormatSpec {
-  return game.boxFormat ? boxFormatSpec(game.boxFormat) : detectBoxFormat(game.platform);
+  return game.boxFormat
+    ? boxFormatSpec(game.boxFormat)
+    : detectBoxFormat(game.platform, game.mediaType);
 }
 
 function fmtDate(iso: string | null): string {
@@ -806,6 +675,74 @@ function BoxFace({
  * console (proporção/espessura) só aparece na caixinha 3D da ficha; aqui
  * ficam só os detalhes de identificação da plataforma (faixa/moldura).
  */
+/** Textura realista das folhinhas empilhadas fechadas nas bordas de Livros, Mangás e Revistas HQ! */
+function paperPagesEdgeStyle(
+  spec: BoxFormatSpec,
+  axis: "vertical" | "horizontal",
+): { background: string; boxShadow: string } {
+  const base = spec.pageColor ?? "#f3ead6";
+  const lineColor =
+    spec.isPrintMedia === "hq"
+      ? "rgba(100,116,139,0.22)"
+      : spec.isPrintMedia === "manga"
+        ? "rgba(75,65,52,0.26)"
+        : "rgba(110,84,52,0.24)";
+  const dir = axis === "vertical" ? "90deg" : "180deg";
+  const step = spec.isPrintMedia === "hq" ? "2.5px" : "3px";
+  return {
+    background: `repeating-linear-gradient(${dir}, ${base} 0px, ${base} calc(${step} - 1px), ${lineColor} calc(${step} - 1px), ${lineColor} ${step})`,
+    boxShadow:
+      axis === "vertical"
+        ? `inset 2px 0 0 ${spec.edge}, inset -2px 0 0 ${spec.edge}, inset 0 0 6px rgba(0,0,0,0.18)`
+        : `inset 0 2px 0 ${spec.edge}, inset 0 -2px 0 ${spec.edge}, inset 0 0 6px rgba(0,0,0,0.18)`,
+  };
+}
+
+/** Selinho discreto no cantinho superior da capinha (sem cobrir a arte!):
+ *  - Animes, Séries, Doramas e Livros/Mangás com tudo completo: selo verde "Finalizado"
+ *  - Filmes vistos no cinema: selo "Visto no cinema" no cantinho
+ */
+function CoverCornerSeal({
+  game,
+  spec,
+}: {
+  game: Game;
+  spec: BoxFormatSpec;
+}) {
+  const isAllSeasonsDone =
+    (game.mediaType === "animes" ||
+      game.mediaType === "series" ||
+      game.mediaType === "doramas" ||
+      game.mediaType === "livros") &&
+    game.seasonsWatched === "all";
+
+  if (isAllSeasonsDone) {
+    return (
+      <span
+        aria-label="Finalizado (todas as temporadas)"
+        className="pointer-events-none absolute right-1.5 z-20 inline-flex items-center gap-0.5 rounded-full bg-emerald-500/95 px-1.5 py-[2px] text-[7.5px] leading-none font-black tracking-wide text-white uppercase shadow-[0_2px_6px_rgba(0,0,0,0.6)] ring-1 ring-emerald-200/80 sm:text-[8.5px]"
+        style={{ top: spec.band ? "12%" : "6px" }}
+      >
+        ✓ Finalizado
+      </span>
+    );
+  }
+
+  if (game.mediaType === "filmes" && game.watchedInCinema) {
+    return (
+      <span
+        aria-label="Visto no cinema"
+        className="pointer-events-none absolute right-1.5 z-20 inline-flex items-center gap-0.5 rounded-full bg-gradient-to-r from-amber-300 via-yellow-400 to-rose-400 px-1.5 py-[2px] text-[7px] leading-none font-black tracking-tight text-[#141a38] shadow-[0_2px_6px_rgba(0,0,0,0.65)] ring-1 ring-white/75 sm:text-[8px]"
+        style={{ top: spec.band ? "12%" : "6px" }}
+      >
+        <Ticket size={8.5} className="shrink-0" /> Visto no cinema
+      </span>
+    );
+  }
+
+  return null;
+}
+
 function Cover({ game, className = "" }: { game: Game; className?: string }) {
   const spec = boxFormatOf(game);
   const standard = boxFormatSpec("padrao");
@@ -945,7 +882,7 @@ function ShelfBox3D({
   game: Game;
   onOpen: () => void;
 }) {
-  const s = sectionOf(game.section);
+  const s = sectionOf(game.section, game.mediaType);
   const spec = boxFormatOf(game);
   const boxRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
@@ -1136,6 +1073,7 @@ function ShelfBox3D({
         >
           <BoxFace spec={spec}>
             <CoverArt game={game} />
+            <CoverCornerSeal game={game} spec={spec} />
           </BoxFace>
         </div>
 
@@ -1203,38 +1141,46 @@ function ShelfBox3D({
           </span>
         </div>
 
-        {/* Borda direita */}
+        {/* Borda direita (folhinhas fechadas em Livro/Mangá/HQ!) */}
         <div
           aria-hidden
           className="box3d-face top-0 right-0 h-full"
           style={{
             width: depth,
             transform: `rotateY(90deg) translateZ(${half}px)`,
-            background: sectionSpine
-              ? "linear-gradient(180deg, #2b3563, #141a38)"
-              : `linear-gradient(180deg, ${spec.edge}, rgb(0 0 0 / 0.35)), ${spec.edge}`,
+            ...(spec.isPrintMedia
+              ? paperPagesEdgeStyle(spec, "vertical")
+              : {
+                  background: sectionSpine
+                    ? "linear-gradient(180deg, #2b3563, #141a38)"
+                    : `linear-gradient(180deg, ${spec.edge}, rgb(0 0 0 / 0.35)), ${spec.edge}`,
+                }),
           }}
         />
 
-        {/* Topo */}
+        {/* Topo (folhinhas fechadas em Livro/Mangá/HQ!) */}
         <div
           aria-hidden
           className="box3d-face top-0 left-0 w-full"
           style={{
             height: depth,
             transform: `rotateX(90deg) translateZ(${half}px)`,
-            background: spec.spineClass ? spec.edge : edgeBg,
+            ...(spec.isPrintMedia
+              ? paperPagesEdgeStyle(spec, "horizontal")
+              : { background: spec.spineClass ? spec.edge : edgeBg }),
           }}
         />
 
-        {/* Base */}
+        {/* Base (folhinhas fechadas em Livro/Mangá/HQ!) */}
         <div
           aria-hidden
           className="box3d-face bottom-0 left-0 w-full"
           style={{
             height: depth,
             transform: `rotateX(-90deg) translateZ(${half}px)`,
-            background: sectionSpine ? "#141a38" : spec.edge,
+            ...(spec.isPrintMedia
+              ? paperPagesEdgeStyle(spec, "horizontal")
+              : { background: sectionSpine ? "#141a38" : spec.edge }),
           }}
         />
       </div>
@@ -1304,7 +1250,7 @@ function ShelfBox3D({
 
 /** Descrição curta da contracapa gerada, só com dados conhecidos da ficha. */
 function backBlurb(game: Game): string {
-  const s = sectionOf(game.section);
+  const s = sectionOf(game.section, game.mediaType);
   const year = game.releaseOn?.slice(0, 4);
   const intro = [
     game.genre ? `Um ${game.genre}` : null,
@@ -1343,7 +1289,7 @@ function GeneratedBackCover({
   spec: BoxFormatSpec;
   rows: Array<[string, string]>;
 }) {
-  const s = sectionOf(game.section);
+  const s = sectionOf(game.section, game.mediaType);
   const src = coverSrc(game);
   const hue = placeholderHue(game);
   const shots = ["18% 22%", "50% 55%", "82% 30%"];
@@ -1584,14 +1530,248 @@ const FRONT_POSE = { x: 6, y: 22 };
  * e o giro automático retoma sozinho um instante depois de soltar
  * (se estava ligado). Toque duplo ou botão volta pra frente.
  */
+/** Páginas internas abertas em 3D para Livro (texto real), Mangá (cenas reais) e HQ (páginas coloridas)! */
+function OpenPrintSpread3D({
+  game,
+  kind,
+  pageIndex,
+  onPageIndexChange,
+}: {
+  game: Game;
+  kind: "livro" | "manga" | "hq";
+  pageIndex: number;
+  onPageIndexChange: (next: number) => void;
+}) {
+  const [content, setContent] = useState<ReadingInteriorContent | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [failedImgs, setFailedImgs] = useState<Record<number, boolean>>({});
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setFailedImgs({});
+    void fetchReadingInteriorContent({
+      format: kind,
+      title: game.title,
+      author: game.developer,
+      savedExcerpt: game.readingExcerpt,
+    })
+      .then((res) => {
+        if (active) setContent(res);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [game.id, game.title, game.developer, game.readingExcerpt, kind]);
+
+  const isBook = kind === "livro";
+  const isManga = kind === "manga";
+
+  const textPages = content?.textPages ?? [];
+  const totalBookSpreads = Math.max(1, Math.ceil(textPages.length / 2));
+  const safeBookSpread = pageIndex % totalBookSpreads;
+  const leftText = textPages[safeBookSpread * 2] ?? "";
+  const rightText = textPages[safeBookSpread * 2 + 1] ?? "";
+
+  const validScenes = (content?.sceneUrls ?? []).filter((_, idx) => !failedImgs[idx]);
+  const totalVisualSpreads = Math.max(1, Math.ceil(validScenes.length / 2));
+  const safeVisualSpread = pageIndex % totalVisualSpreads;
+  const leftSceneUrl = validScenes[safeVisualSpread * 2] ?? null;
+  const rightSceneUrl = validScenes[safeVisualSpread * 2 + 1] ?? leftSceneUrl;
+
+  const paperBg = isBook
+    ? "linear-gradient(90deg, #ede0c4 0%, #f8f1e0 14%, #f4ebd6 48%, #d8c8a8 50%, #f7f0de 52%, #f4ebd6 86%, #e7d9ba 100%)"
+    : isManga
+      ? "linear-gradient(90deg, #e2dcd0 0%, #f2ede3 12%, #ede7dc 48%, #c7c0b3 50%, #f2ede3 52%, #ede7dc 88%, #dfd8ca 100%)"
+      : "linear-gradient(90deg, #e8edf5 0%, #ffffff 10%, #f8fafc 48%, #cbd5e1 50%, #ffffff 52%, #f8fafc 90%, #e2e8f0 100%)";
+
+  const totalSpreads = isBook ? totalBookSpreads : totalVisualSpreads;
+
+  return (
+    <div
+      className="flex h-full w-full flex-col items-center justify-center px-1"
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div
+        className="relative grid aspect-[1.46] w-[96%] max-w-[360px] grid-cols-2 overflow-hidden rounded-lg text-left shadow-[0_22px_45px_rgba(0,0,0,0.75)] ring-2"
+        style={{
+          background: paperBg,
+          borderColor: isBook ? "#4a3222" : isManga ? "#1e2230" : "#991b1b",
+          transform: "perspective(900px) rotateX(6deg)",
+          boxShadow:
+            "0 20px 44px rgba(0,0,0,0.72), inset 0 0 0 3px rgba(0,0,0,0.14), 0 6px 0 -2px #d6c8ad, 0 9px 0 -4px #bfae8e",
+        }}
+      >
+        {/* Sombra da dobra central (miolo do livro/mangá/HQ) */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0 left-1/2 z-10 w-6 -translate-x-1/2"
+          style={{
+            background:
+              "linear-gradient(90deg, transparent, rgba(0,0,0,0.22) 48%, rgba(0,0,0,0.34) 50%, rgba(0,0,0,0.18) 54%, transparent)",
+          }}
+        />
+
+        {isBook ? (
+          <>
+            {/* Página esquerda do Livro (título, autor, letra capitular e texto) */}
+            <div className="flex flex-col justify-between p-3 pr-3.5 text-[#2b1f14]">
+              <div>
+                <p className="truncate border-b border-[#b99e74]/60 pb-1 text-[7.5px] font-bold tracking-[0.14em] text-[#7a5a36] uppercase">
+                  {game.title}
+                </p>
+                {safeBookSpread === 0 && (
+                  <p className="mt-1 font-serif text-[10px] leading-tight font-bold text-[#3a2513]">
+                    Capítulo I{game.developer ? ` · ${game.developer}` : ""}
+                  </p>
+                )}
+                {loading ? (
+                  <p className="mt-4 font-serif text-[9px] italic text-[#7a5a36]">
+                    Abrindo páginas do livro…
+                  </p>
+                ) : (
+                  <p className="mt-1.5 font-serif text-[8.5px] leading-[1.45] text-[#2c1e12]">
+                    {leftText && (
+                      <span className="float-left mr-1 font-serif text-lg leading-none font-black text-[#6b3e1b]">
+                        {leftText.charAt(0)}
+                      </span>
+                    )}
+                    {leftText.slice(1)}
+                  </p>
+                )}
+              </div>
+              <span className="text-center font-serif text-[8px] font-semibold text-[#8a6a44]">
+                {safeBookSpread * 2 + 1}
+              </span>
+            </div>
+
+            {/* Página direita do Livro (continuação do texto real) */}
+            <div className="flex flex-col justify-between p-3 pl-3.5 text-[#2b1f14]">
+              <div>
+                <p className="truncate border-b border-[#b99e74]/60 pb-1 text-right text-[7.5px] font-bold tracking-[0.14em] text-[#7a5a36] uppercase">
+                  {game.genre || "Leitura"}
+                </p>
+                {loading ? (
+                  <div className="mt-4 space-y-1.5 opacity-40">
+                    <div className="h-1.5 w-full rounded bg-[#8a6a44]" />
+                    <div className="h-1.5 w-5/6 rounded bg-[#8a6a44]" />
+                    <div className="h-1.5 w-4/5 rounded bg-[#8a6a44]" />
+                  </div>
+                ) : (
+                  <p className="mt-1.5 font-serif text-[8.5px] leading-[1.45] text-[#2c1e12]">
+                    {rightText || "— Fim do trecho —"}
+                  </p>
+                )}
+              </div>
+              <span className="text-center font-serif text-[8px] font-semibold text-[#8a6a44]">
+                {safeBookSpread * 2 + 2}
+              </span>
+            </div>
+          </>
+        ) : (
+          <>
+            {/* Páginas internas do Mangá (quadros P&B / cena real) ou Revista HQ (páginas coloridas!) */}
+            {[
+              { url: leftSceneUrl, pageNum: safeVisualSpread * 2 + 1, side: "left" as const },
+              { url: rightSceneUrl, pageNum: safeVisualSpread * 2 + 2, side: "right" as const },
+            ].map((pg) => (
+              <div
+                key={`${pg.side}-${pg.pageNum}`}
+                className={`relative flex flex-col justify-between p-2 ${
+                  pg.side === "left" ? "pr-2.5" : "pl-2.5"
+                }`}
+              >
+                <div
+                  className={`relative flex-1 overflow-hidden border-2 bg-black/5 ${
+                    isManga ? "border-[#18181b]" : "border-[#111827] shadow-inner"
+                  }`}
+                >
+                  {loading ? (
+                    <div className="flex h-full w-full flex-col items-center justify-center p-2 text-center">
+                      <span className="text-[9px] font-extrabold text-[#334155]">
+                        {isManga ? "Carregando cena do mangá…" : "Carregando páginas da HQ…"}
+                      </span>
+                    </div>
+                  ) : pg.url ? (
+                    <img
+                      src={pg.url}
+                      alt={`Cena interna de ${game.title}`}
+                      referrerPolicy="no-referrer"
+                      draggable={false}
+                      onError={() => {
+                        const rawIdx = (content?.sceneUrls ?? []).indexOf(pg.url!);
+                        if (rawIdx >= 0) {
+                          setFailedImgs((prev) => ({ ...prev, [rawIdx]: true }));
+                        }
+                      }}
+                      className={`h-full w-full object-cover ${
+                        isManga ? "contrast-110" : "saturate-110"
+                      }`}
+                    />
+                  ) : (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-1 p-2 text-center text-[#1e293b]">
+                      <span className="text-lg">{isManga ? "🍥" : "💥"}</span>
+                      <span className="line-clamp-2 text-[9px] font-black uppercase">
+                        {game.title}
+                      </span>
+                      <span className="text-[8px] font-semibold opacity-70">
+                        {isManga ? "Páginas do Mangá" : "Páginas da HQ"}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <span className="mt-0.5 text-center text-[7.5px] font-black text-[#475569]">
+                  {isManga ? `Pág. ${pg.pageNum} ◂` : `Pág. ${pg.pageNum}`}
+                </span>
+              </div>
+            ))}
+          </>
+        )}
+      </div>
+
+      {/* Controle rápido para virar páginas / trocar cenas dentro do livro/mangá/HQ aberto! */}
+      {totalSpreads > 1 && (
+        <div className="mt-2 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onPageIndexChange((pageIndex - 1 + totalSpreads) % totalSpreads)}
+            className="rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-extrabold text-white ring-1 ring-white/30 hover:bg-black/80"
+          >
+            ‹ Anterior
+          </button>
+          <span className="rounded-full bg-black/45 px-2.5 py-0.5 text-[10.5px] font-bold text-amber-200">
+            {isBook
+              ? `Págs. ${safeBookSpread * 2 + 1}–${safeBookSpread * 2 + 2}`
+              : isManga
+                ? `Cena ${safeVisualSpread + 1} / ${totalVisualSpreads}`
+                : `Páginas ${safeVisualSpread + 1} / ${totalVisualSpreads}`}
+          </span>
+          <button
+            type="button"
+            onClick={() => onPageIndexChange((pageIndex + 1) % totalSpreads)}
+            className="rounded-full bg-[#ffb627] px-2.5 py-1 text-[11px] font-extrabold text-[#141a38] shadow"
+          >
+            {isBook ? "Virar página ›" : isManga ? "Próxima cena ›" : "Próxima pág. ›"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Cover3D({ game }: { game: Game }) {
-  const s = sectionOf(game.section);
+  const s = sectionOf(game.section, game.mediaType);
   const spec = boxFormatOf(game);
+  const printKind = spec.isPrintMedia ?? null;
   // A rotação vai direto no elemento (sem setState a cada quadro):
   // re-renderizar a caixa 3D 60x por segundo pesava demais no celular
   // do Lucas e a ficha abria em tela preta.
   const boxRef = useRef<HTMLDivElement | null>(null);
   const [opened, setOpened] = useState(false);
+  const [printPageIdx, setPrintPageIdx] = useState(0);
   const [showMediaTools, setShowMediaTools] = useState(false);
   const [mediaOverride, setMediaOverride] = useState<MediaOverride | null>(() =>
     loadMediaOverride(game.id),
@@ -2007,6 +2187,7 @@ function Cover3D({ game }: { game: Game }) {
             >
               <BoxFace spec={spec}>
                 <CoverArt game={game} />
+                <CoverCornerSeal game={game} spec={spec} />
               </BoxFace>
             </div>
             {/* Lado interno da tampa: encarte/manual quando a caixinha abre */}
@@ -2089,26 +2270,32 @@ function Cover3D({ game }: { game: Game }) {
             </span>
           </div>
 
-          {/* Borda direita (abertura da caixa) */}
+          {/* Borda direita (folhinhas fechadas em Livro/Mangá/HQ!) */}
           <div
             aria-hidden
             className="box3d-face top-0 right-0 h-full"
             style={{
               width: depth,
               transform: `rotateY(90deg) translateZ(${half}px)`,
-              background: sectionSpine
-                ? "linear-gradient(180deg, #2b3563, #141a38)"
-                : `linear-gradient(180deg, ${spec.edge}, rgb(0 0 0 / 0.35)), ${spec.edge}`,
+              ...(spec.isPrintMedia
+                ? paperPagesEdgeStyle(spec, "vertical")
+                : {
+                    background: sectionSpine
+                      ? "linear-gradient(180deg, #2b3563, #141a38)"
+                      : `linear-gradient(180deg, ${spec.edge}, rgb(0 0 0 / 0.35)), ${spec.edge}`,
+                  }),
             }}
           />
-          {/* Topo e base */}
+          {/* Topo e base (folhinhas fechadas em Livro/Mangá/HQ!) */}
           <div
             aria-hidden
             className="box3d-face top-0 left-0 w-full"
             style={{
               height: depth,
               transform: `rotateX(90deg) translateZ(${half}px)`,
-              background: spec.spineClass ? spec.edge : edgeBg,
+              ...(spec.isPrintMedia
+                ? paperPagesEdgeStyle(spec, "horizontal")
+                : { background: spec.spineClass ? spec.edge : edgeBg }),
             }}
           />
           {/* Base */}
@@ -2118,20 +2305,31 @@ function Cover3D({ game }: { game: Game }) {
             style={{
               height: depth,
               transform: `rotateX(-90deg) translateZ(${half}px)`,
-              background: sectionSpine ? "#141a38" : spec.edge,
+              ...(spec.isPrintMedia
+                ? paperPagesEdgeStyle(spec, "horizontal")
+                : { background: sectionSpine ? "#141a38" : spec.edge }),
             }}
           />
         </div>
 
-        {/* Mídia física 3D saindo de dentro da caixinha aberta! */}
+        {/* Interior 3D aberto: Páginas de Livro/Mangá/HQ OU Mídia Física 3D (cartucho/disco)! */}
         {opened && (
           <div className="media-pop-out absolute inset-0 z-20 flex items-center justify-center">
             <SafeBoundary fallback={null}>
-              <PhysicalMedia3D
-                game={game}
-                format={spec.key}
-                override={mediaOverride}
-              />
+              {printKind ? (
+                <OpenPrintSpread3D
+                  game={game}
+                  kind={printKind}
+                  pageIndex={printPageIdx}
+                  onPageIndexChange={setPrintPageIdx}
+                />
+              ) : (
+                <PhysicalMedia3D
+                  game={game}
+                  format={spec.key}
+                  override={mediaOverride}
+                />
+              )}
             </SafeBoundary>
           </div>
         )}
@@ -2143,7 +2341,13 @@ function Cover3D({ game }: { game: Game }) {
       >
         <Hand size={15} />
         {opened
-          ? "Arrasta a fita/disco pra girar 360° e ver frente e verso"
+          ? printKind === "livro"
+            ? "Livro aberto · leia o trecho e vire as páginas abaixo"
+            : printKind === "manga"
+              ? "Mangá aberto · veja as cenas internas e passe as páginas"
+              : printKind === "hq"
+                ? "HQ aberta · confira os quadros coloridos internos"
+                : "Arrasta a fita/disco pra girar 360° e ver frente e verso"
           : "Ela já gira sozinha · arrasta pra girar do teu jeito"}
       </p>
       <p
@@ -2151,14 +2355,19 @@ function Cover3D({ game }: { game: Game }) {
         style={{ textShadow: "0 1px 8px rgb(0 0 0 / 0.7)" }}
       >
         {opened
-          ? `${mediaInfo.label} · ${isCartOrCard && !mediaOverride?.shellColor ? defaultShell.label : mediaInfo.subtitle}`
-          : `Caixinha no formato ${spec.label}`}
+          ? `${mediaInfo.label} · ${isCartOrCard && !printKind && !mediaOverride?.shellColor ? defaultShell.label : mediaInfo.subtitle}`
+          : printKind
+            ? `Modelo 3D no formato ${spec.label}`
+            : `Caixinha no formato ${spec.label}`}
       </p>
 
       <div className="mt-3 flex flex-wrap justify-center gap-2">
         <button
           type="button"
-          onClick={toggleOpenCase}
+          onClick={() => {
+            if (!opened) setPrintPageIdx(0);
+            toggleOpenCase();
+          }}
           aria-pressed={opened}
           className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-extrabold whitespace-nowrap shadow transition ${
             opened
@@ -2166,10 +2375,24 @@ function Cover3D({ game }: { game: Game }) {
               : "bg-white/20 text-white ring-1 ring-white/40 hover:bg-white/30"
           }`}
         >
-          <Disc3 size={15} />
-          {opened ? "Fechar caixinha" : "Abrir caixinha"}
+          {printKind ? <BookOpen size={15} /> : <Disc3 size={15} />}
+          {opened
+            ? printKind === "livro"
+              ? "Fechar livro"
+              : printKind === "manga"
+                ? "Fechar mangá"
+                : printKind === "hq"
+                  ? "Fechar HQ"
+                  : "Fechar caixinha"
+            : printKind === "livro"
+              ? "Abrir livro"
+              : printKind === "manga"
+                ? "Abrir mangá"
+                : printKind === "hq"
+                  ? "Abrir HQ"
+                  : "Abrir caixinha"}
         </button>
-        {opened && (
+        {opened && !printKind && (
           <button
             type="button"
             onClick={() => setShowMediaTools((v) => !v)}
@@ -2413,7 +2636,7 @@ function Cover3D({ game }: { game: Game }) {
  * girando suavemente em CSS puro sem pesar no celular.
  */
 function MiniCover3D({ game }: { game: Game }) {
-  const s = sectionOf(game.section);
+  const s = sectionOf(game.section, game.mediaType);
   const spec = boxFormatOf(game);
   const depth = Math.max(8, Math.round(spec.depth * 0.46));
   const half = depth / 2;
@@ -2500,15 +2723,19 @@ function MiniCover3D({ game }: { game: Game }) {
           </span>
         </span>
 
-        {/* Borda direita */}
+        {/* Borda direita (folhinhas fechadas em Livro/Mangá/HQ!) */}
         <span
           className="box3d-face top-0 right-0 block h-full"
           style={{
             width: depth,
             transform: `rotateY(90deg) translateZ(${half}px)`,
-            background: sectionSpine
-              ? "linear-gradient(180deg, #2b3563, #141a38)"
-              : `linear-gradient(180deg, ${spec.edge}, rgb(0 0 0 / 0.35)), ${spec.edge}`,
+            ...(spec.isPrintMedia
+              ? paperPagesEdgeStyle(spec, "vertical")
+              : {
+                  background: sectionSpine
+                    ? "linear-gradient(180deg, #2b3563, #141a38)"
+                    : `linear-gradient(180deg, ${spec.edge}, rgb(0 0 0 / 0.35)), ${spec.edge}`,
+                }),
           }}
         />
 
@@ -2518,7 +2745,9 @@ function MiniCover3D({ game }: { game: Game }) {
           style={{
             height: depth,
             transform: `rotateX(90deg) translateZ(${half}px)`,
-            background: spec.spineClass ? spec.edge : edgeBg,
+            ...(spec.isPrintMedia
+              ? paperPagesEdgeStyle(spec, "horizontal")
+              : { background: spec.spineClass ? spec.edge : edgeBg }),
           }}
         />
 
@@ -2528,7 +2757,9 @@ function MiniCover3D({ game }: { game: Game }) {
           style={{
             height: depth,
             transform: `rotateX(-90deg) translateZ(${half}px)`,
-            background: sectionSpine ? "#141a38" : spec.edge,
+            ...(spec.isPrintMedia
+              ? paperPagesEdgeStyle(spec, "horizontal")
+              : { background: sectionSpine ? "#141a38" : spec.edge }),
           }}
         />
       </span>
@@ -2536,8 +2767,49 @@ function MiniCover3D({ game }: { game: Game }) {
   );
 }
 
+function fmtSeasonsWatched(
+  seasonsWatched: string | null | undefined,
+  totalSeasons?: number | null,
+): string {
+  if (!seasonsWatched) return "Não registrado";
+  if (seasonsWatched === "all") {
+    return totalSeasons && totalSeasons > 0
+      ? `Todas (${totalSeasons} ${totalSeasons === 1 ? "temporada" : "temporadas"})`
+      : "Todas as temporadas";
+  }
+  const n = Number(seasonsWatched);
+  if (Number.isFinite(n) && n > 0) {
+    return `${n} ${n === 1 ? "temporada" : "temporadas"}`;
+  }
+  return seasonsWatched;
+}
+
+function fmtEpisodes(episodes: number | null | undefined): string {
+  if (episodes == null || episodes <= 0) return "Não registrado";
+  return `${episodes} ${episodes === 1 ? "episódio" : "episódios"}`;
+}
+
+function fmtIssueBadge(game: Game): string | null {
+  const num = game.issueNumber?.trim().replace(/^#+/, "");
+  if (!num) return null;
+  const spec = boxFormatOf(game);
+  if (spec.isPrintMedia === "hq") return `Edição #${num}`;
+  if (spec.isPrintMedia === "manga") return `Vol. ${num}`;
+  return `Vol. ${num}`;
+}
+
+function fmtPages(pages: number | null | undefined): string {
+  if (pages == null || pages <= 0) return "Não registrado";
+  return `${pages} ${pages === 1 ? "página" : "páginas"}`;
+}
+
 /** Ordena a prateleira (e a navegação anterior/próximo do card). */
-function sortGames(list: Game[], sort: SortKey): Game[] {
+function sortGames(
+  list: Game[],
+  sort: SortKey,
+  isEpisodic = false,
+  isReading = false,
+): Game[] {
   const byDate = (a: Game, b: Game) =>
     (b.finishedOn ?? "").localeCompare(a.finishedOn ?? "") || b.id - a.id;
   const copy = [...list];
@@ -2545,6 +2817,16 @@ function sortGames(list: Game[], sort: SortKey): Game[] {
     case "nota":
       return copy.sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1) || byDate(a, b));
     case "horas":
+      if (isEpisodic) {
+        return copy.sort(
+          (a, b) => (b.totalEpisodes ?? -1) - (a.totalEpisodes ?? -1) || byDate(a, b),
+        );
+      }
+      if (isReading) {
+        return copy.sort(
+          (a, b) => (b.totalPages ?? -1) - (a.totalPages ?? -1) || byDate(a, b),
+        );
+      }
       return copy.sort(
         (a, b) => (b.hoursSeconds ?? -1) - (a.hoursSeconds ?? -1) || byDate(a, b),
       );
@@ -2627,6 +2909,58 @@ export function App({
     unopenedGifts[0]?.senderProfile ?? unclaimedClothingGifts[0]?.senderProfile ?? null;
   const socialBadgeCount = incomingRequests.length + incomingInvites.length;
 
+  // Presença global online dos amigos + alerta ao vivo quando amigo entra no Quarto 3D dele!
+  const [onlineUsers, setOnlineUsers] = useState<Map<string, GlobalOnlinePeer>>(() => new Map());
+  const [insideOwnRoom, setInsideOwnRoom] = useState(false);
+  const [friendInRoomAlert, setFriendInRoomAlert] = useState<UserProfile | null>(null);
+  const presenceClientRef = useRef<GlobalAppPresenceClient | null>(null);
+  const prevFriendsInRoomRef = useRef<Set<string>>(new Set());
+  const friendsListRef = useRef(friendsList);
+  friendsListRef.current = friendsList;
+
+  const isVisitingFriend =
+    !isVisiting || friendsList.some((f) => f.profile.userId === visitingProfile?.userId);
+  const isVisitingPending =
+    isVisiting &&
+    [...incomingRequests, ...outgoingRequests].some(
+      (f) => f.profile.userId === visitingProfile?.userId,
+    );
+  const onlineFriendsCount = useMemo(
+    () => friendsList.filter((f) => onlineUsers.has(f.profile.userId)).length,
+    [friendsList, onlineUsers],
+  );
+
+  useEffect(() => {
+    if (!myProfile?.userId) return;
+    const client = new GlobalAppPresenceClient(
+      {
+        userId: myProfile.userId,
+        username: myProfile.username,
+        displayName: myProfile.displayName,
+      },
+      (map) => {
+        setOnlineUsers(new Map(map));
+        const nextInRoom = new Set<string>();
+        for (const f of friendsListRef.current) {
+          const p = map.get(f.profile.userId);
+          if (p?.status === "in_own_room") {
+            nextInRoom.add(f.profile.userId);
+            if (!prevFriendsInRoomRef.current.has(f.profile.userId)) {
+              setFriendInRoomAlert(f.profile);
+              playDoorbellChime();
+            }
+          }
+        }
+        prevFriendsInRoomRef.current = nextInRoom;
+      },
+    );
+    presenceClientRef.current = client;
+    return () => {
+      presenceClientRef.current = null;
+      client.dispose();
+    };
+  }, [myProfile?.userId, myProfile?.username, myProfile?.displayName]);
+
   useEffect(() => {
     if (!myProfile?.userId) return;
     return subscribeSocialNotifications(myProfile.userId, {
@@ -2651,9 +2985,36 @@ export function App({
     queryFn: () =>
       api.listGames(visitingProfile ? { userId: visitingProfile.userId } : {}),
   });
-  const games = useMemo(() => gamesQuery.data?.games ?? [], [gamesQuery.data]);
+  const allGames = useMemo(() => gamesQuery.data?.games ?? [], [gamesQuery.data]);
+  const [mediaType, setMediaType] = useState<MediaType>("games");
+  const activeNiche = nicheOf(mediaType);
+  const nicheSections = activeNiche.sections;
+
+  const games = useMemo(
+    () => allGames.filter((g) => (g.mediaType ?? "games") === mediaType),
+    [allGames, mediaType],
+  );
+
+  const nicheCounts = useMemo(() => {
+    const map = new Map<MediaType, number>();
+    for (const g of allGames) {
+      const mt = g.mediaType ?? "games";
+      map.set(mt, (map.get(mt) ?? 0) + 1);
+    }
+    return map;
+  }, [allGames]);
 
   const [tab, setTab] = useState<TabKey>("dashboard");
+  useEffect(() => {
+    if (!presenceClientRef.current) return;
+    if (tab === "quarto" && !isVisiting && insideOwnRoom) {
+      presenceClientRef.current.setStatus("in_own_room", myProfile?.userId ?? null);
+    } else if (tab === "quarto" && isVisiting && visitingProfile) {
+      presenceClientRef.current.setStatus("visiting_room", visitingProfile.userId);
+    } else {
+      presenceClientRef.current.setStatus("online", null);
+    }
+  }, [tab, isVisiting, insideOwnRoom, myProfile?.userId, visitingProfile?.userId]);
   const [section, setSection] = useState<SectionKey>("zerados");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("recentes");
@@ -2661,16 +3022,43 @@ export function App({
   const [filterDeveloper, setFilterDeveloper] = useState("");
   const [filterDecade, setFilterDecade] = useState("");
   const [filterReleaseYear, setFilterReleaseYear] = useState("");
+  const [filterCinemaOnly, setFilterCinemaOnly] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [formGame, setFormGame] = useState<Game | "new" | null>(null);
   const [notice, setNotice] = useState("");
+
+  function switchMediaType(next: MediaType) {
+    if (next === mediaType) return;
+    const nextNiche = nicheOf(next);
+    setMediaType(next);
+    setSelectedId(null);
+    setFormGame(null);
+    setQuery("");
+    setFilterGenre("");
+    setFilterDeveloper("");
+    setFilterDecade("");
+    setFilterReleaseYear("");
+    setFilterCinemaOnly(false);
+    // Se a aba atual (ex.: Platinados/Infinitos) não existe no novo nicho, volta pra primeira aba dele
+    if (
+      tab !== "dashboard" &&
+      tab !== "quarto" &&
+      !nextNiche.sections.some((s) => s.key === tab)
+    ) {
+      setTab("zerados");
+      setSection("zerados");
+    } else if (!nextNiche.sections.some((s) => s.key === section)) {
+      setSection("zerados");
+    }
+  }
 
   useEffect(() => {
     setFilterGenre("");
     setFilterDeveloper("");
     setFilterDecade("");
     setFilterReleaseYear("");
-  }, [section]);
+    setFilterCinemaOnly(false);
+  }, [section, mediaType]);
 
   const invalidate = () =>
     queryClient.invalidateQueries({
@@ -2726,11 +3114,18 @@ export function App({
 
   const stats = useMemo(() => {
     const totalSeconds = games.reduce((acc, g) => acc + (g.hoursSeconds ?? 0), 0);
+    const totalEpisodes = games
+      .filter((g) => g.section === "zerados")
+      .reduce((acc, g) => acc + (g.totalEpisodes ?? 0), 0);
+    const totalPages = games
+      .filter((g) => g.section === "zerados")
+      .reduce((acc, g) => acc + (g.totalPages ?? 0), 0);
     const rated = games.filter((g) => g.rating != null);
     const avg = rated.length
       ? rated.reduce((acc, g) => acc + (g.rating ?? 0), 0) / rated.length
       : null;
-    return { totalSeconds, avg };
+    const cinemaCount = games.filter((g) => g.watchedInCinema).length;
+    return { totalSeconds, totalEpisodes, totalPages, avg, cinemaCount };
   }, [games]);
 
   const latest = useMemo(() => {
@@ -2769,7 +3164,7 @@ export function App({
   }, [sectionGames]);
 
   const hasActiveFilters = Boolean(
-    filterGenre || filterDeveloper || filterDecade || filterReleaseYear,
+    filterGenre || filterDeveloper || filterDecade || filterReleaseYear || filterCinemaOnly,
   );
 
   function clearShelfFilters() {
@@ -2777,6 +3172,7 @@ export function App({
     setFilterDeveloper("");
     setFilterDecade("");
     setFilterReleaseYear("");
+    setFilterCinemaOnly(false);
   }
 
   const visible = useMemo(() => {
@@ -2796,9 +3192,10 @@ export function App({
         const yr = releaseYearOf(g.releaseOn);
         if (yr == null || String(yr) !== filterReleaseYear) return false;
       }
+      if (filterCinemaOnly && !g.watchedInCinema) return false;
       return true;
     });
-    return sortGames(filtered, sort);
+    return sortGames(filtered, sort, activeNiche.isEpisodic, Boolean(activeNiche.isReading));
   }, [
     sectionGames,
     query,
@@ -2806,10 +3203,13 @@ export function App({
     filterDeveloper,
     filterDecade,
     filterReleaseYear,
+    filterCinemaOnly,
     sort,
+    activeNiche.isEpisodic,
+    activeNiche.isReading,
   ]);
 
-  const selected = games.find((g) => g.id === selectedId) ?? null;
+  const selected = allGames.find((g) => g.id === selectedId) ?? null;
 
   // Navegação anterior/próximo dentro do card (pedido do Lucas em
   // 28/12/2026): passa de jogo sem fechar a ficha, na ordem da
@@ -2855,7 +3255,7 @@ export function App({
     setNavDirection(direction);
     setSelectedId(target.id);
   }
-  const activeSection = sectionOf(section);
+  const activeSection = sectionOf(section, mediaType);
 
   return (
     <div className="relative min-h-screen bg-[var(--bg)] text-[var(--text)]">
@@ -2930,21 +3330,143 @@ export function App({
           </div>
         )}
 
-      {/* Resumo da coleção */}
+      {/* Alerta ao vivo quando um amigo fica online dentro do Quarto 3D dele! */}
+      {friendInRoomAlert &&
+        !(isVisiting && tab === "quarto" && visitingProfile?.userId === friendInRoomAlert.userId) && (
+          <div className="mx-auto max-w-5xl px-4 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-gradient-to-r from-emerald-600/92 via-teal-600/92 to-purple-600/92 px-4 py-2.5 text-white shadow-lg ring-1 ring-emerald-300/45 backdrop-blur">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-emerald-300 ring-4 ring-emerald-300/30" />
+                <p className="truncate text-xs font-extrabold sm:text-sm">
+                  🎮 {friendInRoomAlert.displayName} (@{friendInRoomAlert.username}) acabou de entrar no Quarto 3D dele!
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = friendInRoomAlert;
+                    setFriendInRoomAlert(null);
+                    enterFriendRoom3D(target);
+                  }}
+                  className="rounded-full bg-[#ffb627] px-3.5 py-1.5 text-xs font-extrabold text-[#141a38] shadow transition hover:scale-[1.03]"
+                >
+                  Visitar Quarto 3D
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFriendInRoomAlert(null)}
+                  aria-label="Fechar alerta"
+                  className="rounded-full bg-white/15 p-1.5 text-white/85 hover:bg-white/25"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+      {/* Seletor de Nichos (Games · Filmes · Animes · Séries · Doramas · Livros & Mangás) — GRANDE, CHAMATIVO E CLARO! */}
       <header className="pt-safe">
-        <div className="mx-auto max-w-5xl px-4 pt-5">
+        <div className="mx-auto max-w-5xl px-4 pt-4">
+          <div className="mb-3.5 rounded-3xl bg-[var(--surface)]/85 p-2.5 shadow-xl ring-1 ring-[var(--border)]/80 backdrop-blur">
+            <div className="mb-2 flex items-center justify-between px-1.5">
+              <span className="text-[11px] font-extrabold tracking-wider text-[var(--dim)] uppercase">
+                Escolha sua estante / categoria
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-extrabold text-white ring-1 ring-white/15">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-[#ffb627]" />
+                Você está em: {activeNiche.emoji} {activeNiche.label}
+              </span>
+            </div>
+            <div
+              role="tablist"
+              aria-label="Escolher categoria da coleção"
+              className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6"
+            >
+              {MEDIA_NICHES.map((n) => {
+                const isCurr = mediaType === n.key;
+                const cnt = nicheCounts.get(n.key) ?? 0;
+                const activeBg =
+                  n.key === "filmes"
+                    ? "from-rose-500 via-red-500 to-amber-500 text-white shadow-rose-500/30"
+                    : n.key === "animes"
+                      ? "from-fuchsia-500 via-purple-500 to-indigo-500 text-white shadow-purple-500/30"
+                      : n.key === "series"
+                        ? "from-sky-500 via-cyan-500 to-blue-600 text-white shadow-sky-500/30"
+                        : n.key === "doramas"
+                          ? "from-pink-500 via-rose-400 to-fuchsia-500 text-white shadow-pink-500/30"
+                          : n.key === "livros"
+                            ? "from-emerald-500 via-teal-500 to-cyan-600 text-white shadow-emerald-500/30"
+                            : "from-[#ffb627] via-amber-400 to-orange-400 text-[#141a38] shadow-amber-500/30";
+                return (
+                  <button
+                    key={n.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={isCurr}
+                    onClick={() => switchMediaType(n.key)}
+                    className={`group relative flex items-center justify-between gap-2 overflow-hidden rounded-2xl px-3.5 py-3 text-left transition-all duration-200 ${
+                      isCurr
+                        ? `scale-[1.02] bg-gradient-to-br ${activeBg} shadow-lg ring-2 ring-white/75`
+                        : "bg-[var(--surface-2)]/85 text-[var(--text)] ring-1 ring-[var(--border)]/70 hover:-translate-y-0.5 hover:bg-[var(--surface-2)] hover:ring-[var(--accent)]/60"
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className={`text-xl leading-none transition-transform ${isCurr ? "scale-110" : "group-hover:scale-110"}`}>
+                        {n.emoji}
+                      </span>
+                      <span className="truncate text-xs font-black tracking-tight sm:text-sm">
+                        {n.label}
+                      </span>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-black tabular-nums ${
+                        isCurr
+                          ? n.key === "games"
+                            ? "bg-[#141a38]/20 text-[#141a38]"
+                            : "bg-black/25 text-white"
+                          : "bg-black/25 text-[var(--dim)]"
+                      }`}
+                    >
+                      {cnt}
+                    </span>
+                    {isCurr && (
+                      <span
+                        aria-hidden
+                        className="pointer-events-none absolute right-3 bottom-1 left-3 h-1 rounded-full bg-white/80"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div
-            className={`relative overflow-hidden rounded-3xl px-5 py-6 text-white shadow-lg ${
+            className={`relative overflow-hidden rounded-3xl bg-gradient-to-br px-5 py-6 text-white shadow-lg ${
               isVisiting
-                ? "bg-gradient-to-br from-[#142d4c] via-[#1c3963] to-[#2e2664] ring-2 ring-sky-400/50"
-                : "bg-gradient-to-br from-[#1b2450] via-[#232c63] to-[#3b2a6e]"
+                ? "from-[#142d4c] via-[#1c3963] to-[#2e2664] ring-2 ring-sky-400/50"
+                : activeNiche.headerGradient
             }`}
           >
             <div
               aria-hidden
               className="absolute -top-10 -right-6 opacity-15"
             >
-              <Gamepad2 size={170} />
+              {mediaType === "filmes" ? (
+                <Film size={170} />
+              ) : mediaType === "animes" ? (
+                <Sparkles size={170} />
+              ) : mediaType === "series" ? (
+                <Tv size={170} />
+              ) : mediaType === "doramas" ? (
+                <Heart size={170} />
+              ) : mediaType === "livros" ? (
+                <BookOpen size={170} />
+              ) : (
+                <Gamepad2 size={170} />
+              )}
             </div>
             <div className="relative z-10 flex flex-wrap items-start justify-between gap-3">
               <div className="flex min-w-0 items-center gap-3">
@@ -2988,6 +3510,26 @@ export function App({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                {isVisiting && !isVisitingFriend && visitingProfile && (
+                  <button
+                    type="button"
+                    disabled={isVisitingPending}
+                    onClick={async () => {
+                      try {
+                        await api.sendFriendRequest(visitingProfile.userId);
+                        void queryClient.invalidateQueries({ queryKey: ["friends"] });
+                        setNotice(`Pedido de amizade enviado para @${visitingProfile.username}!`);
+                      } catch (err) {
+                        setNotice(err instanceof Error ? err.message : "Erro ao enviar pedido.");
+                      }
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-400 px-3.5 py-1.5 text-xs font-extrabold text-[#0b1f14] shadow disabled:opacity-65"
+                  >
+                    <Users size={13} />
+                    {isVisitingPending ? "Pedido pendente" : "+ Adicionar amigo"}
+                  </button>
+                )}
+
                 {isVisiting && (
                   <button
                     type="button"
@@ -3008,6 +3550,12 @@ export function App({
                 >
                   <Users size={14} />
                   <span>Amigos</span>
+                  {onlineFriendsCount > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/20 px-1.5 py-0.5 text-[10px] leading-none font-black text-emerald-300 ring-1 ring-emerald-400/45">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      {onlineFriendsCount}
+                    </span>
+                  )}
                   {socialBadgeCount > 0 && (
                     <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] leading-none font-black text-white">
                       {socialBadgeCount}
@@ -3050,13 +3598,27 @@ export function App({
                 <p className="font-[family-name:var(--font-display)] text-2xl font-extrabold whitespace-nowrap text-[#ffb627] sm:text-3xl">
                   {counts.get("zerados") ?? 0}
                 </p>
-                <p className="text-xs font-medium text-white/75">jogos zerados</p>
+                <p className="text-xs font-medium text-white/75">
+                  {activeNiche.itemPlural} {activeNiche.donePlural}
+                </p>
               </div>
               <div>
                 <p className="font-[family-name:var(--font-display)] text-2xl font-extrabold whitespace-nowrap text-[#22d3ee] sm:text-3xl">
-                  {fmtHoursShort(stats.totalSeconds)}
+                  {activeNiche.isEpisodic
+                    ? stats.totalEpisodes > 0
+                      ? stats.totalEpisodes.toLocaleString("pt-BR")
+                      : "0"
+                    : activeNiche.isReading
+                      ? stats.totalPages > 0
+                        ? stats.totalPages.toLocaleString("pt-BR")
+                        : "0"
+                      : fmtHoursShort(stats.totalSeconds)}
                 </p>
-                <p className="text-xs font-medium text-white/75">de jogo somadas</p>
+                <p className="text-xs font-medium text-white/75">
+                  {mediaType === "filmes" && stats.cinemaCount > 0
+                    ? `🎟️ ${stats.cinemaCount} ${stats.cinemaCount === 1 ? "visto no cinema" : "vistos no cinema"}`
+                    : activeNiche.hoursHeroLabel}
+                </p>
               </div>
               <div>
                 <p className="font-[family-name:var(--font-display)] flex items-center gap-1 text-2xl font-extrabold whitespace-nowrap text-[#a78bfa] sm:text-3xl">
@@ -3071,19 +3633,20 @@ export function App({
                 type="button"
                 onClick={() => openGame(latest.id)}
                 className="mt-5 flex w-full items-center gap-3 rounded-2xl bg-white/10 p-3 text-left backdrop-blur transition hover:bg-white/15"
-                aria-label={`Último zerado: ${latest.title}. Abrir ficha`}
+                aria-label={`${activeNiche.latestLabel}: ${latest.title}. Abrir ficha`}
               >
                 <div className="w-10 shrink-0">
                   <Cover game={latest} />
                 </div>
                 <span className="min-w-0">
                   <span className="block text-xs font-semibold tracking-wide text-[#ffb627] uppercase">
-                    Último zerado
+                    {activeNiche.latestLabel}
                   </span>
                   <span className="block truncate font-semibold">{latest.title}</span>
                   <span className="block text-sm text-white/75">
                     {fmtDate(latest.finishedOn)}
                     {latest.platform ? ` · ${latest.platform}` : ""}
+                    {latest.watchedInCinema ? " · 🎟️ Visto no cinema" : ""}
                   </span>
                 </span>
                 <span className="ml-auto shrink-0">
@@ -3095,12 +3658,18 @@ export function App({
         </div>
       </header>
 
-      {/* Abas: Dashboard + Meu Quarto 3D + seções da coleção */}
+      {/* Abas: Dashboard + Meu Quarto 3D + seções do nicho atual */}
       <nav
         aria-label="Seções da coleção"
         className="sticky top-0 z-20 mt-4 bg-[var(--bg)]/82 backdrop-blur-md"
       >
-        <div className="mx-auto grid max-w-5xl grid-cols-3 gap-1 px-3 py-2 sm:grid-cols-6 sm:gap-1.5 sm:px-4">
+        <div
+          className={`mx-auto grid max-w-5xl gap-1 px-3 py-2 sm:gap-1.5 sm:px-4 ${
+            nicheSections.length === 4
+              ? "grid-cols-3 sm:grid-cols-6"
+              : "grid-cols-2 sm:grid-cols-4"
+          }`}
+        >
           <button
             type="button"
             onClick={() => setTab("dashboard")}
@@ -3118,7 +3687,7 @@ export function App({
             <span
               className={`block text-xs ${tab === "dashboard" ? "text-[#141a38]/70" : ""}`}
             >
-              estatísticas
+              {activeNiche.label.toLowerCase()}
             </span>
           </button>
           <button
@@ -3141,8 +3710,9 @@ export function App({
               estante
             </span>
           </button>
-          {SECTIONS.map((s) => {
+          {nicheSections.map((s) => {
             const active = tab === s.key;
+            const c = counts.get(s.key) ?? 0;
             return (
               <button
                 key={s.key}
@@ -3163,8 +3733,7 @@ export function App({
                   {s.label}
                 </span>
                 <span className={`block text-xs ${active ? "text-[#141a38]/70" : ""}`}>
-                  {counts.get(s.key) ?? 0}{" "}
-                  {(counts.get(s.key) ?? 0) === 1 ? "jogo" : "jogos"}
+                  {c} {c === 1 ? activeNiche.itemSingular : activeNiche.itemPlural}
                 </span>
               </button>
             );
@@ -3188,18 +3757,44 @@ export function App({
               </button>
             </div>
           ) : (
-            <Dashboard games={games} onSelect={openGame} />
+            <Dashboard
+              games={games}
+              niche={activeNiche}
+              onSelect={openGame}
+              readOnly={isVisiting}
+              onEpisodesSynced={() => {
+                invalidate();
+                setNotice("Episódios atualizados automaticamente pela internet!");
+              }}
+            />
           )
         ) : tab === "quarto" ? (
           <RoomShelf3D
             key={visitingProfile?.userId ?? "my-room"}
-            games={games}
+            games={allGames}
             coverOf={coverSrc}
             backCoverOf={backCoverSrc}
             roomOwnerUserId={visitingProfile?.userId ?? myProfile?.userId ?? null}
             roomOwnerProfile={visitingProfile ?? myProfile}
             myProfile={myProfile}
             readOnly={isVisiting}
+            isFriend={isVisitingFriend}
+            friendRequestPending={isVisitingPending}
+            onSendFriendRequest={
+              visitingProfile
+                ? async () => {
+                    await api.sendFriendRequest(visitingProfile.userId);
+                    void queryClient.invalidateQueries({ queryKey: ["friends"] });
+                    setNotice(`Pedido de amizade enviado para @${visitingProfile.username}!`);
+                  }
+                : undefined
+            }
+            onOwnRoomStatusChange={(entered) => {
+              setInsideOwnRoom(entered);
+              if (entered && !isVisiting) {
+                void api.notifyFriendsEnteredMyRoom();
+              }
+            }}
             friends={friendsList}
             unopenedGifts={isVisiting ? [] : unopenedGifts}
             unclaimedClothingGifts={isVisiting ? [] : unclaimedClothingGifts}
@@ -3232,29 +3827,50 @@ export function App({
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Buscar jogo, gênero ou estúdio…"
-                aria-label="Buscar jogo pelo título, gênero ou desenvolvedora"
+                placeholder={activeNiche.searchPlaceholder}
+                aria-label={activeNiche.searchPlaceholder}
                 className="w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] py-2 pr-3 pl-10 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
               />
             </label>
             <select
               value={sort}
               onChange={(e) => setSort(e.target.value as SortKey)}
-              aria-label="Ordenar jogos"
+              aria-label={`Ordenar ${activeNiche.itemPlural}`}
               className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-semibold outline-none focus:border-[var(--accent)] sm:text-base"
             >
-              <option value="recentes">Zerados mais recentes</option>
+              <option value="recentes">{activeNiche.recentSortLabel}</option>
               <option value="lancamento-desc">Lançamento (mais novos)</option>
               <option value="lancamento-asc">Lançamento (mais antigos)</option>
               <option value="nota">Melhor nota</option>
-              <option value="horas">Mais horas</option>
+              <option value="horas">
+                {activeNiche.isEpisodic
+                  ? "Mais episódios"
+                  : activeNiche.isReading
+                    ? "Mais páginas"
+                    : "Mais horas"}
+              </option>
               <option value="titulo">Nome (A–Z)</option>
             </select>
           </div>
 
-          {/* Filtros por Gênero, Desenvolvedora, Década e Ano de lançamento */}
+          {/* Filtros por Gênero, Criador/Estúdio, Década, Ano e Visto no Cinema */}
           {sectionGames.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
+              {activeNiche.showsCinemaToggle && (
+                <button
+                  type="button"
+                  onClick={() => setFilterCinemaOnly((v) => !v)}
+                  aria-pressed={filterCinemaOnly}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-extrabold transition sm:text-sm ${
+                    filterCinemaOnly
+                      ? "border-amber-400 bg-amber-400/20 text-amber-200 shadow-sm"
+                      : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] hover:border-amber-400/60"
+                  }`}
+                >
+                  <Ticket size={14} className="text-amber-400" /> Visto no cinema
+                </button>
+              )}
+
               {filterOptions.genres.length > 0 && (
                 <select
                   value={filterGenre}
@@ -3279,14 +3895,14 @@ export function App({
                 <select
                   value={filterDeveloper}
                   onChange={(e) => setFilterDeveloper(e.target.value)}
-                  aria-label="Filtrar por desenvolvedora"
+                  aria-label={`Filtrar por ${activeNiche.creatorLabel.toLowerCase()}`}
                   className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold outline-none transition sm:text-sm ${
                     filterDeveloper
                       ? "border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--text)]"
                       : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] focus:border-[var(--accent)]"
                   }`}
                 >
-                  <option value="">Todas as desenvolvedoras</option>
+                  <option value="">{activeNiche.creatorFilterAll}</option>
                   {filterOptions.developers.map(([dev, count]) => (
                     <option key={dev} value={dev}>
                       {dev} ({count})
@@ -3387,6 +4003,16 @@ export function App({
                 <Repeat2 size={38} />
               ) : section === "infinitos" ? (
                 <InfinityIcon size={38} />
+              ) : mediaType === "filmes" ? (
+                <Film size={38} />
+              ) : mediaType === "animes" ? (
+                <Sparkles size={38} />
+              ) : mediaType === "series" ? (
+                <Tv size={38} />
+              ) : mediaType === "doramas" ? (
+                <Heart size={38} />
+              ) : mediaType === "livros" ? (
+                <BookOpen size={38} />
               ) : (
                 <Gamepad2 size={38} />
               )}
@@ -3395,7 +4021,7 @@ export function App({
               {query.trim()
                 ? `Nada de “${query.trim()}” em ${activeSection.label}`
                 : hasActiveFilters
-                  ? `Nenhum jogo encontrado com esses filtros em ${activeSection.label}`
+                  ? `Nenhum item encontrado com esses filtros em ${activeSection.label}`
                   : activeSection.emptyTitle}
             </h2>
             <p className="mx-auto mt-1 max-w-xs text-[var(--dim)]">
@@ -3421,7 +4047,7 @@ export function App({
                 className="mt-5 inline-flex items-center gap-2 rounded-2xl px-5 py-3 font-bold text-[#141a38] shadow-md"
                 style={{ backgroundColor: activeSection.color }}
               >
-                <Plus size={19} /> Adicionar jogo
+                <Plus size={19} /> {activeNiche.addButtonLabel}
               </button>
             ) : null}
           </div>
@@ -3437,8 +4063,18 @@ export function App({
                   aria-label={`${game.title}. Abrir ficha`}
                 >
                   <span className="block leading-snug font-bold">{game.title}</span>
-                  <span className="mt-1 block">
+                  {fmtIssueBadge(game) && (
+                    <span className="mt-0.5 inline-block rounded-md bg-amber-400/20 px-1.5 py-0.5 text-[11px] font-extrabold text-amber-300 ring-1 ring-amber-400/40">
+                      {fmtIssueBadge(game)}
+                    </span>
+                  )}
+                  <span className="mt-1 flex flex-wrap items-center gap-1.5">
                     <Stars rating={game.rating} size={15} />
+                    {game.mediaType === "filmes" && game.watchedInCinema && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-400 to-rose-400 px-2 py-0.5 text-[10px] font-black tracking-wide text-[#141a38] shadow-sm">
+                        <Ticket size={11} /> Visto no cinema
+                      </span>
+                    )}
                   </span>
                   <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-[var(--dim)]">
                     {game.platform && (
@@ -3447,10 +4083,34 @@ export function App({
                       </span>
                     )}
                     {game.finishedOn && <span>{fmtDate(game.finishedOn)}</span>}
-                    {game.hoursSeconds != null && (
-                      <span className="inline-flex items-center gap-1">
-                        <Clock3 size={13} /> {fmtHoursShort(game.hoursSeconds)}
-                      </span>
+                    {activeNiche.isEpisodic ? (
+                      <>
+                        {game.seasonsWatched && (
+                          <span className="rounded-md bg-[var(--surface-2)] px-1.5 py-0.5 text-xs font-semibold text-[var(--text)]">
+                            {game.seasonsWatched === "all"
+                              ? "Todas temp."
+                              : `${game.seasonsWatched} temp.`}
+                          </span>
+                        )}
+                        {game.totalEpisodes != null && game.totalEpisodes > 0 && (
+                          <span className="inline-flex items-center gap-1 font-semibold">
+                            {game.totalEpisodes} eps
+                          </span>
+                        )}
+                      </>
+                    ) : activeNiche.isReading ? (
+                      game.totalPages != null &&
+                      game.totalPages > 0 && (
+                        <span className="inline-flex items-center gap-1 font-semibold">
+                          <BookOpen size={12} /> {game.totalPages} págs
+                        </span>
+                      )
+                    ) : (
+                      game.hoursSeconds != null && (
+                        <span className="inline-flex items-center gap-1">
+                          <Clock3 size={13} /> {fmtHoursShort(game.hoursSeconds)}
+                        </span>
+                      )
                     )}
                   </span>
                 </button>
@@ -3470,7 +4130,7 @@ export function App({
           onClick={() => setFormGame("new")}
           className="fixed right-4 bottom-safe-offset-4 z-30 inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-3.5 font-bold text-[var(--on-accent)] shadow-xl transition active:scale-95"
         >
-          <Plus size={20} /> Adicionar jogo
+          <Plus size={20} /> {activeNiche.addButtonLabel}
         </button>
       )}
 
@@ -3514,9 +4174,14 @@ export function App({
 
       {!isVisiting && formGame && (
         <GameForm
-          key={formGame === "new" ? `new-${section}` : `edit-${formGame.id}`}
+          key={
+            formGame === "new"
+              ? `new-${mediaType}-${section}`
+              : `edit-${formGame.id}`
+          }
           game={formGame === "new" ? null : formGame}
           games={games}
+          mediaType={formGame === "new" ? mediaType : (formGame.mediaType ?? mediaType)}
           defaultSection={section}
           onClose={() => setFormGame(null)}
           onSaved={(msg) => {
@@ -3545,6 +4210,7 @@ export function App({
           incoming={incomingRequests}
           outgoing={outgoingRequests}
           invites={incomingInvites}
+          onlineUsers={onlineUsers}
           initialTab={friendsModalTab}
           onClose={() => setFriendsModalOpen(false)}
           onRefresh={() => {
@@ -3634,23 +4300,38 @@ const HOURS_PAGE_SIZE = 15;
 
 function Dashboard({
   games,
+  niche,
   onSelect,
+  readOnly = false,
+  onEpisodesSynced,
 }: {
   games: Game[];
+  niche: NicheConfig;
   onSelect: (id: number) => void;
+  readOnly?: boolean;
+  onEpisodesSynced?: () => void;
 }) {
   const [hoursExpanded, setHoursExpanded] = useState(false);
   const [hoursPage, setHoursPage] = useState(1);
+  const [syncingEpisodes, setSyncingEpisodes] = useState(false);
 
+  const isGames = niche.key === "games";
+  const isFilmes = niche.key === "filmes";
+  const isEpisodic = niche.isEpisodic;
+  const isReading = Boolean(niche.isReading);
   const zerados = games.filter((g) => g.section === "zerados");
   const rezerados = games.filter((g) => g.section === "rezerados");
   const platinados = games.filter((g) => g.section === "platinados");
+  const cinemaMovies = zerados.filter((g) => g.watchedInCinema);
 
   const uniqueZerados = new Set(zerados.map((g) => g.title.trim().toLowerCase())).size;
 
   const genres = countBy(zerados.map((g) => g.genre));
   const topGenreCount = genres[0]?.count ?? 0;
   const topGenres = genres.filter((g) => g.count === topGenreCount && topGenreCount > 0);
+
+  const creators = countBy(zerados.map((g) => g.developer));
+  const topCreator = creators[0] ?? null;
 
   const byDateDesc = (a: Game, b: Game) =>
     (b.finishedOn ?? "").localeCompare(a.finishedOn ?? "") || b.id - a.id;
@@ -3667,14 +4348,128 @@ function Dashboard({
 
   const platforms = countBy(zerados.map((g) => g.platform));
 
+  // Em Games/Filmes o ranking usa horas; em Animes/Séries/Doramas usa episódios; em Livros/Mangás usa páginas!
+  const lengthMetricOf = (g: Game): number =>
+    isEpisodic ? (g.totalEpisodes ?? 0) : isReading ? (g.totalPages ?? 0) : (g.hoursSeconds ?? 0);
+  const fmtLength = (g: Game): string =>
+    isEpisodic
+      ? fmtEpisodes(g.totalEpisodes)
+      : isReading
+        ? fmtPages(g.totalPages)
+        : fmtHoursFull(g.hoursSeconds);
+
   const withHours = zerados
-    .filter((g) => g.hoursSeconds != null && g.hoursSeconds > 0)
-    .sort((a, b) => (b.hoursSeconds ?? 0) - (a.hoursSeconds ?? 0));
+    .filter((g) => lengthMetricOf(g) > 0)
+    .sort((a, b) => lengthMetricOf(b) - lengthMetricOf(a));
   const mostHours = withHours[0] ?? null;
   const leastHours = withHours.length > 1 ? (withHours[withHours.length - 1] ?? null) : null;
-  const noHours = zerados.filter((g) => g.hoursSeconds == null);
+  const noHours = zerados.filter((g) => lengthMetricOf(g) <= 0);
 
-  // Jogo com mais horas e menos horas dentro de cada gênero
+  async function handleSyncMissingEpisodes() {
+    if ((!isEpisodic && !isReading) || syncingEpisodes || noHours.length === 0) return;
+    setSyncingEpisodes(true);
+    try {
+      let updatedAny = false;
+      for (const item of noHours) {
+        if (isReading) {
+          const fmt =
+            item.boxFormat === "manga" || item.boxFormat === "hq" ? item.boxFormat : "livro";
+          const found = await lookupPageStats({ title: item.title, format: fmt });
+          if ((found.totalPages && found.totalPages > 0) || found.readingExcerpt) {
+            await api.updateGame({
+              id: item.id,
+              mediaType: item.mediaType,
+              section: item.section,
+              title: item.title,
+              finishedOn: item.finishedOn,
+              hoursSeconds: item.hoursSeconds,
+              platform: item.platform,
+              rating: item.rating,
+              genre: item.genre,
+              developer: item.developer,
+              releaseOn: item.releaseOn,
+              replayNumber: item.replayNumber,
+              platinumTotal: item.platinumTotal,
+              watchedInCinema: item.watchedInCinema,
+              seasonsWatched: item.seasonsWatched,
+              totalEpisodes: item.totalEpisodes,
+              totalSeasons: item.totalSeasons,
+              totalPages: found.totalPages ?? item.totalPages,
+              readingExcerpt: found.readingExcerpt ?? item.readingExcerpt,
+              coverUrl: null,
+              coverBackUrl: null,
+              coverChoice: null,
+              coverBackChoice: null,
+              coverPreviewKey: null,
+              coverBackPreviewKey: null,
+              backdropPreviewKey: null,
+              coverImageData: null,
+              coverBackImageData: null,
+              backdropImageData: null,
+              backdropUrl: null,
+              backdropChoice: null,
+              boxFormat: item.boxFormat,
+              themeUrl: item.themeUrl,
+              mascotSpec: item.mascotSpec,
+            });
+            updatedAny = true;
+          }
+          continue;
+        }
+        const mt = niche.key as "animes" | "series" | "doramas";
+        const yr = releaseYearOf(item.releaseOn);
+        const found = await lookupEpisodeStats({
+          mediaType: mt,
+          title: item.title,
+          releaseYear: yr,
+        });
+        if (found.totalEpisodes && found.totalEpisodes > 0) {
+          await api.updateGame({
+            id: item.id,
+            mediaType: item.mediaType,
+            section: item.section,
+            title: item.title,
+            finishedOn: item.finishedOn,
+            hoursSeconds: item.hoursSeconds,
+            platform: item.platform,
+            rating: item.rating,
+            genre: item.genre,
+            developer: item.developer,
+            releaseOn: item.releaseOn,
+            replayNumber: item.replayNumber,
+            platinumTotal: item.platinumTotal,
+            watchedInCinema: item.watchedInCinema,
+            seasonsWatched: item.seasonsWatched,
+            totalEpisodes: found.totalEpisodes,
+            totalSeasons: found.totalSeasons ?? item.totalSeasons,
+            totalPages: item.totalPages,
+            readingExcerpt: item.readingExcerpt,
+            coverUrl: null,
+            coverBackUrl: null,
+            coverChoice: null,
+            coverBackChoice: null,
+            coverPreviewKey: null,
+            coverBackPreviewKey: null,
+            backdropPreviewKey: null,
+            coverImageData: null,
+            coverBackImageData: null,
+            backdropImageData: null,
+            backdropUrl: null,
+            backdropChoice: null,
+            boxFormat: item.boxFormat,
+            themeUrl: item.themeUrl,
+            mascotSpec: item.mascotSpec,
+          });
+          updatedAny = true;
+        }
+      }
+      if (updatedAny) onEpisodesSynced?.();
+    } finally {
+      setSyncingEpisodes(false);
+    }
+  }
+
+  // Item mais longo e mais curto dentro de cada gênero
   const hoursByGenre = useMemo(() => {
     const groups = new Map<string, Game[]>();
     for (const g of withHours) {
@@ -3687,7 +4482,17 @@ function Dashboard({
     return [...groups.entries()]
       .map(([genre, list]) => {
         const sorted = [...list].sort(
-          (a, b) => (b.hoursSeconds ?? 0) - (a.hoursSeconds ?? 0),
+          (a, b) =>
+            (isEpisodic
+              ? (b.totalEpisodes ?? 0)
+              : isReading
+                ? (b.totalPages ?? 0)
+                : (b.hoursSeconds ?? 0)) -
+            (isEpisodic
+              ? (a.totalEpisodes ?? 0)
+              : isReading
+                ? (a.totalPages ?? 0)
+                : (a.hoursSeconds ?? 0)),
         );
         return {
           genre,
@@ -3697,7 +4502,7 @@ function Dashboard({
         };
       })
       .sort((a, b) => b.count - a.count || a.genre.localeCompare(b.genre, "pt-BR"));
-  }, [withHours]);
+  }, [withHours, isEpisodic, isReading]);
 
   const hasMoreThanTop10 = withHours.length > HOURS_TOP_LIMIT;
   const totalHoursPages = Math.max(1, Math.ceil(withHours.length / HOURS_PAGE_SIZE));
@@ -3734,7 +4539,7 @@ function Dashboard({
     return out;
   }, [totalHoursPages, safeHoursPage]);
 
-  // Jogo mais rezerado: maior número de rezeramento (ou mais registros).
+  // Mais rezerado / reassistido: maior número de repetição (ou mais registros).
   const replayGroups = new Map<string, { game: Game; score: number; entries: number }>();
   for (const g of rezerados) {
     const key = g.title.trim().toLowerCase();
@@ -3750,6 +4555,11 @@ function Dashboard({
       (a, b) => Math.max(b.score, b.entries) - Math.max(a.score, a.entries),
     )[0] ?? null;
 
+  const singularCap =
+    niche.itemSingular.charAt(0).toUpperCase() + niche.itemSingular.slice(1);
+  const pluralCap =
+    niche.itemPlural.charAt(0).toUpperCase() + niche.itemPlural.slice(1);
+
   const cards: Array<{
     label: string;
     value: string;
@@ -3759,64 +4569,102 @@ function Dashboard({
     genreIcon?: string | null;
   }> = [
     {
-      label: "Jogos zerados únicos",
+      label: `${pluralCap} ${niche.donePlural} únicos`,
       value: String(uniqueZerados),
-      sub: uniqueZerados === 1 ? "jogo na prateleira" : "jogos na prateleira",
+      sub:
+        uniqueZerados === 1
+          ? `${niche.itemSingular} na prateleira`
+          : `${niche.itemPlural} na prateleira`,
       color: "#ffb627",
     },
     {
       label: "Total geral",
       value: String(games.length),
-      sub: "em todas as seções",
+      sub: `em ${niche.label}`,
       color: "#60a5fa",
     },
+    isGames
+      ? {
+          label: "Platinados",
+          value: String(platinados.length),
+          sub: platinados.length === 0 ? "nenhuma platina ainda" : "troféus na coleção",
+          color: "#a78bfa",
+        }
+      : isFilmes
+        ? {
+            label: "🎟️ Vistos no cinema",
+            value: String(cinemaMovies.length),
+            sub:
+              cinemaMovies.length === 0
+                ? "nenhuma sessão marcada"
+                : zerados.length > 0
+                  ? `${Math.round((cinemaMovies.length / zerados.length) * 100)}% dos filmes na telona`
+                  : "na telona",
+            color: "#fbbf24",
+          }
+        : {
+            label: "Reassistidos",
+            value: String(rezerados.length),
+            sub:
+              rezerados.length === 0
+                ? "nenhum reassistido ainda"
+                : `${rezerados.length === 1 ? "registro" : "registros"} na estante`,
+            color: "#a78bfa",
+          },
     {
-      label: "Platinados",
-      value: String(platinados.length),
-      sub: platinados.length === 0 ? "nenhuma platina ainda" : "troféus na coleção",
-      color: "#a78bfa",
-    },
-    {
-      label: "Gênero mais zerado",
+      label: `Gênero favorito`,
       value: topGenres.length ? topGenres.map((g) => g.label).join(" e ") : "—",
       sub: topGenres.length
         ? topGenres.length > 1
-          ? `empatados, ${topGenreCount} jogos cada`
-          : `${topGenreCount} ${topGenreCount === 1 ? "jogo" : "jogos"}`
+          ? `empatados, ${topGenreCount} ${niche.itemPlural} cada`
+          : `${topGenreCount} ${topGenreCount === 1 ? niche.itemSingular : niche.itemPlural}`
         : "sem gênero registrado",
       color: "#fb7185",
       genreIcon: topGenres[0]?.label ?? null,
     },
     {
-      label: "Ano com mais zeramentos",
+      label: isGames ? "Ano com mais zeramentos" : "Ano mais ativo",
       value: topYear?.label ?? "—",
       sub: topYear
-        ? `${topYear.count} ${topYear.count === 1 ? "zeramento" : "zeramentos"}`
+        ? `${topYear.count} ${topYear.count === 1 ? niche.itemSingular : niche.itemPlural}`
         : "sem data registrada",
       color: "#34d399",
     },
     {
-      label: "Último jogo zerado",
+      label: niche.latestLabel,
       value: lastZerado?.title ?? "Nenhum ainda",
-      sub: lastZerado ? fmtDate(lastZerado.finishedOn) : "o primeiro vem aí",
+      sub: lastZerado
+        ? `${fmtDate(lastZerado.finishedOn)}${lastZerado.watchedInCinema ? " · 🎟️ Cinema" : ""}`
+        : "o primeiro vem aí",
       color: "#22d3ee",
       game: lastZerado,
     },
+    isGames
+      ? {
+          label: "Último platinado",
+          value: lastPlatinado?.title ?? "Nenhuma ainda",
+          sub: lastPlatinado
+            ? fmtDate(lastPlatinado.finishedOn)
+            : "a primeira platina vem aí",
+          color: "#f472b6",
+          game: lastPlatinado,
+        }
+      : {
+          label: `${niche.creatorLabel} destaque`,
+          value: topCreator?.label ?? "—",
+          sub: topCreator
+            ? `${topCreator.count} ${topCreator.count === 1 ? niche.itemSingular : niche.itemPlural}`
+            : "sem registro ainda",
+          color: "#f472b6",
+        },
     {
-      label: "Último platinado",
-      value: lastPlatinado?.title ?? "Nenhuma ainda",
-      sub: lastPlatinado
-        ? fmtDate(lastPlatinado.finishedOn)
-        : "a primeira platina vem aí",
-      color: "#f472b6",
-      game: lastPlatinado,
-    },
-    {
-      label: "Jogo mais rezerado",
+      label: isGames ? "Jogo mais rezerado" : `${singularCap} mais reassistido`,
       value: mostReplayed?.game.title ?? "Nenhum ainda",
       sub: mostReplayed
-        ? `${Math.max(mostReplayed.score, mostReplayed.entries)}ª vez zerado`
-        : "sem rezerados ainda",
+        ? `${Math.max(mostReplayed.score, mostReplayed.entries)}ª vez ${niche.doneSingular}`
+        : isGames
+          ? "sem rezerados ainda"
+          : "sem reassistidos ainda",
       color: "#a3e635",
       game: mostReplayed?.game ?? null,
     },
@@ -3825,10 +4673,12 @@ function Dashboard({
   return (
     <div className="pt-3">
       <h2 className="font-[family-name:var(--font-display)] flex items-center gap-2 text-2xl font-extrabold">
-        <LayoutDashboard size={24} className="text-[#fb7185]" /> Dashboard
+        <LayoutDashboard size={24} className="text-[#fb7185]" /> Dashboard · {niche.emoji}{" "}
+        {niche.label}
       </h2>
       <p className="mt-0.5 text-sm text-[var(--dim)]">
-        Tuas estatísticas da coleção, atualizando sozinhas a cada jogo novo.
+        Tuas estatísticas de {niche.label.toLowerCase()}, atualizando sozinhas a cada{" "}
+        {niche.itemSingular} novo.
       </p>
 
       {/* Cards de estatísticas */}
@@ -3893,20 +4743,20 @@ function Dashboard({
         })}
       </ul>
 
-      {/* Gêneros mais zerados */}
+      {/* Gêneros mais populares */}
       <section
-        aria-label="Gêneros mais zerados"
+        aria-label={`Gêneros mais ${niche.donePlural}`}
         className="mt-4 rounded-3xl bg-[var(--surface)] p-5 shadow-sm ring-1 ring-[var(--border)]/50"
       >
         <h3 className="font-[family-name:var(--font-display)] text-lg font-extrabold">
-          Gêneros mais jogados
+          Gêneros mais {niche.donePlural}
         </h3>
         <p className="text-sm text-[var(--dim)]">
           {topGenres.length
             ? topGenres.length > 1
-              ? `${topGenres.map((g) => g.label).join(" e ")} empatados no topo, com ${topGenreCount} jogos zerados cada.`
-              : `${topGenres[0]?.label} lidera, com ${topGenreCount} ${topGenreCount === 1 ? "jogo zerado" : "jogos zerados"}.`
-            : "Quando tu zerar os primeiros jogos, o ranking aparece aqui."}
+              ? `${topGenres.map((g) => g.label).join(" e ")} empatados no topo, com ${topGenreCount} ${niche.itemPlural} cada.`
+              : `${topGenres[0]?.label} lidera, com ${topGenreCount} ${topGenreCount === 1 ? niche.itemSingular : niche.itemPlural}.`
+            : `Quando tu registrar os primeiros ${niche.itemPlural}, o ranking aparece aqui.`}
         </p>
         {genres.length > 0 ? (
           <ul className="mt-4 space-y-3.5">
@@ -3917,7 +4767,7 @@ function Dashboard({
                 count={genre.count}
                 max={topGenreCount}
                 color={CHART_COLORS[i % CHART_COLORS.length] ?? "#ffb627"}
-                suffix={genre.count === 1 ? "jogo" : "jogos"}
+                suffix={genre.count === 1 ? niche.itemSingular : niche.itemPlural}
                 highlight={genre.count === topGenreCount}
                 leading={<GenreBadgeIcon genre={genre.label} size={22} />}
               />
@@ -3930,40 +4780,63 @@ function Dashboard({
 
       {/* Ranking de horas */}
       <section
-        aria-label="Jogos com mais horas para zerar"
+        aria-label={niche.hoursRankingTitle}
         className="mt-4 rounded-3xl bg-[var(--surface)] p-5 shadow-sm ring-1 ring-[var(--border)]/50"
       >
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <h3 className="font-[family-name:var(--font-display)] text-lg font-extrabold">
-              Mais horas pra zerar
+              {niche.hoursRankingTitle}
             </h3>
             <p className="text-sm text-[var(--dim)]">
               {hasMoreThanTop10 && !hoursExpanded
-                ? `Top ${HOURS_TOP_LIMIT} de ${withHours.length} jogos com tempo registrado.`
-                : "Ranking pelo tempo de jogo registrado de cada zeramento."}
+                ? `Top ${HOURS_TOP_LIMIT} de ${withHours.length} ${niche.itemPlural} ${isEpisodic ? "ordenados pelo total real de episódios" : "com tempo registrado"}.`
+                : isEpisodic
+                  ? `Ordenado automaticamente pelo total oficial de episódios de cada ${niche.itemSingular}.`
+                  : `Ranking pelo tempo registrado de cada ${niche.itemSingular}.`}
             </p>
           </div>
-          {hasMoreThanTop10 && (
-            <span className="rounded-full bg-[var(--surface-2)] px-2.5 py-0.5 text-xs font-bold text-[var(--dim)]">
-              {hoursExpanded
-                ? `${withHours.length} jogos`
-                : `Top ${HOURS_TOP_LIMIT} / ${withHours.length}`}
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {(isEpisodic || isReading) && !readOnly && noHours.length > 0 && (
+              <button
+                type="button"
+                disabled={syncingEpisodes}
+                onClick={() => void handleSyncMissingEpisodes()}
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-3 py-1 text-xs font-extrabold text-[var(--on-accent)] shadow-sm disabled:opacity-60"
+              >
+                <Search size={12} />
+                {syncingEpisodes
+                  ? isReading
+                    ? "Pesquisando páginas…"
+                    : "Pesquisando episódios…"
+                  : isReading
+                    ? `Buscar páginas (${noHours.length})`
+                    : `Buscar episódios (${noHours.length})`}
+              </button>
+            )}
+            {hasMoreThanTop10 && (
+              <span className="rounded-full bg-[var(--surface-2)] px-2.5 py-0.5 text-xs font-bold text-[var(--dim)]">
+                {hoursExpanded
+                  ? `${withHours.length} ${niche.itemPlural}`
+                  : `Top ${HOURS_TOP_LIMIT} / ${withHours.length}`}
+              </span>
+            )}
+          </div>
         </div>
         {withHours.length > 0 ? (
           <>
             <ol className="mt-4 space-y-3">
               {visibleHours.map((game, idx) => {
                 const rank = hoursStartIndex + idx + 1;
+                const val = lengthMetricOf(game);
+                const maxVal = mostHours ? lengthMetricOf(mostHours) : 1;
                 return (
                   <li key={game.id}>
                     <button
                       type="button"
                       onClick={() => onSelect(game.id)}
                       className="flex w-full items-center gap-3 text-left"
-                      aria-label={`${rank}º lugar: ${game.title}, ${fmtHoursFull(game.hoursSeconds)}. Abrir ficha`}
+                      aria-label={`${rank}º lugar: ${game.title}, ${fmtLength(game)}. Abrir ficha`}
                     >
                       <span className="font-[family-name:var(--font-display)] w-8 shrink-0 text-center text-base font-extrabold text-[var(--dim)] tabular-nums">
                         {rank}º
@@ -3975,14 +4848,14 @@ function Dashboard({
                         <span className="flex items-baseline justify-between gap-3">
                           <span className="truncate font-semibold">{game.title}</span>
                           <span className="shrink-0 font-bold tabular-nums">
-                            {fmtHoursFull(game.hoursSeconds)}
+                            {fmtLength(game)}
                           </span>
                         </span>
                         <span className="mt-1.5 block h-3 overflow-hidden rounded-full bg-[var(--surface-2)]">
                           <span
                             className="block h-full rounded-full"
                             style={{
-                              width: `${Math.max(6, ((game.hoursSeconds ?? 0) / (mostHours?.hoursSeconds ?? 1)) * 100)}%`,
+                              width: `${Math.max(6, (val / Math.max(1, maxVal)) * 100)}%`,
                               backgroundColor:
                                 CHART_COLORS[(rank - 1) % CHART_COLORS.length] ?? "#ffb627",
                             }}
@@ -4088,27 +4961,36 @@ function Dashboard({
           </>
         ) : (
           <p className="mt-4 text-[var(--dim)]">
-            Nenhum jogo com horas registradas ainda.
+            {isEpisodic
+              ? `Nenhum ${niche.itemSingular} com episódios registrados ainda.`
+              : `Nenhum ${niche.itemSingular} com horas registradas ainda.`}
           </p>
         )}
         {noHours.length > 0 && (
           <p className="mt-4 text-sm text-[var(--dim)]">
-            Sem horas registradas: {noHours.map((g) => g.title).join(", ")}.
+            {isEpisodic ? "Sem episódios detectados ainda: " : "Sem horas registradas: "}
+            {noHours.map((g) => g.title).join(", ")}.
           </p>
         )}
       </section>
 
-      {/* Mais e menos horas, com capinha */}
+      {/* Mais longo e mais curto, com capinha 3D girando */}
       {(mostHours || leastHours) && (
         <div className="mt-4 grid grid-cols-2 gap-2.5">
           {[
             {
-              label: "Jogo com mais horas",
+              label:
+                isEpisodic || isReading
+                  ? `${singularCap} mais long${isReading ? "a" : "o"}`
+                  : `${singularCap} com mais horas`,
               game: mostHours,
               color: "#ffb627",
             },
             {
-              label: "Jogo com menos horas",
+              label:
+                isEpisodic || isReading
+                  ? `${singularCap} mais curt${isReading ? "a" : "o"}`
+                  : `${singularCap} com menos horas`,
               game: leastHours,
               color: "#22d3ee",
             },
@@ -4119,7 +5001,7 @@ function Dashboard({
                   key={label}
                   type="button"
                   onClick={() => onSelect(game.id)}
-                  aria-label={`${label}: ${game.title}, ${fmtHoursFull(game.hoursSeconds)}. Abrir ficha`}
+                  aria-label={`${label}: ${game.title}, ${fmtLength(game)}. Abrir ficha`}
                   className="rounded-3xl bg-[var(--surface)] p-4 text-left shadow-sm ring-1 ring-[var(--border)]/50 transition active:scale-[0.98]"
                 >
                   <span
@@ -4143,7 +5025,7 @@ function Dashboard({
                     {game.title}
                   </span>
                   <span className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-[var(--dim)]">
-                    <Clock3 size={14} /> {fmtHoursFull(game.hoursSeconds)} de jogo
+                    <Clock3 size={14} /> {fmtLength(game)}
                   </span>
                 </button>
               ),
@@ -4151,18 +5033,20 @@ function Dashboard({
         </div>
       )}
 
-      {/* Mais e menos horas por gênero (mesmas caixinhas 3D girando no mesmo tamanho!) */}
+      {/* Mais longo e mais curto por gênero (mesmas caixinhas 3D girando no mesmo tamanho!) */}
       {hoursByGenre.length > 0 && (
         <section
-          aria-label="Jogos com mais e menos horas por gênero"
+          aria-label={
+            isEpisodic ? "Mais longo e mais curto por gênero" : "Mais e menos horas por gênero"
+          }
           className="mt-4 space-y-4 rounded-3xl bg-[var(--surface)] p-5 shadow-sm ring-1 ring-[var(--border)]/50"
         >
           <div>
             <h3 className="font-[family-name:var(--font-display)] text-lg font-extrabold">
-              Mais e menos horas por gênero
+              {isEpisodic ? "Mais longo e mais curto por gênero" : "Mais e menos horas por gênero"}
             </h3>
             <p className="text-sm text-[var(--dim)]">
-              O zeramento mais longo e o mais rápido em cada gênero da tua coleção.
+              O mais longo e o mais curto em cada gênero de {niche.label.toLowerCase()}.
             </p>
           </div>
           <div className="space-y-4">
@@ -4177,7 +5061,7 @@ function Dashboard({
                     <span className="truncate">{genre}</span>
                   </span>
                   <span className="shrink-0 rounded-full bg-[var(--surface)] px-2.5 py-0.5 text-xs font-bold text-[var(--dim)]">
-                    {count} {count === 1 ? "jogo" : "jogos"}
+                    {count} {count === 1 ? niche.itemSingular : niche.itemPlural}
                   </span>
                 </div>
 
@@ -4185,11 +5069,11 @@ function Dashboard({
                   <button
                     type="button"
                     onClick={() => onSelect(most.id)}
-                    aria-label={`${genre} — mais horas: ${most.title}, ${fmtHoursFull(most.hoursSeconds)}. Abrir ficha`}
+                    aria-label={`${genre} — mais longo: ${most.title}, ${fmtLength(most)}. Abrir ficha`}
                     className="rounded-3xl bg-[var(--surface)] p-4 text-left shadow-sm ring-1 ring-[var(--border)]/50 transition hover:ring-[#ffb627]/70 active:scale-[0.98]"
                   >
                     <span className="inline-block rounded-full bg-[#ffb627] px-2.5 py-0.5 text-xs font-extrabold tracking-wide text-[#141a38] uppercase">
-                      Mais horas
+                      {isEpisodic ? "Mais episódios" : isReading ? "Mais páginas" : "Mais horas"}
                     </span>
                     <span className="mt-2 block">
                       <SafeBoundary
@@ -4206,7 +5090,7 @@ function Dashboard({
                       {most.title}
                     </span>
                     <span className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-[var(--dim)]">
-                      <Clock3 size={14} /> {fmtHoursFull(most.hoursSeconds)} de jogo
+                      <Clock3 size={14} /> {fmtLength(most)}
                     </span>
                   </button>
 
@@ -4214,11 +5098,11 @@ function Dashboard({
                     <button
                       type="button"
                       onClick={() => onSelect(least.id)}
-                      aria-label={`${genre} — menos horas: ${least.title}, ${fmtHoursFull(least.hoursSeconds)}. Abrir ficha`}
+                      aria-label={`${genre} — mais curto: ${least.title}, ${fmtLength(least)}. Abrir ficha`}
                       className="rounded-3xl bg-[var(--surface)] p-4 text-left shadow-sm ring-1 ring-[var(--border)]/50 transition hover:ring-[#22d3ee]/70 active:scale-[0.98]"
                     >
                       <span className="inline-block rounded-full bg-[#22d3ee] px-2.5 py-0.5 text-xs font-extrabold tracking-wide text-[#141a38] uppercase">
-                        Menos horas
+                        {isEpisodic ? "Menos episódios" : isReading ? "Menos páginas" : "Menos horas"}
                       </span>
                       <span className="mt-2 block">
                         <SafeBoundary
@@ -4235,18 +5119,18 @@ function Dashboard({
                         {least.title}
                       </span>
                       <span className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-[var(--dim)]">
-                        <Clock3 size={14} /> {fmtHoursFull(least.hoursSeconds)} de jogo
+                        <Clock3 size={14} /> {fmtLength(least)}
                       </span>
                     </button>
                   ) : (
                     <div className="flex flex-col justify-between rounded-3xl bg-[var(--surface)]/65 p-4 text-left ring-1 ring-[var(--border)]/35">
                       <span className="inline-block w-fit rounded-full bg-[#22d3ee]/25 px-2.5 py-0.5 text-xs font-extrabold tracking-wide text-[#22d3ee] uppercase">
-                        Menos horas
+                        {isEpisodic ? "Menos episódios" : "Menos horas"}
                       </span>
                       <div className="my-auto flex flex-col items-center justify-center py-6 text-center">
                         <Clock3 size={28} className="text-[var(--dim)] opacity-45" />
                         <p className="mt-2 max-w-[180px] text-xs font-medium text-[var(--dim)]">
-                          Só 1 jogo com horas em {genre}. Quando zerar outro, a caixinha 3D do mais rápido aparece aqui.
+                          Só 1 {niche.itemSingular} em {genre}. Quando adicionar outro, a caixinha 3D do mais curto aparece aqui.
                         </p>
                       </div>
                     </div>
@@ -4258,14 +5142,14 @@ function Dashboard({
         </section>
       )}
 
-      {/* Plataformas e anos */}
+      {/* Plataformas/Mídia e anos */}
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <section
-          aria-label="Zeramentos por plataforma"
+          aria-label={niche.platformGroupTitle}
           className="rounded-3xl bg-[var(--surface)] p-5 shadow-sm ring-1 ring-[var(--border)]/50"
         >
           <h3 className="font-[family-name:var(--font-display)] text-lg font-extrabold">
-            Por plataforma
+            {niche.platformGroupTitle}
           </h3>
           {platforms.length > 0 ? (
             <ul className="mt-4 space-y-3.5">
@@ -4276,22 +5160,26 @@ function Dashboard({
                   count={platform.count}
                   max={platforms[0]?.count ?? 0}
                   color={CHART_COLORS[(i + 3) % CHART_COLORS.length] ?? "#34d399"}
-                  suffix={platform.count === 1 ? "jogo" : "jogos"}
-                  leading={<PlatformConsoleArt platform={platform.label} size={32} />}
+                  suffix={platform.count === 1 ? niche.itemSingular : niche.itemPlural}
+                  leading={
+                    isGames ? (
+                      <PlatformConsoleArt platform={platform.label} size={32} />
+                    ) : undefined
+                  }
                 />
               ))}
             </ul>
           ) : (
-            <p className="mt-3 text-[var(--dim)]">Nenhuma plataforma registrada ainda.</p>
+            <p className="mt-3 text-[var(--dim)]">Nenhum registro ainda.</p>
           )}
         </section>
 
         <section
-          aria-label="Zeramentos por ano"
+          aria-label="Por ano"
           className="rounded-3xl bg-[var(--surface)] p-5 shadow-sm ring-1 ring-[var(--border)]/50"
         >
           <h3 className="font-[family-name:var(--font-display)] text-lg font-extrabold">
-            Por ano de zeramento
+            {isGames ? "Por ano de zeramento" : "Por ano assistido"}
           </h3>
           {yearsAsc.length > 0 ? (
             <ul className="mt-4 space-y-3.5">
@@ -4302,7 +5190,7 @@ function Dashboard({
                   count={year.count}
                   max={topYear?.count ?? 0}
                   color={CHART_COLORS[(i + 5) % CHART_COLORS.length] ?? "#60a5fa"}
-                  suffix={year.count === 1 ? "zeramento" : "zeramentos"}
+                  suffix={year.count === 1 ? niche.itemSingular : niche.itemPlural}
                   highlight={year.count === (topYear?.count ?? 0)}
                 />
               ))}
@@ -4416,7 +5304,7 @@ function themeAudio(): HTMLAudioElement {
 const themeGenerationTried = new Set<number>();
 
 function ThemePlayer({ game }: { game: Game }) {
-  const s = sectionOf(game.section);
+  const s = sectionOf(game.section, game.mediaType);
   const queryClient = useQueryClient();
   const builtin = game.coverKey ? THEMES[game.coverKey] : undefined;
   const customUrl = game.themeUrl?.trim() || null;
@@ -6454,25 +7342,56 @@ function DetailSheet({
     if (dx < 0) onNext?.();
     else onPrev?.();
   }
-  const s = sectionOf(game.section);
+  const niche = nicheOf(game.mediaType);
+  const s = sectionOf(game.section, game.mediaType);
   // Cenário temático do card 3D: imagem diferente da capa e da
-  // contracapa (cena do próprio jogo) atrás da caixinha girando.
+  // contracapa (cena do próprio título) atrás da caixinha girando.
   const art = themeArtOf(game);
   const ArtIcon = art.Icon;
   const backdrop = backdropSrc(game);
   const hue = placeholderHue(game);
   const rows: Array<[string, React.ReactNode]> = [
     [s.dateLabel, fmtDate(game.finishedOn)],
-    ["Horas de jogo", fmtHoursFull(game.hoursSeconds)],
-    ["Plataforma", game.platform ?? "Não registrada"],
+    ...(niche.isEpisodic
+      ? ([
+          ["Temporadas assistidas", fmtSeasonsWatched(game.seasonsWatched, game.totalSeasons)],
+          ["Total de episódios", fmtEpisodes(game.totalEpisodes)],
+        ] as Array<[string, React.ReactNode]>)
+      : niche.isReading
+        ? ([
+            ...(fmtIssueBadge(game)
+              ? ([
+                  [
+                    boxFormatOf(game).isPrintMedia === "hq" ? "Edição" : "Volume",
+                    fmtIssueBadge(game)!,
+                  ],
+                ] as Array<[string, React.ReactNode]>)
+              : []),
+            ["Número de páginas", fmtPages(game.totalPages)],
+          ] as Array<[string, React.ReactNode]>)
+        : ([[niche.hoursFieldLabel, fmtHoursFull(game.hoursSeconds)]] as Array<
+            [string, React.ReactNode]
+          >)),
+    [niche.platformLabel, game.platform ?? "Não registrada"],
     ["Nota", <Stars key="stars" rating={game.rating} size={19} />],
     ["Gênero", game.genre ?? "Não registrado"],
-    ["Desenvolvedora", game.developer ?? "Não registrada"],
+    [niche.creatorLabel, game.developer ?? "Não registrada"],
     ["Lançamento", fmtDate(game.releaseOn)],
   ];
+  if (game.mediaType === "filmes" && game.watchedInCinema) {
+    rows.splice(2, 0, [
+      "Sessão",
+      <span
+        key="cinema-seal"
+        className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-400 to-rose-400 px-2.5 py-0.5 text-xs font-black text-[#141a38]"
+      >
+        <Ticket size={13} /> Visto no cinema
+      </span>,
+    ]);
+  }
   if (game.section === "rezerados") {
     rows.push([
-      "Número do rezeramento",
+      game.mediaType === "games" ? "Número do rezeramento" : "Quantas vezes assistido",
       game.replayNumber != null ? `${game.replayNumber}ª vez` : "Não registrado",
     ]);
   }
@@ -6588,18 +7507,35 @@ function DetailSheet({
           }
         >
         <div className="relative z-10 pr-10 text-center">
-          <span
-            className="inline-block rounded-full px-2.5 py-0.5 text-xs font-extrabold tracking-wide text-[#141a38] uppercase"
-            style={{ backgroundColor: s.color }}
-          >
-            {s.label}
-          </span>
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            <span
+              className="inline-block rounded-full px-2.5 py-0.5 text-xs font-extrabold tracking-wide text-[#141a38] uppercase"
+              style={{ backgroundColor: s.color }}
+            >
+              {niche.emoji} {s.label}
+            </span>
+            {game.mediaType === "filmes" && game.watchedInCinema && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-300 via-yellow-400 to-rose-400 px-2.5 py-0.5 text-xs font-black tracking-wide text-[#141a38] uppercase shadow-md ring-1 ring-white/50">
+                <Ticket size={13} /> Visto no cinema
+              </span>
+            )}
+            {(niche.isEpisodic || niche.isReading) && game.seasonsWatched === "all" && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2.5 py-0.5 text-xs font-black tracking-wide text-white uppercase shadow-md ring-1 ring-emerald-200/70">
+                ✓ Finalizado
+              </span>
+            )}
+          </div>
           <h2
             className="font-[family-name:var(--font-display)] mt-2 text-2xl leading-tight font-extrabold"
             style={{ textShadow: "0 2px 12px rgb(0 0 0 / 0.65)" }}
           >
             {game.title}
           </h2>
+          {fmtIssueBadge(game) && (
+            <p className="mt-1 inline-block rounded-full bg-amber-400/25 px-3 py-0.5 text-xs font-extrabold text-amber-200 ring-1 ring-amber-300/50">
+              {fmtIssueBadge(game)}
+            </p>
+          )}
           <div className="mt-1.5 flex justify-center">
             <Stars rating={game.rating} size={20} />
           </div>
@@ -6608,13 +7544,36 @@ function DetailSheet({
             style={{ textShadow: "0 1px 8px rgb(0 0 0 / 0.7)" }}
           >
             <span className="inline-flex items-center gap-1.5">
-              <CalendarDays size={15} /> {s.dateLabel.toLowerCase()}{" "}
+              <CalendarDays size={15} /> {s.dateLabel.toLowerCase()}:{" "}
               {fmtDate(game.finishedOn)}
             </span>
-            {game.hoursSeconds != null && (
-              <span className="inline-flex items-center gap-1.5">
-                <Clock3 size={15} /> {fmtHoursFull(game.hoursSeconds)} de jogo
-              </span>
+            {niche.isEpisodic ? (
+              <>
+                {game.seasonsWatched && (
+                  <span className="inline-flex items-center gap-1">
+                    📺 {fmtSeasonsWatched(game.seasonsWatched, game.totalSeasons)}
+                  </span>
+                )}
+                {game.totalEpisodes != null && game.totalEpisodes > 0 && (
+                  <span className="inline-flex items-center gap-1">
+                    · {fmtEpisodes(game.totalEpisodes)}
+                  </span>
+                )}
+              </>
+            ) : niche.isReading ? (
+              game.totalPages != null &&
+              game.totalPages > 0 && (
+                <span className="inline-flex items-center gap-1.5">
+                  <BookOpen size={15} /> {fmtPages(game.totalPages)}
+                </span>
+              )
+            ) : (
+              game.hoursSeconds != null && (
+                <span className="inline-flex items-center gap-1.5">
+                  <Clock3 size={15} /> {fmtHoursFull(game.hoursSeconds)}
+                  {game.mediaType === "games" ? " de jogo" : ""}
+                </span>
+              )
             )}
           </p>
           {total > 1 && (
@@ -6623,7 +7582,7 @@ function DetailSheet({
               style={{ textShadow: "0 1px 8px rgb(0 0 0 / 0.7)" }}
               aria-live="polite"
             >
-              Jogo {position} de {total} em {s.label} · setas ou desliza
+              {position} de {total} em {s.label} · setas ou desliza
             </p>
           )}
         </div>
@@ -6981,17 +7940,28 @@ function Mascot3DPreview({
 function GameForm({
   game,
   games,
+  mediaType,
   defaultSection,
   onClose,
   onSaved,
 }: {
   game: Game | null;
   games: Game[];
+  mediaType: MediaType;
   defaultSection: SectionKey;
   onClose: () => void;
   onSaved: (msg: string) => void;
 }) {
-  const [section, setSection] = useState<SectionKey>(game?.section ?? defaultSection);
+  const niche = nicheOf(game?.mediaType ?? mediaType);
+  const effectiveMediaType: MediaType = niche.key;
+  const isGames = effectiveMediaType === "games";
+  const safeDefaultSection: SectionKey = niche.sections.some(
+    (opt) => opt.key === (game?.section ?? defaultSection),
+  )
+    ? (game?.section ?? defaultSection)
+    : "zerados";
+
+  const [section, setSection] = useState<SectionKey>(safeDefaultSection);
   const [title, setTitle] = useState(game?.title ?? "");
   const [finishedOn, setFinishedOn] = useState(game?.finishedOn ?? "");
   const [hours, setHours] = useState(
@@ -7008,6 +7978,35 @@ function GameForm({
   const [platinumTotal, setPlatinumTotal] = useState(
     game?.platinumTotal != null ? String(game.platinumTotal) : "",
   );
+  const [watchedInCinema, setWatchedInCinema] = useState<boolean>(
+    Boolean(game?.watchedInCinema),
+  );
+  const [seasonsMode, setSeasonsMode] = useState<"all" | "number">(
+    game?.seasonsWatched && game.seasonsWatched !== "all" ? "number" : "all",
+  );
+  const [seasonsCount, setSeasonsCount] = useState<string>(
+    game?.seasonsWatched && game.seasonsWatched !== "all" ? game.seasonsWatched : "",
+  );
+  const [totalEpisodes, setTotalEpisodes] = useState<number | null>(
+    game?.totalEpisodes ?? null,
+  );
+  const [totalSeasons, setTotalSeasons] = useState<number | null>(
+    game?.totalSeasons ?? null,
+  );
+  const [totalPages, setTotalPages] = useState<number | null>(game?.totalPages ?? null);
+  const [readingExcerpt, setReadingExcerpt] = useState<string>(game?.readingExcerpt ?? "");
+  const [issueNumber, setIssueNumber] = useState<string>(game?.issueNumber ?? "");
+  const [readingCompleted, setReadingCompleted] = useState<boolean>(
+    game ? game.seasonsWatched === "all" : true,
+  );
+  const [customGenreMode, setCustomGenreMode] = useState<boolean>(() => {
+    const initial = game?.genre?.trim() ?? "";
+    return Boolean(
+      initial &&
+        niche.genrePresets.length > 0 &&
+        !niche.genrePresets.some((p) => p.toLowerCase() === initial.toLowerCase()),
+    );
+  });
   const [coverUrl, setCoverUrl] = useState("");
   const [coverBackUrl, setCoverBackUrl] = useState("");
   const [coverBackFile, setCoverBackFile] = useState<{
@@ -7094,7 +8093,14 @@ function GameForm({
   const releaseYear = releaseOn
     ? Number(releaseOn.slice(0, 4)) || null
     : searchYearOverride;
-  const searchKeyNow = `${title.trim()}|${platform.trim()}|${releaseYear ?? ""}`;
+  const activeReadingKind: "livro" | "manga" | "hq" = (() => {
+    if (boxFormat === "manga" || boxFormat === "hq" || boxFormat === "livro") {
+      return boxFormat;
+    }
+    const det = detectBoxFormat(platform || null, "livros");
+    return det.isPrintMedia ?? "livro";
+  })();
+  const searchKeyNow = `${title.trim()}|${platform.trim()}|${releaseYear ?? ""}|${issueNumber.trim()}`;
 
   // Esse mesmo jogo já tá na coleção com arte real (embutida ou
   // contracapa guardada)? Ao salvar, o app reaproveita capa e
@@ -7110,12 +8116,12 @@ function GameForm({
         )
       : undefined;
 
-  // Mudou título ou plataforma depois da busca: as opções encontradas são
-  // de outro jogo, então limpa pra não salvar capa errada sem querer.
-  function invalidateArt(nextTitle: string, nextPlatform: string) {
+  // Mudou título, plataforma ou volume/edição depois da busca: limpa opções antigas.
+  function invalidateArt(nextTitle: string, nextPlatform: string, nextIssue = issueNumber) {
     if (
       searchedKey &&
-      searchedKey !== `${nextTitle.trim()}|${nextPlatform.trim()}|${releaseYear ?? ""}`
+      searchedKey !==
+        `${nextTitle.trim()}|${nextPlatform.trim()}|${releaseYear ?? ""}|${nextIssue.trim()}`
     ) {
       setArtSearch(null);
       setSelectedArtId(null);
@@ -7150,7 +8156,7 @@ function GameForm({
     setArtExplicit(explicitSearch);
     setBackCoverExplicit(explicitSearch);
     setBackdropExplicit(explicitSearch);
-    setSearchedKey(`${name}|${usePlatform.trim()}|${useYear ?? ""}`);
+    setSearchedKey(`${name}|${usePlatform.trim()}|${useYear ?? ""}|${issueNumber.trim()}`);
 
     // A busca roda dos dois lados ao mesmo tempo e junta o resultado:
     // - navegador: catálogo embutido + Libretro/Wikipedia/App Store
@@ -7178,6 +8184,19 @@ function GameForm({
           ? prev
           : (result.backdrops[0]?.id ?? null),
       );
+      // Preenche automaticamente o total oficial de episódios/temporadas encontrados na internet!
+      if (result.suggestion.totalEpisodes && result.suggestion.totalEpisodes > 0) {
+        setTotalEpisodes(result.suggestion.totalEpisodes);
+      }
+      if (result.suggestion.totalSeasons && result.suggestion.totalSeasons > 0) {
+        setTotalSeasons(result.suggestion.totalSeasons);
+      }
+      if (result.suggestion.totalPages && result.suggestion.totalPages > 0) {
+        setTotalPages((prev) => prev ?? result.suggestion.totalPages ?? null);
+      }
+      if (result.suggestion.readingExcerpt) {
+        setReadingExcerpt((prev) => prev || result.suggestion.readingExcerpt || "");
+      }
       // Preenche a música tema automaticamente se a IA encontrou e o
       // usuário ainda não colocou um link próprio.
       if (result.suggestion.themeUrl && !themeManualRef.current) {
@@ -7247,6 +8266,29 @@ function GameForm({
             : null,
       };
     };
+
+    // Para Filmes, Animes, Séries e Doramas: usa busca especializada (iTunes Movies/TV, Jikan MAL, TVMaze, Google Pôster/Contracapa/Cena + trilha OST/Opening)!
+    if (effectiveMediaType !== "games") {
+      try {
+        const mediaRes = await searchVisualMediaArt({
+          mediaType: effectiveMediaType,
+          title: name,
+          releaseYear: useYear,
+          platformHint: usePlatform.trim() || boxFormat || null,
+          issueNumber:
+            niche.isReading && (activeReadingKind === "manga" || activeReadingKind === "hq")
+              ? issueNumber.trim() || null
+              : null,
+        });
+        if (!isCurrent()) return;
+        applyResult(mediaRes, false);
+        setArtStatus("idle");
+      } catch {
+        if (!isCurrent()) return;
+        setArtStatus("error");
+      }
+      return;
+    }
 
     const clientPromise = searchArtClient({
       title: name,
@@ -7339,7 +8381,11 @@ function GameForm({
       filled.push("plataforma");
     }
     if (s.genre && !genre.trim()) {
-      setGenre(s.genre);
+      const matchedPreset = niche.genrePresets.find(
+        (p) => p.toLowerCase() === s.genre!.toLowerCase(),
+      );
+      setGenre(matchedPreset ?? s.genre);
+      setCustomGenreMode(Boolean(niche.genrePresets.length > 0 && !matchedPreset));
       filled.push("gênero");
     }
     if (s.developer && !developer.trim()) {
@@ -7561,6 +8607,7 @@ function GameForm({
 
   const save = useMutation({
     mutationFn: async (payload: {
+      mediaType: MediaType;
       section: SectionKey;
       title: string;
       finishedOn: string | null;
@@ -7572,6 +8619,13 @@ function GameForm({
       releaseOn: string | null;
       replayNumber: number | null;
       platinumTotal: number | null;
+      watchedInCinema: boolean;
+      seasonsWatched: string | null;
+      totalEpisodes: number | null;
+      totalSeasons: number | null;
+      totalPages: number | null;
+      readingExcerpt: string | null;
+      issueNumber: string | null;
       coverUrl: string | null;
       coverBackUrl: string | null;
       coverChoice: "manual" | "search" | "auto" | null;
@@ -7596,18 +8650,19 @@ function GameForm({
       return await api.addGame(payload);
     },
     onSuccess: (result) => {
-      const base = game || savedId ? "Jogo atualizado!" : "Jogo guardado na coleção!";
+      const itemCap =
+        niche.itemSingular.charAt(0).toUpperCase() + niche.itemSingular.slice(1);
+      const base =
+        game || savedId
+          ? `${itemCap} atualizado!`
+          : `${itemCap} guardado na coleção!`;
       const reused = result.reusedArt
-        ? " Reaproveitei a capa, a contracapa e a arte de fundo que esse jogo já tinha na tua coleção."
+        ? " Reaproveitei a capa, a contracapa e a arte de fundo que já tinha na tua coleção."
         : "";
       if (result.coverError) {
-        // O jogo salvou, mas alguma arte não: fica no formulário com o
-        // aviso na tela (antes fechava e a capa simplesmente não
-        // aparecia, sem o Lucas saber o motivo). Salvar de novo edita
-        // o mesmo registro.
         setSavedId(result.id);
         setSaveError(
-          `${base} Mas ó: ${result.coverError} Confere o link ou escolhe outra opção na busca e salva de novo — o jogo não duplica.`,
+          `${base} Mas ó: ${result.coverError} Confere o link ou escolhe outra opção na busca e salva de novo — não duplica.`,
         );
         return;
       }
@@ -7616,7 +8671,7 @@ function GameForm({
     onError: () => setSaveError("Não consegui salvar agora. Tenta de novo."),
   });
 
-  const s = sectionOf(section);
+  const s = sectionOf(section, effectiveMediaType);
   // Prévia ao vivo do que foi entendido no campo de horas.
   const hoursPreview = parseHours(hours);
 
@@ -7628,7 +8683,7 @@ function GameForm({
       return;
     }
     setTitleError("");
-    const parsedHours = parseHours(hours);
+    const parsedHours = niche.isEpisodic || niche.isReading ? null : parseHours(hours);
     if (parsedHours === "invalid") {
       setHoursError(
         "Não entendi as horas. Pode ser 23:08:14, 23h08, 230814 (horas, minutos e segundos juntinhos) ou só o número de horas — ou deixa em branco.",
@@ -7639,6 +8694,64 @@ function GameForm({
     setHoursError("");
     setSaveError("");
     setManualErrors({ front: "", back: "", backdrop: "" });
+
+    // Se for Anime / Série / Dorama e ainda não temos o total de episódios da internet, pesquisa automaticamente antes de salvar!
+    let resolvedEpisodes = totalEpisodes;
+    let resolvedSeasons = totalSeasons;
+    let resolvedPages = totalPages;
+    let resolvedExcerpt = readingExcerpt.trim() || null;
+    if (
+      niche.isEpisodic &&
+      (resolvedEpisodes == null || resolvedEpisodes <= 0) &&
+      (effectiveMediaType === "animes" ||
+        effectiveMediaType === "series" ||
+        effectiveMediaType === "doramas")
+    ) {
+      setPreparingArt(true);
+      try {
+        const epStats = await lookupEpisodeStats({
+          mediaType: effectiveMediaType,
+          title: title.trim(),
+          releaseYear,
+        });
+        if (epStats.totalEpisodes && epStats.totalEpisodes > 0) {
+          resolvedEpisodes = epStats.totalEpisodes;
+          setTotalEpisodes(epStats.totalEpisodes);
+        }
+        if (epStats.totalSeasons && epStats.totalSeasons > 0) {
+          resolvedSeasons = epStats.totalSeasons;
+          setTotalSeasons(epStats.totalSeasons);
+        }
+      } catch {
+        // segue normalmente se a rede falhar
+      } finally {
+        setPreparingArt(false);
+      }
+    } else if (niche.isReading && (resolvedPages == null || !resolvedExcerpt)) {
+      setPreparingArt(true);
+      try {
+        const fmtSpec = boxFormat
+          ? boxFormatSpec(boxFormat as BoxFormatKey)
+          : detectBoxFormat(platform.trim() || null, "livros");
+        const printFmt = fmtSpec.isPrintMedia ?? "livro";
+        const pgStats = await lookupPageStats({
+          title: title.trim(),
+          format: printFmt,
+        });
+        if (!resolvedPages && pgStats.totalPages && pgStats.totalPages > 0) {
+          resolvedPages = pgStats.totalPages;
+          setTotalPages(pgStats.totalPages);
+        }
+        if (!resolvedExcerpt && pgStats.readingExcerpt) {
+          resolvedExcerpt = pgStats.readingExcerpt;
+          setReadingExcerpt(pgStats.readingExcerpt);
+        }
+      } catch {
+        // segue normalmente
+      } finally {
+        setPreparingArt(false);
+      }
+    }
 
     // A imagem escolhida é baixada aqui no navegador e os bytes vão
     // junto no salvar: na cópia publicada o servidor não baixa de fora
@@ -7726,6 +8839,7 @@ function GameForm({
     }
 
     save.mutate({
+      mediaType: effectiveMediaType,
       section,
       title: title.trim(),
       finishedOn: finishedOn || null,
@@ -7740,6 +8854,24 @@ function GameForm({
       platinumTotal:
         section === "platinados" && platinumTotal !== ""
           ? Number(platinumTotal)
+          : null,
+      watchedInCinema: effectiveMediaType === "filmes" ? watchedInCinema : false,
+      seasonsWatched: niche.isEpisodic
+        ? seasonsMode === "all"
+          ? "all"
+          : seasonsCount.trim() || null
+        : niche.isReading
+          ? readingCompleted
+            ? "all"
+            : null
+          : null,
+      totalEpisodes: niche.isEpisodic ? resolvedEpisodes : null,
+      totalSeasons: niche.isEpisodic ? resolvedSeasons : null,
+      totalPages: niche.isReading ? resolvedPages : null,
+      readingExcerpt: niche.isReading ? resolvedExcerpt : null,
+      issueNumber:
+        niche.isReading && (activeReadingKind === "manga" || activeReadingKind === "hq")
+          ? issueNumber.trim().replace(/^#+/, "") || null
           : null,
       // Link colado na mão tem prioridade; senão vai a capa da busca.
       // Os bytes já baixados aqui no navegador vão junto (coverImageData)
@@ -7807,11 +8939,14 @@ function GameForm({
   const labelCls = "mb-1.5 block text-sm font-semibold text-[var(--dim)]";
 
   return (
-    <Sheet title={game ? `Editar ${game.title}` : "Adicionar jogo"} onClose={onClose}>
+    <Sheet
+      title={game ? `Editar ${game.title}` : niche.addButtonLabel}
+      onClose={onClose}
+    >
       <form onSubmit={submit} className="px-5 pt-6 pb-6" noValidate>
         <div className="flex items-start justify-between gap-3">
           <h2 className="font-[family-name:var(--font-display)] text-2xl font-extrabold">
-            {game ? "Editar jogo" : "Adicionar jogo"}
+            {niche.emoji} {game ? `Editar ${niche.itemSingular}` : niche.addButtonLabel}
           </h2>
           <button
             type="button"
@@ -7823,14 +8958,18 @@ function GameForm({
           </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-4 gap-1.5" role="group" aria-label="Seção do jogo">
-          {SECTIONS.map((opt) => (
+        <div
+          className={`mt-4 grid gap-1.5 ${niche.sections.length === 4 ? "grid-cols-4" : "grid-cols-2"}`}
+          role="group"
+          aria-label="Seção"
+        >
+          {niche.sections.map((opt) => (
             <button
               key={opt.key}
               type="button"
               onClick={() => setSection(opt.key)}
               aria-pressed={section === opt.key}
-              className={`rounded-xl px-1 py-2 text-sm font-bold transition ${
+              className={`rounded-xl px-2 py-2 text-sm font-bold transition ${
                 section === opt.key
                   ? "text-[#141a38] shadow"
                   : "bg-[var(--surface-2)] text-[var(--dim)]"
@@ -7843,9 +8982,47 @@ function GameForm({
         </div>
 
         <div className="mt-5 space-y-4">
+          {/* Seletor rápido Livro · Mangá · HQ: muda o formulário e o modelo 3D na hora! */}
+          {niche.isReading && (
+            <div>
+              <span className={labelCls}>Tipo de leitura (muda o modelo 3D e as opções)</span>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    ["livro", "📖 Livro", "Livro"],
+                    ["manga", "🍥 Mangá", "Mangá"],
+                    ["hq", "💥 HQ", "HQ"],
+                  ] as const
+                ).map(([k, lbl, plat]) => {
+                  const active = activeReadingKind === k;
+                  return (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => {
+                        setBoxFormat(k);
+                        setPlatform(plat);
+                        invalidateArt(title, plat, k === "livro" ? "" : issueNumber);
+                        if (k === "livro") setIssueNumber("");
+                      }}
+                      aria-pressed={active}
+                      className={`rounded-2xl border py-2.5 text-sm font-extrabold transition ${
+                        active
+                          ? "border-amber-400 bg-amber-400/20 text-amber-200 shadow-sm"
+                          : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div>
             <label htmlFor="game-title" className={labelCls}>
-              Título do jogo *
+              Título *
             </label>
             <input
               maxLength={160}
@@ -7856,7 +9033,7 @@ function GameForm({
                 invalidateArt(e.target.value, platform);
               }}
               onBlur={() => {
-                // Jogo novo: já vai atrás da capa ao sair do título.
+                // Novo registro: já vai atrás da capa ao sair do título.
                 if (
                   !game &&
                   title.trim().length >= 3 &&
@@ -7866,7 +9043,19 @@ function GameForm({
                   void searchArt(false);
                 }
               }}
-              placeholder="Ex.: Chrono Trigger"
+              placeholder={
+                effectiveMediaType === "filmes"
+                  ? "Ex.: Interestelar, Matrix, Homem-Aranha…"
+                  : effectiveMediaType === "animes"
+                    ? "Ex.: Attack on Titan, Fullmetal Alchemist, Naruto…"
+                    : effectiveMediaType === "series"
+                      ? "Ex.: Breaking Bad, Dark, The Last of Us…"
+                      : effectiveMediaType === "doramas"
+                        ? "Ex.: Pousando no Amor, Round 6, Goblin…"
+                        : effectiveMediaType === "livros"
+                          ? "Ex.: O Senhor dos Anéis, Berserk, Watchmen, Naruto…"
+                          : "Ex.: Chrono Trigger"
+              }
               className={inputCls}
             />
             {titleError && (
@@ -7876,10 +9065,83 @@ function GameForm({
             )}
           </div>
 
+          {/* Campo dinâmico exclusivo para Mangá (Nº do Volume) e HQ (Nº da Edição) — opcional! */}
+          {niche.isReading && (activeReadingKind === "manga" || activeReadingKind === "hq") && (
+            <div className="rounded-2xl border border-amber-400/35 bg-amber-500/8 p-3.5">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="game-issue-number" className={labelCls}>
+                    {activeReadingKind === "manga"
+                      ? "Nº do Volume do Mangá (opcional)"
+                      : "Nº da Edição da HQ (opcional)"}
+                  </label>
+                  <input
+                    id="game-issue-number"
+                    maxLength={24}
+                    value={issueNumber}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setIssueNumber(next);
+                      invalidateArt(title, platform, next);
+                    }}
+                    onBlur={() => {
+                      if (
+                        title.trim().length >= 2 &&
+                        issueNumber.trim() &&
+                        searchedKey !== searchKeyNow &&
+                        artStatus !== "loading"
+                      ) {
+                        void searchArt(true);
+                      }
+                    }}
+                    placeholder={
+                      activeReadingKind === "manga" ? "Ex.: 64 (Vol. 64)" : "Ex.: 1 (Edição #1)"
+                    }
+                    className={inputCls}
+                  />
+                </div>
+                <div className="flex items-center">
+                  <p className="text-xs leading-relaxed text-[var(--dim)]">
+                    {activeReadingKind === "manga"
+                      ? "Preenchendo o nº do volume (ex.: One Piece 64), o app busca a capa exata desse volume! Deixe em branco se quiser cadastrar o mangá inteiro como Finalizado."
+                      : "Preenchendo o nº da edição (ex.: Batman Absoluto #1) + data de lançamento, o app busca a capa exata dessa HQ!"}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Selo especial exclusivo de Filmes: Visto no cinema! */}
+          {niche.showsCinemaToggle && (
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-amber-400/40 bg-gradient-to-r from-amber-500/12 to-rose-500/12 px-4 py-3 transition hover:border-amber-400/75">
+              <div className="flex items-center gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-400/20 text-amber-300">
+                  <Ticket size={20} />
+                </span>
+                <div>
+                  <span className="block text-sm font-extrabold text-[var(--text)]">
+                    Assisti no cinema
+                  </span>
+                  <span className="block text-xs text-[var(--dim)]">
+                    Adiciona o selo especial{" "}
+                    <strong className="text-amber-400">🎟️ Visto no cinema</strong> na
+                    capinha e na ficha!
+                  </span>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={watchedInCinema}
+                onChange={(e) => setWatchedInCinema(e.target.checked)}
+                className="h-5 w-5 accent-amber-400"
+              />
+            </label>
+          )}
+
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="game-date" className={labelCls}>
-                {s.dateLabel}
+                {s.dateLabel}:
               </label>
               <input
                 id="game-date"
@@ -7889,54 +9151,198 @@ function GameForm({
                 className={inputCls}
               />
             </div>
-            <div>
-              <label htmlFor="game-hours" className={labelCls}>
-                Horas de jogo
-              </label>
+
+            {niche.isReading && (
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-emerald-400/40 bg-emerald-500/10 px-4 py-2.5 transition hover:border-emerald-400/70">
+              <div>
+                <span className="block text-sm font-extrabold text-[var(--text)]">
+                  ✓ Leitura / Coleção finalizada
+                </span>
+                <span className="block text-xs text-[var(--dim)]">
+                  Mostra o selinho verde <strong className="text-emerald-400">Finalizado</strong>{" "}
+                  no cantinho da capa 3D!
+                </span>
+              </div>
               <input
-                id="game-hours"
-                value={hours}
-                onChange={(e) => {
-                  setHours(e.target.value);
-                  setHoursError("");
-                }}
-                onBlur={() => {
-                  // Normaliza pra HH:MM:SS ao sair do campo, pra conferir.
-                  if (hoursPreview != null && hoursPreview !== "invalid") {
-                    setHours(fmtHoursFull(hoursPreview));
-                  }
-                }}
-                placeholder="23:08:14 ou 230814"
-                inputMode="text"
-                autoComplete="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                aria-invalid={hoursPreview === "invalid" || undefined}
-                aria-describedby="game-hours-hint"
-                className={inputCls}
+                type="checkbox"
+                checked={readingCompleted}
+                onChange={(e) => setReadingCompleted(e.target.checked)}
+                className="h-5 w-5 accent-emerald-400"
               />
-            </div>
-          </div>
-          <div id="game-hours-hint" className="-mt-2" aria-live="polite">
-            {hoursError ? (
-              <p role="alert" className="text-sm font-medium text-red-500">
-                {hoursError}
-              </p>
-            ) : hours.trim() && hoursPreview != null && hoursPreview !== "invalid" ? (
-              <p className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">
-                Entendi: {fmtHoursFull(hoursPreview)} de jogo
-              </p>
-            ) : hours.trim() ? (
-              <p className="text-sm font-medium text-amber-600 dark:text-amber-400">
-                Não entendi esse formato. Pode ser 23:08:14, 23h08, 230814 ou
-                só o número de horas.
-              </p>
+            </label>
+          )}
+
+          {niche.isEpisodic ? (
+              <div>
+                <span className={labelCls}>Temporadas assistidas</span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSeasonsMode("all")}
+                    aria-pressed={seasonsMode === "all"}
+                    className={`flex-1 rounded-2xl border px-2.5 py-2.5 text-xs font-extrabold transition sm:text-sm ${
+                      seasonsMode === "all"
+                        ? "border-emerald-400 bg-emerald-500/20 text-emerald-300 shadow-sm"
+                        : "border-[var(--border)] bg-[var(--bg)] text-[var(--dim)]"
+                    }`}
+                  >
+                    Todas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSeasonsMode("number")}
+                    aria-pressed={seasonsMode === "number"}
+                    className={`flex-1 rounded-2xl border px-2.5 py-2.5 text-xs font-extrabold transition sm:text-sm ${
+                      seasonsMode === "number"
+                        ? "border-[var(--accent)] bg-[var(--accent)]/20 text-[var(--text)] shadow-sm"
+                        : "border-[var(--border)] bg-[var(--bg)] text-[var(--dim)]"
+                    }`}
+                  >
+                    Digitar nº
+                  </button>
+                </div>
+                {seasonsMode === "number" && (
+                  <input
+                    id="game-seasons-count"
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={seasonsCount}
+                    onChange={(e) => setSeasonsCount(e.target.value)}
+                    placeholder="Ex.: 2"
+                    className={`mt-2 ${inputCls}`}
+                  />
+                )}
+              </div>
+            ) : niche.isReading ? (
+              <div>
+                <label htmlFor="game-pages" className={labelCls}>
+                  Número de páginas
+                </label>
+                <input
+                  id="game-pages"
+                  type="number"
+                  min={1}
+                  max={99999}
+                  value={totalPages ?? ""}
+                  onChange={(e) => {
+                    const v = e.target.value.trim();
+                    setTotalPages(v ? Number(v) : null);
+                  }}
+                  placeholder="Ex.: 320 (ou automático)"
+                  className={inputCls}
+                />
+              </div>
             ) : (
-              <p className="text-xs text-[var(--dim)]">
-                Pode digitar 23:08:14, 23h08, 230814 ou só o número de horas.
-              </p>
+              <div>
+                <label htmlFor="game-hours" className={labelCls}>
+                  {niche.hoursFieldLabel}
+                </label>
+                <input
+                  id="game-hours"
+                  value={hours}
+                  onChange={(e) => {
+                    setHours(e.target.value);
+                    setHoursError("");
+                  }}
+                  onBlur={() => {
+                    // Normaliza pra HH:MM:SS ao sair do campo, pra conferir.
+                    if (hoursPreview != null && hoursPreview !== "invalid") {
+                      setHours(fmtHoursFull(hoursPreview));
+                    }
+                  }}
+                  placeholder={niche.hoursFieldPlaceholder}
+                  inputMode="text"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  aria-invalid={hoursPreview === "invalid" || undefined}
+                  aria-describedby="game-hours-hint"
+                  className={inputCls}
+                />
+              </div>
             )}
           </div>
+
+          {niche.isReading && (
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-emerald-400/40 bg-emerald-500/10 px-4 py-2.5 transition hover:border-emerald-400/70">
+              <div>
+                <span className="block text-sm font-extrabold text-[var(--text)]">
+                  ✓ Leitura / Coleção finalizada
+                </span>
+                <span className="block text-xs text-[var(--dim)]">
+                  Mostra o selinho verde <strong className="text-emerald-400">Finalizado</strong>{" "}
+                  no cantinho da capa 3D!
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={readingCompleted}
+                onChange={(e) => setReadingCompleted(e.target.checked)}
+                className="h-5 w-5 accent-emerald-400"
+              />
+            </label>
+          )}
+
+          {niche.isEpisodic ? (
+            <div className="-mt-1 rounded-2xl border border-[var(--border)]/70 bg-[var(--surface-2)]/65 px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--dim)]">
+                  {totalEpisodes != null && totalEpisodes > 0 ? (
+                    <>
+                      🔎 Detectado automaticamente:{" "}
+                      <strong className="text-emerald-400">
+                        {fmtEpisodes(totalEpisodes)}
+                      </strong>
+                      {totalSeasons && totalSeasons > 0
+                        ? ` (${totalSeasons} ${totalSeasons === 1 ? "temporada" : "temporadas"})`
+                        : ""}{" "}
+                      · já entra no ranking de mais longos!
+                    </>
+                  ) : (
+                    "🔎 O total de episódios será pesquisado automaticamente na internet pra montar o ranking de mais longos!"
+                  )}
+                </span>
+                <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--dim)]">
+                  <span>Eps:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={9999}
+                    value={totalEpisodes ?? ""}
+                    onChange={(e) => {
+                      const v = e.target.value.trim();
+                      setTotalEpisodes(v ? Number(v) : null);
+                    }}
+                    placeholder="Auto"
+                    className="w-20 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs font-bold text-[var(--text)] outline-none focus:border-[var(--accent)]"
+                  />
+                </label>
+              </div>
+            </div>
+          ) : niche.isReading ? null : (
+            <div id="game-hours-hint" className="-mt-2" aria-live="polite">
+              {hoursError ? (
+                <p role="alert" className="text-sm font-medium text-red-500">
+                  {hoursError}
+                </p>
+              ) : hours.trim() && hoursPreview != null && hoursPreview !== "invalid" ? (
+                <p className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">
+                  Entendi: {fmtHoursFull(hoursPreview)}
+                  {isGames ? " de jogo" : ""}
+                </p>
+              ) : hours.trim() ? (
+                <p className="text-sm font-medium text-amber-600 dark:text-amber-400">
+                  Não entendi esse formato. Pode ser 23:08:14, 23h08, 230814 ou
+                  só o número de horas.
+                </p>
+              ) : (
+                <p className="text-xs text-[var(--dim)]">
+                  Pode digitar 2:15, 2h15 ou só o número de horas.
+                </p>
+              )}
+            </div>
+          )}
 
           <div>
             <span className={labelCls}>Nota</span>
@@ -7969,7 +9375,7 @@ function GameForm({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="game-platform" className={labelCls}>
-                Plataforma
+                {niche.platformLabel}
               </label>
               <input
                 maxLength={60}
@@ -7979,40 +9385,70 @@ function GameForm({
                   setPlatform(e.target.value);
                   invalidateArt(title, e.target.value);
                 }}
-                placeholder="PC, PS3, Mega Drive, Switch…"
+                placeholder={niche.platformPlaceholder}
                 list="platform-suggestions"
                 className={inputCls}
               />
               <datalist id="platform-suggestions">
-                {[
-                  "PC",
-                  "PS1",
-                  "PS2",
-                  "PS3",
-                  "PS4",
-                  "PS5",
-                  "Xbox clássico",
-                  "Xbox 360",
-                  "Xbox One",
-                  "Xbox Series",
-                  "NES",
-                  "SNES",
-                  "Nintendo 64",
-                  "GameCube",
-                  "Wii",
-                  "Wii U",
-                  "Switch",
-                  "Game Boy",
-                  "GBA",
-                  "DS",
-                  "3DS",
-                  "Master System",
-                  "Mega Drive",
-                  "Saturn",
-                  "Dreamcast",
-                  "Atari 2600",
-                  "Celular",
-                ].map((p) => (
+                {(isGames
+                  ? [
+                      "PC",
+                      "PS1",
+                      "PS2",
+                      "PS3",
+                      "PS4",
+                      "PS5",
+                      "Xbox clássico",
+                      "Xbox 360",
+                      "Xbox One",
+                      "Xbox Series",
+                      "NES",
+                      "SNES",
+                      "Nintendo 64",
+                      "GameCube",
+                      "Wii",
+                      "Wii U",
+                      "Switch",
+                      "Switch 2",
+                      "Game Boy",
+                      "GBA",
+                      "DS",
+                      "3DS",
+                      "Master System",
+                      "Mega Drive",
+                      "Saturn",
+                      "Dreamcast",
+                      "Atari 2600",
+                      "Celular",
+                    ]
+                  : niche.isReading
+                    ? [
+                        "Livro",
+                        "Mangá",
+                        "HQ",
+                        "Graphic Novel",
+                        "Livro Capa Dura",
+                        "Light Novel",
+                        "Manhwa",
+                        "Kindle / E-book",
+                      ]
+                    : [
+                        "Cinema",
+                        "Blu-ray",
+                        "4K Ultra HD",
+                        "DVD",
+                        "Box Colecionador",
+                        "VHS",
+                        "Netflix",
+                        "Prime Video",
+                        "Disney+",
+                        "HBO Max",
+                        "Apple TV+",
+                        "Crunchyroll",
+                        "Viki",
+                        "Star+",
+                      ]
+                ).map((p) => (
                   <option key={p} value={p} />
                 ))}
               </datalist>
@@ -8021,28 +9457,77 @@ function GameForm({
               <label htmlFor="game-genre" className={labelCls}>
                 Gênero
               </label>
-              <input
-                maxLength={80}
-                id="game-genre"
-                value={genre}
-                onChange={(e) => setGenre(e.target.value)}
-                placeholder="RPG, Terror…"
-                className={inputCls}
-              />
+              {niche.genrePresets.length > 0 ? (
+                <>
+                  <select
+                    id="game-genre"
+                    value={
+                      customGenreMode
+                        ? "__outro__"
+                        : niche.genrePresets.find(
+                              (p) => p.toLowerCase() === genre.trim().toLowerCase(),
+                            ) ?? (genre.trim() ? "__outro__" : "")
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === "__outro__") {
+                        setCustomGenreMode(true);
+                        if (
+                          niche.genrePresets.some(
+                            (p) => p.toLowerCase() === genre.trim().toLowerCase(),
+                          )
+                        ) {
+                          setGenre("");
+                        }
+                      } else {
+                        setCustomGenreMode(false);
+                        setGenre(val);
+                      }
+                    }}
+                    className={inputCls}
+                  >
+                    <option value="">Selecionar gênero…</option>
+                    {niche.genrePresets.map((gOpt) => (
+                      <option key={gOpt} value={gOpt}>
+                        {gOpt}
+                      </option>
+                    ))}
+                    <option value="__outro__">Outro (digitar)…</option>
+                  </select>
+                  {customGenreMode && (
+                    <input
+                      maxLength={80}
+                      value={genre}
+                      onChange={(e) => setGenre(e.target.value)}
+                      placeholder={niche.genrePlaceholder}
+                      className={`mt-2 ${inputCls}`}
+                    />
+                  )}
+                </>
+              ) : (
+                <input
+                  maxLength={80}
+                  id="game-genre"
+                  value={genre}
+                  onChange={(e) => setGenre(e.target.value)}
+                  placeholder={niche.genrePlaceholder}
+                  className={inputCls}
+                />
+              )}
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="game-developer" className={labelCls}>
-                Desenvolvedora
+                {niche.creatorLabel}
               </label>
               <input
                 maxLength={120}
                 id="game-developer"
                 value={developer}
                 onChange={(e) => setDeveloper(e.target.value)}
-                placeholder="Quem fez o jogo"
+                placeholder={niche.creatorPlaceholder}
                 className={inputCls}
               />
             </div>
@@ -8081,7 +9566,7 @@ function GameForm({
           {section === "rezerados" && (
             <div>
               <label htmlFor="game-replay" className={labelCls}>
-                Número do rezeramento
+                {isGames ? "Número do rezeramento" : "Quantas vezes assistiu"}
               </label>
               <input
                 type="number"
@@ -8090,7 +9575,7 @@ function GameForm({
                 id="game-replay"
                 value={replayNumber}
                 onChange={(e) => setReplayNumber(e.target.value)}
-                placeholder="2 = segunda vez zerado"
+                placeholder={isGames ? "2 = segunda vez zerado" : "2 = segunda vez assistido"}
                 className={inputCls}
               />
             </div>
@@ -8901,23 +10386,40 @@ function GameForm({
                   className={inputCls}
                 >
                   <option value="">
-                    Automático pela plataforma ({detectBoxFormat(platform || null).label})
+                    Automático ({detectBoxFormat(platform || null, effectiveMediaType).label})
                   </option>
-                  {BOX_FORMATS.map((f) => (
+                  {(isGames
+                    ? BOX_FORMATS
+                    : niche.isReading
+                      ? [
+                          ...READING_BOX_FORMAT_KEYS.map((k) => boxFormatSpec(k)),
+                          ...BOX_FORMATS.filter((f) => !READING_BOX_FORMAT_KEYS.includes(f.key)),
+                        ]
+                      : [
+                          ...VIDEO_BOX_FORMAT_KEYS.map((k) => boxFormatSpec(k)),
+                          ...BOX_FORMATS.filter((f) => !VIDEO_BOX_FORMAT_KEYS.includes(f.key)),
+                        ]
+                  ).map((f) => (
                     <option key={f.key} value={f.key}>
                       {f.label}
                     </option>
                   ))}
                 </select>
                 <p className="mt-1.5 text-sm text-[var(--dim)]">
-                  A caixinha 3D imita a caixa original da plataforma: Nintendo,
-                  Mega Drive, Atari e por aí vai. Se quiser outro formato,
-                  escolhe aqui.
+                  {isGames
+                    ? "A caixinha 3D imita a caixa original da plataforma: Nintendo, Mega Drive, Atari, PS5 e por aí vai. Se quiser outro formato, escolhe aqui."
+                    : niche.isReading
+                      ? "Escolha o formato físico 3D: Livro (capa dura com folhinhas e texto dentro), Mangá (volume tankōbon com cenas dentro) ou Revista HQ (quadrinhos coloridos dentro)!"
+                      : "Escolha a caixinha 3D física: Blu-ray, DVD Video, 4K Ultra HD, Box Colecionador ou Fita VHS retrô!"}
                 </p>
               </div>
               <BoxPreview
-                spec={boxFormat ? boxFormatSpec(boxFormat as BoxFormatKey) : detectBoxFormat(platform || null)}
-                title={title.trim() || "Nome do jogo"}
+                spec={
+                  boxFormat
+                    ? boxFormatSpec(boxFormat as BoxFormatKey)
+                    : detectBoxFormat(platform || null, effectiveMediaType)
+                }
+                title={title.trim() || `Nome do ${niche.itemSingular}`}
                 game={game}
                 coverSrcOverride={
                   coverUrl.trim() && isPublicHttpUrl(coverUrl.trim())

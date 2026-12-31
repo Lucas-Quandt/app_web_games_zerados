@@ -20,6 +20,7 @@ import {
   DoorOpen,
   ExternalLink,
   Eye,
+  Film,
   Frame,
   Gamepad2,
   Gift,
@@ -30,16 +31,25 @@ import {
   Layers,
   Lightbulb,
   Maximize2,
+  MessageCircle,
+  Mic,
+  MicOff,
   Minimize2,
   Minus,
   Monitor,
   Move,
+  Music,
   PackageOpen,
   Palette,
+  Pause,
+  PhoneOff,
+  Play,
   Plus,
   RotateCcw,
   RotateCw,
+  ScreenShare,
   Search,
+  Send,
   Smartphone,
   Sparkles,
   Sticker,
@@ -48,8 +58,11 @@ import {
   Type,
   UserPlus,
   Users,
+  Volume2,
+  VolumeX,
   Wand2,
   X,
+  Youtube,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -76,15 +89,26 @@ import {
   type DiscIntel,
 } from "./discIntel";
 import { physicalMediaInfo } from "./media3d";
+import {
+  MEDIA_NICHES,
+  nicheOf,
+  nicheSectionOf,
+  VIDEO_BOX_FORMAT_KEYS,
+} from "./mediaNiches";
+import { searchVisualMediaArt } from "./mediaSearchClient";
 import { importLabelFromUrl } from "./mediaConfig";
 import { RoomDoorScreen } from "./RoomDoorScreen";
+import type { CinemaSeatSpec } from "./roomCinema3d";
 import { GUIDE_BOOK_SPREAD_COUNT } from "./roomFurniture3d";
 import {
   RoomMultiplayerClient,
+  type CinemaSyncPayload,
   type DoorbellRequest,
   type HeldItemSync,
   type RemoteRoomPeer,
+  type RoomChatMessage,
 } from "./roomMultiplayer";
+import { RoomVoice3DClient, type VoicePeerState } from "./roomVoiceChat";
 import {
   BOOKCASE_COLOR_SWATCHES,
   BOOKCASE_STYLES,
@@ -99,6 +123,7 @@ import {
   getBookcaseLabel,
   hasLocalRoomSaved,
   loadRoomState,
+  getPosterDimensions,
   MAX_BOOKCASE_COUNT,
   MAX_BOOKCASE_W,
   MAX_SHELF_COUNT,
@@ -107,19 +132,27 @@ import {
   MIN_SHELF_COUNT,
   nextPosePreset,
   normalizeRoomState,
+  parseDeezerEmbedUrl,
+  parseSpotifyEmbedUrl,
+  parseYouTubeVideoId,
   POSE_LABELS,
   POSTER_SIZES,
   presetToTransform,
   ROOM_LEDS,
+  ROOM_WALL_SOLID_COLORS,
   ROOM_WALL_STYLES,
+  RUG_STYLES,
   saveRoomState,
   STICKER_PRESETS,
+  syncUnplacedCollectionToPcDesk,
   type ActionFigureItem,
+  type BedsideMusicState,
   type BookcaseStyleKey,
   type BookcaseUnit,
   type DividerStyle,
   type MobileQualityMode,
   type MovableFurnitureId,
+  type MusicProvider,
   type PosterSizeKey,
   type RoomLedKey,
   type RoomPlacement,
@@ -133,6 +166,7 @@ import {
   type WallPoster,
   type WallShelfItem,
   type WishlistGame,
+  type WishlistKind,
 } from "./roomShelfStore";
 import {
   RoomThreeController,
@@ -148,6 +182,7 @@ import type {
   ClothingGiftItem,
   FriendEntry,
   Game,
+  MediaType,
   UserProfile,
 } from "./supabaseApi";
 
@@ -196,6 +231,10 @@ const WALL_NAMES: Record<RoomWallId, string> = {
   left: "Parede esquerda",
   right: "Parede direita",
   door: "Atrás da porta do quarto",
+  "corridor-north": "Corredor · Parede do Quarto",
+  "corridor-south": "Corredor · Parede do Cinema",
+  "corridor-left": "Corredor · Parede esquerda",
+  "corridor-right": "Corredor · Parede direita",
 };
 
 type PosterAiStyle = "realista" | "desenho" | "original";
@@ -221,7 +260,16 @@ const DIVIDER_STYLES: Array<{ key: DividerStyle; label: string }> = [
   { key: "metal", label: "Metal preto" },
 ];
 
-function sectionBadge(section: Game["section"]): { label: string; color: string } {
+function sectionBadge(
+  section: Game["section"],
+  mediaType?: MediaType | null,
+): { label: string; color: string } {
+  const mt = mediaType ?? "games";
+  if (mt !== "games") {
+    const n = nicheOf(mt);
+    const sec = nicheSectionOf(mt, section);
+    return { label: `${n.emoji} ${sec.shortLabel}`, color: sec.color };
+  }
   switch (section) {
     case "zerados":
       return { label: "Zerado", color: "#ffb627" };
@@ -247,6 +295,10 @@ export interface RoomShelf3DProps {
   roomOwnerProfile?: UserProfile | null;
   myProfile?: UserProfile | null;
   readOnly?: boolean;
+  isFriend?: boolean;
+  friendRequestPending?: boolean;
+  onSendFriendRequest?: () => Promise<void> | void;
+  onOwnRoomStatusChange?: (entered: boolean) => void;
   friends?: FriendEntry[];
   unopenedGifts?: ActionFigureGift[];
   unclaimedClothingGifts?: ClothingGiftItem[];
@@ -261,6 +313,15 @@ export function RoomShelf3D(props: RoomShelf3DProps) {
   const [entered, setEntered] = useState(false);
   const [enterViaDoorway, setEnterViaDoorway] = useState(false);
 
+  useEffect(() => {
+    if (!props.readOnly) {
+      props.onOwnRoomStatusChange?.(entered);
+    }
+    return () => {
+      if (!props.readOnly) props.onOwnRoomStatusChange?.(false);
+    };
+  }, [entered, props.readOnly]);
+
   if (!entered) {
     return (
       <RoomDoorScreen
@@ -268,10 +329,14 @@ export function RoomShelf3D(props: RoomShelf3DProps) {
         roomOwnerProfile={props.roomOwnerProfile ?? props.myProfile ?? null}
         myProfile={props.myProfile ?? null}
         readOnly={Boolean(props.readOnly)}
+        isFriend={props.isFriend ?? true}
+        friendRequestPending={Boolean(props.friendRequestPending)}
+        onSendFriendRequest={props.onSendFriendRequest}
         unopenedGiftsCount={
           (props.unopenedGifts?.length ?? 0) + (props.unclaimedClothingGifts?.length ?? 0)
         }
         onEnterRoom={(viaDoorway) => {
+          if (props.readOnly && props.isFriend === false) return;
           setEnterViaDoorway(viaDoorway);
           setEntered(true);
         }}
@@ -330,6 +395,15 @@ function RoomShelf3DInner({
 
   // Papel de parede do quarto (sem fundo embaçado!)
   const [wallStyleOpen, setWallStyleOpen] = useState(false);
+  const [wallTab, setWallTab] = useState<"presets" | "color" | "google">("presets");
+  const [wallGoogleQuery, setWallGoogleQuery] = useState("");
+  const [wallGoogleSearching, setWallGoogleSearching] = useState(false);
+  const [wallGoogleResults, setWallGoogleResults] = useState<Array<{ label: string; url: string }>>(
+    [],
+  );
+  const [wallUrlInput, setWallUrlInput] = useState("");
+  const [wallEnhancingHd, setWallEnhancingHd] = useState(false);
+  const [wallError, setWallError] = useState<string | null>(null);
   const wallPhotoRef = useRef<HTMLInputElement | null>(null);
 
   // Presentes atrás da porta (Action Figures E Roupas!) + embrulhar Action Figure pra enviar pra amigo!
@@ -455,6 +529,8 @@ function RoomShelf3DInner({
   const [posterFramed, setPosterFramed] = useState(true);
   const [posterLit, setPosterLit] = useState(true);
   const [posterLightColor, setPosterLightColor] = useState("#ffb627");
+  const [posterCustomW, setPosterCustomW] = useState<number | null>(null);
+  const [posterCustomH, setPosterCustomH] = useState<number | null>(null);
   const [posterSearching, setPosterSearching] = useState(false);
   const [posterSavingHd, setPosterSavingHd] = useState(false);
   const [posterResults, setPosterResults] = useState<Array<{ label: string; url: string }>>([]);
@@ -481,8 +557,9 @@ function RoomShelf3DInner({
   pendingFigureRef.current = pendingFigure;
   const [inspectingFigureId, setInspectingFigureId] = useState<string | null>(null);
 
-  // Diálogo interativo ao clicar na tela do PC gamer (papel de parede + brilho de tela!)
+  // Diálogo interativo ao clicar na tela do PC gamer (papel de parede + brilho de tela + YouTube com som!)
   const [pcDialogOpen, setPcDialogOpen] = useState(false);
+  const [pcTab, setPcTab] = useState<"wallpaper" | "youtube">("wallpaper");
   const [pcQuery, setPcQuery] = useState("");
   const [pcDraftUrl, setPcDraftUrl] = useState("");
   const [pcDraftGlow, setPcDraftGlow] = useState("#38bdf8");
@@ -492,6 +569,77 @@ function RoomShelf3DInner({
   const [pcResults, setPcResults] = useState<Array<{ label: string; url: string }>>([]);
   const [pcError, setPcError] = useState<string | null>(null);
   const pcFileRef = useRef<HTMLInputElement | null>(null);
+  const [pcYtInput, setPcYtInput] = useState("");
+  const [pcYtTitleInput, setPcYtTitleInput] = useState("");
+  const [pcYtMuted, setPcYtMuted] = useState(false);
+  const [pcYtInteract, setPcYtInteract] = useState(false);
+  const pcYoutubeOverlayRef = useRef<HTMLDivElement | null>(null);
+  const pcYoutubeIframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  // Celular 3D em pé no criado-mudo ao lado do abajur (Spotify & Deezer pro dono e pros amigos no quarto!)
+  const [phoneDialogOpen, setPhoneDialogOpen] = useState(false);
+  const [phoneProviderTab, setPhoneProviderTab] = useState<MusicProvider>("spotify");
+  const [phoneLinkInput, setPhoneLinkInput] = useState("");
+  const [phoneTitleInput, setPhoneTitleInput] = useState("");
+  const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [phoneDockExpanded, setPhoneDockExpanded] = useState(false);
+
+  // Personalização do Tapete Fofinho 3D (padrões, cores ou foto do Google mantendo textura peluda!)
+  const [rugStyleOpen, setRugStyleOpen] = useState(false);
+  const [rugTab, setRugTab] = useState<"presets" | "color" | "google">("presets");
+  const [rugGoogleQuery, setRugGoogleQuery] = useState("");
+  const [rugGoogleSearching, setRugGoogleSearching] = useState(false);
+  const [rugGoogleResults, setRugGoogleResults] = useState<Array<{ label: string; url: string }>>([]);
+  const [rugUrlInput, setRugUrlInput] = useState("");
+  const [rugApplying, setRugApplying] = useState(false);
+  const [rugError, setRugError] = useState<string | null>(null);
+  const rugPhotoRef = useRef<HTMLInputElement | null>(null);
+
+  // Chatbox em tempo real no Quarto 3D + balãozinho de fala 3D acima da cabeça dos bonequinhos!
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatMessages, setChatMessages] = useState<RoomChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [chatUnread, setChatUnread] = useState(0);
+  const [chatInputFocused, setChatInputFocused] = useState(false);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const chatOpenRef = useRef(false);
+  chatOpenRef.current = chatOpen;
+
+  // Chamada de Voz por Proximidade 3D (WebRTC + Web Audio HRTF) + Sala de Cinema 3D vizinha!
+  const voiceRef = useRef<RoomVoice3DClient | null>(null);
+  const [voiceInCall, setVoiceInCall] = useState(false);
+  const [voiceMuted, setVoiceMuted] = useState(false);
+  const [voiceVolume, setVoiceVolume] = useState(90);
+  const [voicePeers, setVoicePeers] = useState<VoicePeerState[]>([]);
+  const [voicePanelOpen, setVoicePanelOpen] = useState(false);
+  const [localScreenSharing, setLocalScreenSharing] = useState(false);
+
+  const [roomZone, setRoomZone] = useState<"bedroom" | "corridor" | "cinema">("bedroom");
+  const [seatedSeat, setSeatedSeat] = useState<CinemaSeatSpec | null>(null);
+  const [cinemaDialogOpen, setCinemaDialogOpen] = useState(false);
+  const [cinemaTab, setCinemaTab] = useState<"youtube" | "screen" | "mp4">("youtube");
+  const [cinemaState, setCinemaState] = useState<CinemaSyncPayload>({
+    mode: "idle",
+    url: null,
+    title: null,
+    playing: false,
+    currentTime: 0,
+    volume: 75,
+    updatedAt: Date.now(),
+  });
+  const cinemaStateRef = useRef(cinemaState);
+  cinemaStateRef.current = cinemaState;
+  const [cinemaDimmed, setCinemaDimmed] = useState(false);
+  const [cinemaYtInput, setCinemaYtInput] = useState("");
+  const [cinemaTitleInput, setCinemaTitleInput] = useState("");
+  const [cinemaMp4Input, setCinemaMp4Input] = useState("");
+  const [cinemaError, setCinemaError] = useState<string | null>(null);
+  const [cinemaMuted, setCinemaMuted] = useState(false);
+  const [cinemaYtInteract, setCinemaYtInteract] = useState(false);
+  const cinemaYoutubeOverlayRef = useRef<HTMLDivElement | null>(null);
+  const cinemaYoutubeIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const cinemaVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cinemaFileRef = useRef<HTMLInputElement | null>(null);
 
   // Estado do modo "Na mão em primeira pessoa" (direto dentro da cena Three.js!)
   const [inspectingUid, setInspectingUid] = useState<string | null>(null);
@@ -512,14 +660,21 @@ function RoomShelf3DInner({
 
   // Gaveta (Minha coleção + Quero zerar)
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerTab, setDrawerTab] = useState<"collection" | "wishlist">("collection");
+  const [drawerTab, setDrawerTab] = useState<"collection" | WishlistKind>("collection");
   const [drawerQuery, setDrawerQuery] = useState("");
+  const [drawerMediaFilter, setDrawerMediaFilter] = useState<"all" | MediaType>("all");
   const [roomToast, setRoomToast] = useState<string | null>(null);
 
-  // Form "Quero zerar" (capa + contracapa + arte do disco + nº de discos via IA!)
+  // Form "Quero zerar / Quero assistir / Quero ler"
   const [wishTitle, setWishTitle] = useState("");
   const [wishPlatform, setWishPlatform] = useState("");
   const [wishFormat, setWishFormat] = useState<BoxFormatKey | "auto">("auto");
+  const [wishWatchSub, setWishWatchSub] = useState<"filmes" | "animes" | "series" | "doramas">(
+    "animes",
+  );
+  const [wishReadSub, setWishReadSub] = useState<"livro" | "manga" | "hq">("manga");
+  const [wishIssueNumber, setWishIssueNumber] = useState("");
+  const [wishExcerpt, setWishExcerpt] = useState<string | null>(null);
   const [wishCoverUrl, setWishCoverUrl] = useState("");
   const [wishBackCoverUrl, setWishBackCoverUrl] = useState("");
   const [wishBackIsAi, setWishBackIsAi] = useState(false);
@@ -565,16 +720,22 @@ function RoomShelf3DInner({
         const res = await api.loadUserRoom(roomOwnerUserId ?? undefined);
         if (cancelled) return;
         if (res.state) {
-          const hydrated = normalizeRoomState(
+          let hydrated = normalizeRoomState(
             res.state,
             gamesRef.current,
             roomRef.current.mobileQuality,
           );
-          skipNextCloudSaveRef.current = true;
+          let syncedDesk = false;
+          if (!readOnly && gamesRef.current.length > 0) {
+            const syncRes = syncUnplacedCollectionToPcDesk(hydrated, gamesRef.current);
+            hydrated = syncRes.room;
+            syncedDesk = syncRes.changed;
+          }
+          skipNextCloudSaveRef.current = !syncedDesk;
           cloudHydratedRef.current = true;
           setRoom(hydrated);
           if (!readOnly) saveRoomState(hydrated);
-          setCloudSyncStatus("synced");
+          setCloudSyncStatus(syncedDesk ? "saving" : "synced");
         } else if (readOnly) {
           // Amigo ainda não personalizou o quarto: mostra o quarto padrão dele com os jogos dele!
           skipNextCloudSaveRef.current = true;
@@ -682,6 +843,9 @@ function RoomShelf3DInner({
       (peers) => {
         setRemotePeers(peers);
         controllerRef.current?.syncRemotePeers(peers);
+        for (const p of peers) {
+          voiceRef.current?.updatePeerPosition(p.userId, p.x, p.y, p.z);
+        }
       },
       {
         onStatusChange: (st) => setMpStatus(st),
@@ -731,8 +895,90 @@ function RoomShelf3DInner({
               }));
               mpRef.current?.broadcastPlacementsSnapshot(patches);
               mpRef.current?.setAuthorizedHelperIds(authorizedHelpersRef.current);
+              mpRef.current?.broadcastRoomMedia({
+                bedsideMusic: roomRef.current.bedsideMusic ?? null,
+                pcYoutube: roomRef.current.pcYoutubeUrl
+                  ? {
+                      url: roomRef.current.pcYoutubeUrl,
+                      title: roomRef.current.pcYoutubeTitle ?? null,
+                      playing: Boolean(roomRef.current.pcYoutubePlaying),
+                      volume: roomRef.current.pcYoutubeVolume ?? 65,
+                    }
+                  : null,
+              });
+              if (cinemaStateRef.current.mode !== "idle") {
+                mpRef.current?.broadcastCinemaState(cinemaStateRef.current);
+              }
             }, 450);
           }
+        },
+        onCinemaSync: (incoming) => {
+          setCinemaState(incoming);
+          setCinemaDimmed(incoming.mode !== "idle" && incoming.playing);
+          if (incoming.mode === "youtube" && incoming.url) {
+            setRoomToast(`🎬 Cinema: “${incoming.title || "Sessão sincronizada"}” rodando no Telão!`);
+          } else if (incoming.mode === "mp4" && incoming.url && cinemaVideoRef.current) {
+            const vid = cinemaVideoRef.current;
+            if (vid.src !== incoming.url) {
+              vid.srcObject = null;
+              vid.src = incoming.url;
+            }
+            const drift = Math.abs((vid.currentTime || 0) - incoming.currentTime);
+            if (drift > 1.8 && Number.isFinite(incoming.currentTime)) {
+              vid.currentTime = incoming.currentTime;
+            }
+            if (incoming.playing) void vid.play().catch(() => {});
+            else vid.pause();
+            controllerRef.current?.setCinemaVideoElement(vid);
+          } else if (incoming.mode === "idle") {
+            if (cinemaVideoRef.current) {
+              cinemaVideoRef.current.pause();
+              cinemaVideoRef.current.srcObject = null;
+              cinemaVideoRef.current.removeAttribute("src");
+            }
+            controllerRef.current?.setCinemaVideoElement(null);
+          }
+        },
+        onRoomMediaSync: (media) => {
+          if (!readOnly) return;
+          setRoom((prev) => ({
+            ...prev,
+            bedsideMusic:
+              media.bedsideMusic !== undefined ? media.bedsideMusic : prev.bedsideMusic,
+            pcYoutubeUrl:
+              media.pcYoutube !== undefined ? (media.pcYoutube?.url ?? null) : prev.pcYoutubeUrl,
+            pcYoutubeTitle:
+              media.pcYoutube !== undefined
+                ? (media.pcYoutube?.title ?? null)
+                : prev.pcYoutubeTitle,
+            pcYoutubePlaying:
+              media.pcYoutube !== undefined
+                ? Boolean(media.pcYoutube?.playing)
+                : prev.pcYoutubePlaying,
+            pcYoutubeVolume:
+              media.pcYoutube !== undefined && typeof media.pcYoutube?.volume === "number"
+                ? media.pcYoutube.volume
+                : prev.pcYoutubeVolume,
+          }));
+          if (media.bedsideMusic?.playing) {
+            setPhoneDockExpanded(true);
+            setRoomToast(
+              `🎵 Música no celular (${media.bedsideMusic.provider === "spotify" ? "Spotify" : "Deezer"}): ${media.bedsideMusic.title || "Clique no player abaixo pra ouvir junto!"}`,
+            );
+          }
+        },
+        onChatMessage: (msg) => {
+          setChatMessages((prev) => [...prev.slice(-49), msg]);
+          controllerRef.current?.showAvatarSpeechBubble(msg.userId, msg.text);
+          if (!chatOpenRef.current) {
+            setChatUnread((c) => c + 1);
+          }
+          window.setTimeout(() => {
+            chatScrollRef.current?.scrollTo({
+              top: chatScrollRef.current.scrollHeight,
+              behavior: "smooth",
+            });
+          }, 40);
         },
         onPeerLeft: (leftUserId) => {
           // Assim que o amigo sai do quarto, perde automaticamente a permissão temporária!
@@ -848,6 +1094,63 @@ function RoomShelf3DInner({
     myProfile?.hairColor,
   ]);
 
+  // Cliente de Voz por Proximidade 3D (WebRTC + Web Audio HRTF) + Recepção da Tela do Cinema!
+  useEffect(() => {
+    const hostId = roomOwnerUserId || myProfile?.userId;
+    if (!hostId || !myProfile) return;
+    const vc = new RoomVoice3DClient(
+      hostId,
+      {
+        userId: myProfile.userId,
+        username: myProfile.username,
+        displayName: myProfile.displayName,
+      },
+      {
+        onVoicePeersChange: (list) => setVoicePeers(list),
+        onSpeakingChange: (ids) => controllerRef.current?.setAvatarSpeakingIds(ids),
+        onRemoteScreenStream: (stream) => {
+          const vid = cinemaVideoRef.current;
+          if (!vid) return;
+          if (stream) {
+            vid.src = "";
+            vid.srcObject = stream;
+            vid.muted = false;
+            vid.volume = Math.max(0, Math.min(1, (cinemaStateRef.current.volume ?? 75) / 100));
+            void vid.play().catch(() => {});
+            controllerRef.current?.setCinemaVideoElement(vid);
+            setCinemaDimmed(true);
+            setCinemaState((prev) => ({
+              ...prev,
+              mode: "screenshare",
+              title: "Transmissão ao vivo no Telão",
+              playing: true,
+              updatedAt: Date.now(),
+            }));
+            setRoomToast("🎬 Transmissão ao vivo recebida no Telão da Sala de Cinema!");
+          } else if (!localScreenSharing) {
+            vid.pause();
+            vid.srcObject = null;
+            controllerRef.current?.setCinemaVideoElement(null);
+            setCinemaDimmed(false);
+            setCinemaState((prev) =>
+              prev.mode === "screenshare" ? { ...prev, mode: "idle", playing: false } : prev,
+            );
+          }
+        },
+        onError: (msg) => setRoomToast(msg),
+      },
+    );
+    voiceRef.current = vc;
+    return () => {
+      voiceRef.current = null;
+      setVoiceInCall(false);
+      setVoiceMuted(false);
+      setVoicePeers([]);
+      setLocalScreenSharing(false);
+      vc.dispose();
+    };
+  }, [roomOwnerUserId, myProfile?.userId, myProfile?.username, myProfile?.displayName]);
+
   const myProfileRef = useRef(myProfile);
   myProfileRef.current = myProfile;
 
@@ -928,8 +1231,14 @@ function RoomShelf3DInner({
       if (placement.source === "collection" && placement.gameId != null) {
         const g = gameMap.get(placement.gameId);
         if (!g) continue;
-        const spec = g.boxFormat ? boxFormatSpec(g.boxFormat) : detectBoxFormat(g.platform);
-        const sb = sectionBadge(g.section);
+        const forceBlurayInRoom =
+          g.mediaType === "animes" || g.mediaType === "series" || g.mediaType === "doramas";
+        const spec = forceBlurayInRoom
+          ? boxFormatSpec("bluray")
+          : g.boxFormat
+            ? boxFormatSpec(g.boxFormat)
+            : detectBoxFormat(g.platform, g.mediaType);
+        const sb = sectionBadge(g.section, g.mediaType);
         const key = discCacheKey(g.title, spec.key);
         const intel = discIntelMap[key] ?? matchKnownDiscCount(g.title, spec.key);
         out.push({
@@ -945,6 +1254,9 @@ function RoomShelf3DInner({
           discCount: intel?.discCount ?? 1,
           discLabels: intel?.discLabels,
           discArtUrls: intel?.discArtUrls,
+          readingAuthor: g.developer,
+          readingGenre: g.genre,
+          readingExcerpt: g.readingExcerpt,
           placement,
         });
       } else if (placement.source === "wishlist" && placement.wishlistId) {
@@ -953,6 +1265,13 @@ function RoomShelf3DInner({
         const spec = boxFormatSpec(w.boxFormat);
         const key = discCacheKey(w.title, spec.key);
         const intel = discIntelMap[key] ?? matchKnownDiscCount(w.title, spec.key);
+        const wk: WishlistKind = w.wishKind ?? "zerar";
+        const wishBadge =
+          wk === "assistir"
+            ? { label: "Quero assistir", color: "#38bdf8" }
+            : wk === "ler"
+              ? { label: "Quero ler", color: "#34d399" }
+              : { label: "Quero zerar", color: "#fb7185" };
         out.push({
           uid: placement.uid,
           title: w.title,
@@ -960,11 +1279,12 @@ function RoomShelf3DInner({
           spec,
           coverUrl: w.coverUrl,
           backCoverUrl: w.backCoverUrl,
-          badge: "Quero zerar",
-          badgeColor: "#fb7185",
+          badge: wishBadge.label,
+          badgeColor: wishBadge.color,
           discCount: w.discCount ?? intel?.discCount ?? 1,
           discLabels: w.discLabels ?? intel?.discLabels,
           discArtUrls: w.discArtUrls?.length ? w.discArtUrls : intel?.discArtUrls,
+          readingExcerpt: w.readingExcerpt ?? null,
           placement,
         });
       }
@@ -1238,6 +1558,8 @@ function RoomShelf3DInner({
           setPosterAiEngine(null);
           setPosterImageUrl("");
           setPosterSize(wall === "door" ? "small" : "medium");
+          setPosterCustomW(null);
+          setPosterCustomH(null);
           setPosterFramed(true);
           setPosterLit(true);
           setPosterLightColor(
@@ -1259,6 +1581,9 @@ function RoomShelf3DInner({
           setPosterAiEngine(null);
           setPosterImageUrl(found.imageUrl ?? "");
           setPosterSize(found.size);
+          const curDims = getPosterDimensions(found);
+          setPosterCustomW(curDims.w);
+          setPosterCustomH(curDims.h);
           setPosterFramed(found.framed);
           setPosterLit(found.lit);
           setPosterLightColor(found.lightColor);
@@ -1280,18 +1605,68 @@ function RoomShelf3DInner({
           }));
           setRoomToast("Pôster movido na parede!");
         },
+        onPosterResize: (posterId, nextDims) => {
+          setRoom((prev) => ({
+            ...prev,
+            wallPosters: prev.wallPosters.map((p) =>
+              p.id === posterId
+                ? { ...p, customW: nextDims.customW, customH: nextDims.customH }
+                : p,
+            ),
+          }));
+          setRoomToast("Quadro redimensionado em HD sem perder qualidade!");
+        },
         onPcScreenClick: () => {
           setHoverInfo(null);
           setShelfDialog(null);
           setPosterDialog(null);
           setFurnitureDialog(null);
+          setPhoneDialogOpen(false);
           setPcDraftUrl(roomRef.current.pcWallpaperUrl ?? "");
           setPcDraftGlow(roomRef.current.pcGlowColor ?? "#38bdf8");
           setPcDraftTaskbar(roomRef.current.pcShowTaskbar ?? true);
+          setPcYtInput(roomRef.current.pcYoutubeUrl ?? "");
+          setPcYtTitleInput(roomRef.current.pcYoutubeTitle ?? "");
+          setPcTab(roomRef.current.pcYoutubeUrl ? "youtube" : "wallpaper");
           setPcQuery("");
           setPcResults([]);
           setPcError(null);
           setPcDialogOpen(true);
+        },
+        onBedsidePhoneClick: () => {
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setPosterDialog(null);
+          setFurnitureDialog(null);
+          setPcDialogOpen(false);
+          const cur = roomRef.current.bedsideMusic;
+          setPhoneProviderTab(cur?.provider ?? "spotify");
+          setPhoneLinkInput(cur?.url ?? "");
+          setPhoneTitleInput(cur?.title ?? "");
+          setPhoneError(null);
+          setPhoneDialogOpen(true);
+        },
+        onCinemaScreenClick: () => {
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setPosterDialog(null);
+          setFurnitureDialog(null);
+          setPcDialogOpen(false);
+          setPhoneDialogOpen(false);
+          setCinemaError(null);
+          setCinemaDialogOpen(true);
+        },
+        onSeatChange: (seat) => {
+          setSeatedSeat(seat);
+          if (seat) {
+            setRoomToast(`💺 Sentado na ${seat.label}! Aperte WASD pra levantar ou clique no Telão.`);
+          }
+        },
+        onZoneChange: (zone) => {
+          setRoomZone(zone);
+          if (zone === "cinema") {
+            setRoomToast("🎬 Bem-vindo à Sala de Cinema 3D! Clique em uma poltrona pra sentar ou no Telão!");
+          }
         },
         onGuideBookClick: () => {
           setHoverInfo(null);
@@ -1423,6 +1798,7 @@ function RoomShelf3DInner({
           setSelectedPeerUserId(peerUserId);
         },
         onLocalPoseTick: (pose) => {
+          voiceRef.current?.updateSpatialListener(pose.x, pose.y, pose.z, pose.yaw);
           mpRef.current?.updateLocalPose({
             ...pose,
             activity: currentActivityRef.current,
@@ -1455,8 +1831,112 @@ function RoomShelf3DInner({
 
   // Sincroniza papel de parede das paredes do quarto 3D!
   useEffect(() => {
-    controllerRef.current?.setRoomWallStyle(room.roomWallStyle, room.roomWallCustomUrl);
-  }, [room.roomWallStyle, room.roomWallCustomUrl]);
+    controllerRef.current?.setRoomWallStyle(
+      room.roomWallStyle,
+      room.roomWallCustomUrl,
+      room.roomWallColor ?? "#1b1c26",
+    );
+  }, [room.roomWallStyle, room.roomWallCustomUrl, room.roomWallColor]);
+
+  // Sincroniza estilo e cor personalizada do Guarda-Roupas 3D!
+  useEffect(() => {
+    controllerRef.current?.setWardrobeAppearance(
+      room.wardrobeStyle ?? "dark-walnut",
+      room.wardrobeColor ?? null,
+    );
+  }, [room.wardrobeStyle, room.wardrobeColor]);
+
+  // Sincroniza desenho/cor/foto fofinha do Tapete 3D!
+  useEffect(() => {
+    controllerRef.current?.setRugAppearance(
+      room.rugStyle ?? "plush-purple",
+      room.rugColor ?? "#31284a",
+      room.rugImageUrl ?? null,
+    );
+  }, [room.rugStyle, room.rugColor, room.rugImageUrl]);
+
+  // Sincroniza tela acesa do celular 3D em pé no criado-mudo (Spotify / Deezer)!
+  useEffect(() => {
+    controllerRef.current?.setBedsideMusic(room.bedsideMusic ?? null);
+  }, [room.bedsideMusic]);
+
+  const activePcYoutubeId = useMemo(
+    () => (room.pcYoutubeUrl ? parseYouTubeVideoId(room.pcYoutubeUrl) : null),
+    [room.pcYoutubeUrl],
+  );
+
+  // Envia comandos de controle ao vivo pro player oficial do YouTube (play, pause, volume, mute)!
+  const sendYouTubeCommand = (func: string, args: unknown[] = []) => {
+    const win = pcYoutubeIframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(JSON.stringify({ event: "command", func, args }), "*");
+    } catch {
+      // ignora
+    }
+  };
+
+  useEffect(() => {
+    controllerRef.current?.setPcYoutubeOverlayElement(pcYoutubeOverlayRef.current);
+    controllerRef.current?.setPcYoutubeState(Boolean(activePcYoutubeId));
+  }, [activePcYoutubeId]);
+
+  useEffect(() => {
+    if (!activePcYoutubeId) return;
+    const t = window.setTimeout(() => {
+      sendYouTubeCommand("setVolume", [room.pcYoutubeVolume ?? 65]);
+      sendYouTubeCommand(pcYtMuted ? "mute" : "unMute");
+      sendYouTubeCommand(room.pcYoutubePlaying ? "playVideo" : "pauseVideo");
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [activePcYoutubeId, room.pcYoutubeVolume, room.pcYoutubePlaying, pcYtMuted]);
+
+  const activeBedsideEmbed = useMemo(() => {
+    const bm = room.bedsideMusic;
+    if (!bm?.url) return null;
+    if (bm.provider === "spotify") return parseSpotifyEmbedUrl(bm.url);
+    return parseDeezerEmbedUrl(bm.url);
+  }, [room.bedsideMusic]);
+
+  const activeCinemaYoutubeId = useMemo(
+    () =>
+      cinemaState.mode === "youtube" && cinemaState.url
+        ? parseYouTubeVideoId(cinemaState.url)
+        : null,
+    [cinemaState.mode, cinemaState.url],
+  );
+
+  const sendCinemaYtCommand = (func: string, args: unknown[] = []) => {
+    const win = cinemaYoutubeIframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(JSON.stringify({ event: "command", func, args }), "*");
+    } catch {
+      // ignora
+    }
+  };
+
+  useEffect(() => {
+    controllerRef.current?.setCinemaYoutubeOverlayElement(cinemaYoutubeOverlayRef.current);
+    controllerRef.current?.setCinemaYoutubeState(Boolean(activeCinemaYoutubeId));
+  }, [activeCinemaYoutubeId]);
+
+  useEffect(() => {
+    controllerRef.current?.setCinemaDimmed(cinemaDimmed);
+  }, [cinemaDimmed]);
+
+  useEffect(() => {
+    if (!activeCinemaYoutubeId) return;
+    const t = window.setTimeout(() => {
+      sendCinemaYtCommand("setVolume", [cinemaState.volume ?? 75]);
+      sendCinemaYtCommand(cinemaMuted ? "mute" : "unMute");
+      if (cinemaState.currentTime > 1) {
+        sendCinemaYtCommand("seekTo", [Math.floor(cinemaState.currentTime), true]);
+      }
+      sendCinemaYtCommand(cinemaState.playing ? "playVideo" : "pauseVideo");
+    }, 450);
+    return () => window.clearTimeout(t);
+  }, [activeCinemaYoutubeId, cinemaState.playing, cinemaState.volume, cinemaMuted, cinemaState.updatedAt]);
 
   // Sincroniza prateleiras avulsas na parede!
   useEffect(() => {
@@ -1645,6 +2125,9 @@ function RoomShelf3DInner({
         shelfDialog ||
         posterDialog ||
         pcDialogOpen ||
+        phoneDialogOpen ||
+        cinemaDialogOpen ||
+        chatInputFocused ||
         furnitureDialog ||
         drawerOpen)
     ) {
@@ -1658,6 +2141,9 @@ function RoomShelf3DInner({
     shelfDialog,
     posterDialog,
     pcDialogOpen,
+    phoneDialogOpen,
+    cinemaDialogOpen,
+    chatInputFocused,
     furnitureDialog,
     drawerOpen,
   ]);
@@ -2011,6 +2497,8 @@ function RoomShelf3DInner({
                 title,
                 imageUrl: finalImg,
                 size: posterSize,
+                customW: posterCustomW ?? undefined,
+                customH: posterCustomH ?? undefined,
                 framed: posterFramed,
                 lit: posterLit,
                 lightColor: posterLightColor,
@@ -2028,34 +2516,384 @@ function RoomShelf3DInner({
         title,
         imageUrl: finalImg,
         size: posterSize,
+        customW: posterCustomW ?? undefined,
+        customH: posterCustomH ?? undefined,
         framed: posterFramed,
         lit: posterLit,
         lightColor: posterLightColor,
       };
       setRoom((prev) => ({ ...prev, wallPosters: [...prev.wallPosters, created] }));
-      setRoomToast(`Pôster “${title}” tratado em HD e pendurado! Arraste ele na parede se quiser mover.`);
+      setRoomToast(`Pôster “${title}” tratado em HD e pendurado! Arraste ele na parede ou puxe o canto pra esticar.`);
     }
     setPosterDialog(null);
+  }
+
+  function handleApplyPcYoutube(urlOverride?: string, titleOverride?: string) {
+    const raw = (urlOverride ?? pcYtInput).trim();
+    const vid = parseYouTubeVideoId(raw);
+    if (!vid) {
+      setPcError("Cola um link válido do YouTube (ex.: https://www.youtube.com/watch?v=... ou youtu.be/...)!");
+      return;
+    }
+    const cleanUrl = `https://www.youtube.com/watch?v=${vid}`;
+    const cleanTitle = (titleOverride ?? pcYtTitleInput).trim() || "Vídeo do YouTube no PC";
+    const vol = room.pcYoutubeVolume ?? 65;
+    setPcError(null);
+    setPcYtInput(cleanUrl);
+    setPcYtTitleInput(cleanTitle);
+    setPcYtMuted(false);
+    setRoom((prev) => ({
+      ...prev,
+      pcYoutubeUrl: cleanUrl,
+      pcYoutubeTitle: cleanTitle,
+      pcYoutubePlaying: true,
+      pcYoutubeVolume: vol,
+    }));
+    mpRef.current?.broadcastRoomMedia({
+      pcYoutube: { url: cleanUrl, title: cleanTitle, playing: true, volume: vol },
+    });
+    setPcDialogOpen(false);
+    controllerRef.current?.focusPcDesk();
+    setRoomToast("▶ YouTube ligado na tela do monitor do PC com som!");
+  }
+
+  function handleStopPcYoutube() {
+    setPcYtInteract(false);
+    setRoom((prev) => ({
+      ...prev,
+      pcYoutubeUrl: null,
+      pcYoutubeTitle: null,
+      pcYoutubePlaying: false,
+    }));
+    mpRef.current?.broadcastRoomMedia({ pcYoutube: null });
+    setRoomToast("YouTube desligado — monitor voltou pro papel de parede!");
+  }
+
+  function handleApplyBedsideMusic(
+    providerOverride?: MusicProvider,
+    urlOverride?: string,
+    titleOverride?: string,
+  ) {
+    const prov = providerOverride ?? phoneProviderTab;
+    const raw = (urlOverride ?? phoneLinkInput).trim();
+    const parsed = prov === "spotify" ? parseSpotifyEmbedUrl(raw) : parseDeezerEmbedUrl(raw);
+    if (!parsed) {
+      setPhoneError(
+        prov === "spotify"
+          ? "Cola um link do Spotify (música, álbum ou playlist: https://open.spotify.com/track/... ou /playlist/...)"
+          : "Cola um link do Deezer (música, álbum ou playlist: https://www.deezer.com/br/track/... ou /playlist/...)",
+      );
+      return;
+    }
+    const nextMusic: BedsideMusicState = {
+      provider: prov,
+      url: raw,
+      title:
+        (titleOverride ?? phoneTitleInput).trim() ||
+        (prov === "spotify" ? "Tocando no Spotify" : "Tocando no Deezer"),
+      playing: true,
+      volume: room.bedsideMusic?.volume ?? 75,
+    };
+    setPhoneError(null);
+    setPhoneLinkInput(raw);
+    setPhoneTitleInput(nextMusic.title);
+    setPhoneDockExpanded(true);
+    setRoom((prev) => ({ ...prev, bedsideMusic: nextMusic }));
+    mpRef.current?.broadcastRoomMedia({ bedsideMusic: nextMusic });
+    setRoomToast(
+      `📱 ${prov === "spotify" ? "Spotify" : "Deezer"} conectado no celular! Seus amigos no quarto também podem ouvir junto!`,
+    );
+  }
+
+  function handleStopBedsideMusic() {
+    setRoom((prev) => ({ ...prev, bedsideMusic: null }));
+    mpRef.current?.broadcastRoomMedia({ bedsideMusic: null });
+    setPhoneDockExpanded(false);
+    setRoomToast("Música desligada no celular do criado-mudo.");
+  }
+
+  async function handleSearchRugGoogle() {
+    const q = rugGoogleQuery.trim();
+    if (q.length < 2) {
+      setRugError("Digita o desenho que você quer pro tapete (ex.: pokebola, dragão, persa, naruto, galáxia...)!");
+      return;
+    }
+    setRugGoogleSearching(true);
+    setRugError(null);
+    try {
+      const [googleRes, archiveRes] = await Promise.all([
+        api.buscarImagensGoogle(q, false).catch(() => ({
+          results: [],
+          message: null,
+        })),
+        searchPosterImagesMany(q, "wallpaper").catch(() => []),
+      ]);
+      const seen = new Set<string>();
+      const merged: Array<{ label: string; url: string }> = [];
+      for (const item of [...googleRes.results, ...archiveRes]) {
+        if (!item.url || seen.has(item.url)) continue;
+        seen.add(item.url);
+        merged.push({ label: item.label || q, url: item.url });
+        if (merged.length >= 24) break;
+      }
+      setRugGoogleResults(merged);
+      if (merged.length === 0) {
+        setRugError("Não achei imagens agora. Use 'Abrir Google Imagens' ou cole o link!");
+      }
+    } catch {
+      setRugError("Erro ao buscar no Google agora. Tente novamente!");
+    } finally {
+      setRugGoogleSearching(false);
+    }
+  }
+
+  async function handleApplyRugImagePlush(rawUrl: string) {
+    const clean = rawUrl.trim();
+    if (!clean) return;
+    setRugApplying(true);
+    setRugError(null);
+    try {
+      const hdUrl = await enhanceImageToHD(clean, { targetMaxDim: 1024, sharpen: 0.45 });
+      setRoom((prev) => ({
+        ...prev,
+        rugStyle: "custom",
+        rugImageUrl: hdUrl,
+      }));
+      setRoomToast("Tapete fofinho atualizado com textura peluda!");
+    } catch {
+      setRoom((prev) => ({
+        ...prev,
+        rugStyle: "custom",
+        rugImageUrl: clean,
+      }));
+      setRoomToast("Desenho aplicado no tapete fofinho!");
+    } finally {
+      setRugApplying(false);
+    }
+  }
+
+  async function handleRugPhotoUpload(file: File | null) {
+    if (!file) return;
+    setRugApplying(true);
+    setRugError(null);
+    try {
+      const res = await fileToArtJpeg(file, 1024);
+      setRoom((prev) => ({
+        ...prev,
+        rugStyle: "custom",
+        rugImageUrl: res.previewUrl,
+      }));
+      setRoomToast("Foto aplicada no tapete com textura fofinha!");
+    } catch {
+      setRugError("Não consegui ler essa imagem pro tapete.");
+    } finally {
+      setRugApplying(false);
+    }
+  }
+
+  function handleSendRoomChat() {
+    const text = chatInput.trim();
+    if (!text) return;
+    const msg: RoomChatMessage = {
+      id: createUid("chat"),
+      userId: myProfile?.userId || "me",
+      username: myProfile?.username || "voce",
+      displayName: myProfile?.displayName || "Você",
+      avatarColor: myProfile?.avatarColor || "#38bdf8",
+      text: text.slice(0, 220),
+      createdAt: Date.now(),
+    };
+    setChatMessages((prev) => [...prev.slice(-49), msg]);
+    setChatInput("");
+    mpRef.current?.broadcastChatMessage(msg);
+    controllerRef.current?.showAvatarSpeechBubble(msg.userId, msg.text);
+    window.setTimeout(() => {
+      chatScrollRef.current?.scrollTo({
+        top: chatScrollRef.current.scrollHeight,
+        behavior: "smooth",
+      });
+    }, 40);
+  }
+
+  async function handleToggleVoiceCall() {
+    if (!voiceRef.current) return;
+    if (voiceInCall) {
+      voiceRef.current.leaveVoiceCall();
+      setVoiceInCall(false);
+      setVoiceMuted(false);
+      setVoicePanelOpen(false);
+      setRoomToast("Você saiu da chamada de voz 3D.");
+      return;
+    }
+    const ok = await voiceRef.current.joinVoiceCall();
+    if (ok) {
+      setVoiceInCall(true);
+      setVoiceMuted(false);
+      setVoicePanelOpen(true);
+      setRoomToast("🎙️ Call por Proximidade 3D ligada! Chegue perto dos amigos pra ouvir mais alto!");
+    }
+  }
+
+  function handlePlayCinemaYoutube(urlOverride?: string, titleOverride?: string) {
+    const raw = (urlOverride ?? cinemaYtInput).trim();
+    const vid = parseYouTubeVideoId(raw);
+    if (!vid) {
+      setCinemaError("Cola um link válido do YouTube pra passar no Telão do Cinema!");
+      return;
+    }
+    if (localScreenSharing) {
+      voiceRef.current?.stopCinemaScreenShare();
+      setLocalScreenSharing(false);
+    }
+    if (cinemaVideoRef.current) {
+      cinemaVideoRef.current.pause();
+      cinemaVideoRef.current.srcObject = null;
+      controllerRef.current?.setCinemaVideoElement(null);
+    }
+    const next: CinemaSyncPayload = {
+      mode: "youtube",
+      url: `https://www.youtube.com/watch?v=${vid}`,
+      title: (titleOverride ?? cinemaTitleInput).trim() || "Sessão no Telão 3D",
+      playing: true,
+      currentTime: 0,
+      volume: cinemaState.volume ?? 75,
+      updatedAt: Date.now(),
+    };
+    setCinemaError(null);
+    setCinemaState(next);
+    setCinemaDimmed(true);
+    setCinemaDialogOpen(false);
+    mpRef.current?.broadcastCinemaState(next);
+    controllerRef.current?.setCinemaStandby(next.title || "Cinema 3D", "Reproduzindo YouTube no Telão...");
+    setRoomToast("🎬 Filme iniciado no Telão do Cinema (luzes abaixadas)!");
+  }
+
+  async function handleStartCinemaScreenShare() {
+    if (!voiceRef.current) return;
+    const stream = await voiceRef.current.startCinemaScreenShare();
+    if (!stream) return;
+    const vid = cinemaVideoRef.current;
+    if (vid) {
+      vid.src = "";
+      vid.srcObject = stream;
+      vid.muted = true; // evita eco local na máquina de quem está transmitindo!
+      void vid.play().catch(() => {});
+      controllerRef.current?.setCinemaVideoElement(vid);
+    }
+    setLocalScreenSharing(true);
+    const next: CinemaSyncPayload = {
+      mode: "screenshare",
+      url: null,
+      title: "Tela ao vivo no Telão",
+      playing: true,
+      currentTime: 0,
+      volume: cinemaState.volume ?? 75,
+      updatedAt: Date.now(),
+    };
+    setCinemaState(next);
+    setCinemaDimmed(true);
+    setCinemaDialogOpen(false);
+    mpRef.current?.broadcastCinemaState(next);
+    setRoomToast("🖥️ Transmitindo sua tela ao vivo no Telão 3D pra todos os amigos no Cinema!");
+  }
+
+  function handlePlayCinemaMp4(srcUrl: string, titleLabel?: string) {
+    const clean = srcUrl.trim();
+    if (!clean) {
+      setCinemaError("Cola o link direto de um vídeo (.mp4 / .webm) ou escolha um arquivo!");
+      return;
+    }
+    if (localScreenSharing) {
+      voiceRef.current?.stopCinemaScreenShare();
+      setLocalScreenSharing(false);
+    }
+    const vid = cinemaVideoRef.current;
+    if (vid) {
+      vid.srcObject = null;
+      vid.src = clean;
+      vid.muted = cinemaMuted;
+      vid.volume = (cinemaState.volume ?? 75) / 100;
+      void vid.play().catch(() => {});
+      controllerRef.current?.setCinemaVideoElement(vid);
+    }
+    const next: CinemaSyncPayload = {
+      mode: "mp4",
+      url: clean.startsWith("blob:") ? null : clean,
+      title: titleLabel || cinemaTitleInput.trim() || "Filme MP4 no Cinema",
+      playing: true,
+      currentTime: 0,
+      volume: cinemaState.volume ?? 75,
+      updatedAt: Date.now(),
+    };
+    setCinemaError(null);
+    setCinemaState(next);
+    setCinemaDimmed(true);
+    setCinemaDialogOpen(false);
+    if (next.url) mpRef.current?.broadcastCinemaState(next);
+    setRoomToast("🎞️ Vídeo rodando no Telão do Cinema!");
+  }
+
+  function handleStopCinema() {
+    if (localScreenSharing) {
+      voiceRef.current?.stopCinemaScreenShare();
+      setLocalScreenSharing(false);
+    }
+    if (cinemaVideoRef.current) {
+      cinemaVideoRef.current.pause();
+      cinemaVideoRef.current.srcObject = null;
+      cinemaVideoRef.current.removeAttribute("src");
+    }
+    controllerRef.current?.setCinemaVideoElement(null);
+    controllerRef.current?.setCinemaStandby(
+      "Pronto pra sessão!",
+      "Sente em qualquer poltrona vermelha e dê o play com seus amigos",
+    );
+    const next: CinemaSyncPayload = {
+      mode: "idle",
+      url: null,
+      title: null,
+      playing: false,
+      currentTime: 0,
+      volume: cinemaState.volume ?? 75,
+      updatedAt: Date.now(),
+    };
+    setCinemaState(next);
+    setCinemaDimmed(false);
+    setCinemaYtInteract(false);
+    mpRef.current?.broadcastCinemaState(next);
+    setRoomToast("Sessão encerrada — luzes do cinema acesas!");
   }
 
   async function handleSearchPcWallpaper() {
     const q = pcQuery.trim();
     if (!q) {
-      setPcError("Digita o tema do papel de parede (ex.: Cyberpunk, Final Fantasy, Zelda…).");
+      setPcError("Digita o que você quer procurar pro papel de parede do PC!");
       return;
     }
     setPcSearching(true);
     setPcError(null);
     setPcResults([]);
     try {
-      const out = await searchPosterImagesMany(q, "wallpaper");
-      setPcResults(out.map((r) => ({ label: r.label, url: r.url })));
-      if (out[0]?.url && !pcDraftUrl.trim()) setPcDraftUrl(out[0].url);
-      if (out.length === 0) {
-        setPcError("Não achei wallpapers com esse termo. Cola um link ou sobe uma imagem do PC!");
+      const [googleRes, archiveRes] = await Promise.all([
+        api.buscarImagensGoogle(q, false).catch(() => ({ results: [], message: null })),
+        searchPosterImagesMany(q, "wallpaper").catch(() => []),
+      ]);
+      const seen = new Set<string>();
+      const merged: Array<{ label: string; url: string }> = [];
+      for (const r of [...googleRes.results, ...archiveRes]) {
+        if (!r.url || seen.has(r.url)) continue;
+        if (/static\.wikia\.nocookie\.net/i.test(r.url)) continue;
+        seen.add(r.url);
+        merged.push({ label: r.label || q, url: r.url });
+        if (merged.length >= 24) break;
+      }
+      setPcResults(merged);
+      if (merged[0]?.url && !pcDraftUrl.trim()) setPcDraftUrl(merged[0].url);
+      if (merged.length === 0) {
+        setPcError("Não achei imagens com esse termo agora. Usa 'Abrir Google Imagens', cola um link ou sobe uma foto!");
       }
     } catch {
-      setPcError("Não consegui buscar agora. Sobe uma foto ou cola um link direto.");
+      setPcError("Não consegui buscar no Google agora. Usa 'Abrir Google Imagens', sobe uma foto ou cola um link direto.");
     } finally {
       setPcSearching(false);
     }
@@ -2148,23 +2986,10 @@ function RoomShelf3DInner({
         aspect: posterSize === "wide" ? "landscape" : "portrait",
       });
       if (out.imageDataUrl) {
-        const isNanoBanana = Boolean(out.model && out.model.includes("gemini"));
-        const isPollinations = Boolean(out.model && out.model.startsWith("pollinations"));
-        const cleanedUrl = isPollinations
-          ? await enhanceImageToHD(out.imageDataUrl, {
-              targetMaxDim: 1440,
-              sharpen: 0.52,
-              cropBottomRatio: 0.075,
-            })
-          : out.imageDataUrl;
-        setPosterImageUrl(cleanedUrl);
-        setPosterAiEngine(isNanoBanana ? "nano-banana" : "free");
+        setPosterImageUrl(out.imageDataUrl);
+        setPosterAiEngine("free");
         if (!posterQuery.trim()) setPosterQuery(prompt.slice(0, 50));
-        setRoomToast(
-          isNanoBanana
-            ? "Pôster exclusivo criado com Nano Banana (Gemini) em HD! Clica em Pendurar."
-            : "Pôster criado em HD (sem marca d'água)! Clica em Pendurar na parede.",
-        );
+        setRoomToast("Pôster criado pela Pollinations IA! Clica em Pendurar na parede.");
       } else {
         setPosterError(
           out.message ||
@@ -2693,26 +3518,42 @@ function RoomShelf3DInner({
     mpRef.current?.broadcastCaseMove(nextPatch);
   }
 
+  // Quando novos itens (Games, Filmes, Animes, Séries, Doramas, Livros/Mangás) forem cadastrados,
+  // empilha automaticamente em cima da mesa do PC na ordem de cadastro (respeitando itens removidos do quarto)!
+  useEffect(() => {
+    if (readOnly || !cloudHydratedRef.current || games.length === 0) return;
+    setRoom((prev) => {
+      const res = syncUnplacedCollectionToPcDesk(prev, games);
+      return res.changed ? res.room : prev;
+    });
+  }, [games, readOnly]);
+
   function removeInspectedFromShelf() {
     if (!inspectingUid) return;
     const uid = inspectingUid;
     handleCloseInspection();
-    setRoom((prev) => ({
-      ...prev,
-      placements: prev.placements.filter((p) => p.uid !== uid),
-    }));
-    setRoomToast("Caixinha retirada da estante (continua salva na coleção).");
+    setRoom((prev) => {
+      const target = prev.placements.find((p) => p.uid === uid);
+      const nextDismissed =
+        target?.source === "collection" && target.gameId != null
+          ? [...new Set([...(prev.dismissedGameIds ?? []), target.gameId])]
+          : prev.dismissedGameIds;
+      return {
+        ...prev,
+        placements: prev.placements.filter((p) => p.uid !== uid),
+        dismissedGameIds: nextDismissed,
+      };
+    });
+    setRoomToast("Caixinha removida do quarto (continua salva nas suas grades!).");
   }
 
   async function handleSearchWishCover() {
     const title = wishTitle.trim();
+    const activeKind: WishlistKind = drawerTab === "collection" ? "zerar" : drawerTab;
     if (!title) {
-      setWishError("Digita o nome do jogo primeiro.");
+      setWishError("Digita o nome primeiro.");
       return;
     }
-    const platform = wishPlatform.trim() || null;
-    const detected = detectBoxFormat(platform);
-    const boxFormat: BoxFormatKey = wishFormat === "auto" ? detected.key : wishFormat;
 
     setWishSearching(true);
     setWishError(null);
@@ -2720,6 +3561,96 @@ function RoomShelf3DInner({
     setWishBackResults([]);
     setWishDiscResults([]);
     setWishDiscNote(null);
+
+    // Para "Quero assistir" (Filmes, Animes, Séries, Doramas) e "Quero ler" (Livros, Mangás, HQs):
+    if (activeKind === "assistir" || activeKind === "ler") {
+      try {
+        const targetMedia = activeKind === "ler" ? "livros" : wishWatchSub;
+        const boxFormat: BoxFormatKey =
+          activeKind === "ler"
+            ? wishReadSub
+            : wishWatchSub === "filmes"
+              ? wishFormat === "auto"
+                ? "bluray"
+                : wishFormat
+              : "bluray";
+        const platformLabel =
+          wishPlatform.trim() ||
+          (activeKind === "ler"
+            ? wishReadSub === "manga"
+              ? "Mangá"
+              : wishReadSub === "hq"
+                ? "HQ"
+                : "Livro"
+            : wishWatchSub === "filmes"
+              ? "Blu-ray"
+              : wishWatchSub === "animes"
+                ? "Anime"
+                : wishWatchSub === "doramas"
+                  ? "Dorama"
+                  : "Série");
+
+        const res = await searchVisualMediaArt({
+          mediaType: targetMedia,
+          title,
+          releaseYear: null,
+          platformHint: activeKind === "ler" ? wishReadSub : platformLabel,
+          issueNumber:
+            activeKind === "ler" && (wishReadSub === "manga" || wishReadSub === "hq")
+              ? wishIssueNumber.trim() || null
+              : null,
+        });
+
+        const frontList = res.results.slice(0, 6).map((r) => ({
+          label: r.label,
+          url: r.frontUrl,
+        }));
+        setWishResults(frontList);
+        const pickedFront = wishCoverUrl.trim() || frontList[0]?.url || "";
+        if (!wishCoverUrl.trim() && frontList[0]?.url) {
+          setWishCoverUrl(frontList[0].url);
+        }
+
+        const backList = res.backCovers.slice(0, 6).map((b) => ({
+          label: b.label,
+          url: b.url,
+        }));
+        setWishBackResults(backList);
+        if (res.suggestion.readingExcerpt) {
+          setWishExcerpt(res.suggestion.readingExcerpt);
+        }
+
+        if (!wishBackCoverUrl.trim()) {
+          if (backList[0]?.url) {
+            setWishBackCoverUrl(backList[0].url);
+            setWishBackIsAi(false);
+          } else {
+            const generatedBack = await generateRetailBackCoverDataUrl({
+              title,
+              platform: platformLabel,
+              format: boxFormat,
+              frontCoverUrl: pickedFront || null,
+              summary: res.suggestion.readingExcerpt ?? null,
+              discCount: 1,
+            });
+            setWishBackCoverUrl(generatedBack);
+            setWishBackIsAi(true);
+          }
+        }
+        if (frontList.length === 0) {
+          setWishError("Não achei capa automática. Cola um link ou sobe uma foto do PC!");
+        }
+      } catch {
+        setWishError("Não consegui buscar agora. Cola um link ou envia fotos do dispositivo.");
+      } finally {
+        setWishSearching(false);
+      }
+      return;
+    }
+
+    const platform = wishPlatform.trim() || null;
+    const detected = detectBoxFormat(platform);
+    const boxFormat: BoxFormatKey = wishFormat === "auto" ? detected.key : wishFormat;
 
     try {
       const [clientArt, serverArt, webBacks, discIntel] = await Promise.all([
@@ -2814,23 +3745,56 @@ function RoomShelf3DInner({
   }
 
   async function handleGenerateAiBackCover() {
+    const activeKind: WishlistKind = drawerTab === "collection" ? "zerar" : drawerTab;
     const title = wishTitle.trim();
     if (!title) {
-      setWishError("Digita o nome do jogo antes de gerar a contracapa.");
+      setWishError("Digita o título antes de gerar a contracapa.");
       return;
     }
     setWishGeneratingBack(true);
     try {
-      const platform = wishPlatform.trim() || null;
+      const platform =
+        wishPlatform.trim() ||
+        (activeKind === "ler"
+          ? wishReadSub === "manga"
+            ? "Mangá"
+            : wishReadSub === "hq"
+              ? "HQ"
+              : "Livro"
+          : activeKind === "assistir"
+            ? wishWatchSub === "filmes"
+              ? "Filme"
+              : wishWatchSub === "animes"
+                ? "Anime"
+                : wishWatchSub === "doramas"
+                  ? "Dorama"
+                  : "Série"
+            : null);
       const detected = detectBoxFormat(platform);
-      const boxFormat: BoxFormatKey = wishFormat === "auto" ? detected.key : wishFormat;
-      const finalDiscs = wishDiscCount === "auto" ? wishDetectedDiscCount : wishDiscCount;
+      const boxFormat: BoxFormatKey =
+        activeKind === "ler"
+          ? wishReadSub
+          : activeKind === "assistir"
+            ? wishWatchSub === "filmes"
+              ? wishFormat === "auto"
+                ? "bluray"
+                : wishFormat
+              : "bluray"
+            : wishFormat === "auto"
+              ? detected.key
+              : wishFormat;
+      const finalDiscs =
+        activeKind === "zerar"
+          ? wishDiscCount === "auto"
+            ? wishDetectedDiscCount
+            : wishDiscCount
+          : 1;
       const dataUrl = await generateRetailBackCoverDataUrl({
         title,
         platform,
         format: boxFormat,
         frontCoverUrl: wishCoverUrl.trim() || null,
-        summary: wishSummary,
+        summary: wishSummary ?? wishExcerpt,
         discCount: finalDiscs,
       });
       setWishBackCoverUrl(dataUrl);
@@ -2842,23 +3806,70 @@ function RoomShelf3DInner({
   }
 
   async function handleCreateWishlistGame() {
-    const title = wishTitle.trim();
-    if (!title) {
-      setWishError("Coloca o nome do jogo que você quer zerar.");
+    const activeKind: WishlistKind = drawerTab === "collection" ? "zerar" : drawerTab;
+    const rawTitle = wishTitle.trim();
+    if (!rawTitle) {
+      setWishError(
+        activeKind === "ler"
+          ? "Coloca o nome do livro, mangá ou HQ que você quer ler."
+          : activeKind === "assistir"
+            ? "Coloca o nome do filme, anime, série ou dorama que você quer assistir."
+            : "Coloca o nome do jogo que você quer zerar.",
+      );
       return;
     }
+    const cleanIssue = wishIssueNumber.trim().replace(/^#+/, "");
+    const title =
+      activeKind === "ler" && cleanIssue
+        ? wishReadSub === "hq"
+          ? `${rawTitle} #${cleanIssue}`
+          : `${rawTitle} Vol. ${cleanIssue}`
+        : rawTitle;
     setWishError(null);
-    const platform = wishPlatform.trim();
-    const detected = detectBoxFormat(platform || null);
-    const boxFormat: BoxFormatKey = wishFormat === "auto" ? detected.key : wishFormat;
 
-    // Resolve quantidade de discos (manual ou pesquisada pela IA / catálogo)
+    let platform = wishPlatform.trim();
+    let boxFormat: BoxFormatKey;
+    if (activeKind === "ler") {
+      boxFormat = wishReadSub;
+      if (!platform) {
+        platform = wishReadSub === "manga" ? "Mangá" : wishReadSub === "hq" ? "HQ" : "Livro";
+      }
+    } else if (activeKind === "assistir") {
+      boxFormat =
+        wishWatchSub === "filmes"
+          ? wishFormat === "auto"
+            ? "bluray"
+            : wishFormat
+          : "bluray";
+      if (!platform) {
+        platform =
+          wishWatchSub === "filmes"
+            ? "Filme"
+            : wishWatchSub === "animes"
+              ? "Anime"
+              : wishWatchSub === "doramas"
+                ? "Dorama"
+                : "Série";
+      }
+    } else {
+      const detected = detectBoxFormat(platform || null);
+      boxFormat = wishFormat === "auto" ? detected.key : wishFormat;
+    }
+
+    // Resolve quantidade de discos (apenas para jogos; livros/mangás/HQs e assistir usam 1)
     let resolvedDiscCount =
-      wishDiscCount === "auto"
-        ? matchKnownDiscCount(title, boxFormat)?.discCount ?? wishDetectedDiscCount
-        : wishDiscCount;
-    let resolvedDiscLabels = wishDiscLabels;
-    if (wishDiscCount === "auto" && !wishDiscNote && (boxFormat === "ps1" || boxFormat === "ps2")) {
+      activeKind === "zerar"
+        ? wishDiscCount === "auto"
+          ? matchKnownDiscCount(title, boxFormat)?.discCount ?? wishDetectedDiscCount
+          : wishDiscCount
+        : 1;
+    let resolvedDiscLabels = activeKind === "zerar" ? wishDiscLabels : [];
+    if (
+      activeKind === "zerar" &&
+      wishDiscCount === "auto" &&
+      !wishDiscNote &&
+      (boxFormat === "ps1" || boxFormat === "ps2")
+    ) {
       const intel = await researchGameDiscIntel({
         title,
         platform: platform || null,
@@ -2893,16 +3904,18 @@ function RoomShelf3DInner({
         platform: platform || null,
         format: boxFormat,
         frontCoverUrl: finalCover,
-        summary: wishSummary,
+        summary: wishSummary ?? wishExcerpt,
         discCount: resolvedDiscCount,
       });
     }
 
-    const finalDiscArt = await toLocalDataUrl(wishDiscArtUrl, 512);
+    const finalDiscArt =
+      activeKind === "zerar" ? await toLocalDataUrl(wishDiscArtUrl, 512) : null;
     const discArtUrls = finalDiscArt ? [finalDiscArt] : undefined;
 
     const created: WishlistGame = {
       id: createUid("wish"),
+      wishKind: activeKind,
       title,
       platform,
       boxFormat,
@@ -2911,6 +3924,7 @@ function RoomShelf3DInner({
       discCount: resolvedDiscCount,
       discLabels: resolvedDiscLabels.length ? resolvedDiscLabels : undefined,
       discArtUrls,
+      readingExcerpt: activeKind === "ler" ? wishExcerpt : null,
       notes: "",
       createdAt: new Date().toISOString(),
     };
@@ -2927,6 +3941,8 @@ function RoomShelf3DInner({
     setWishDiscArtUrl("");
     setWishDiscNote(null);
     setWishSummary(null);
+    setWishIssueNumber("");
+    setWishExcerpt(null);
     setWishResults([]);
     setWishBackResults([]);
     setWishDiscResults([]);
@@ -2986,17 +4002,39 @@ function RoomShelf3DInner({
 
   const filteredCollection = useMemo(() => {
     const q = drawerQuery.trim().toLowerCase();
-    return games.filter(
-      (g) => !q || `${g.title} ${g.platform ?? ""} ${g.genre ?? ""}`.toLowerCase().includes(q),
-    );
-  }, [games, drawerQuery]);
+    return games.filter((g) => {
+      if (drawerMediaFilter !== "all" && (g.mediaType ?? "games") !== drawerMediaFilter) {
+        return false;
+      }
+      return (
+        !q ||
+        `${g.title} ${g.platform ?? ""} ${g.genre ?? ""}`.toLowerCase().includes(q)
+      );
+    });
+  }, [games, drawerQuery, drawerMediaFilter]);
 
   const filteredWishlist = useMemo(() => {
     const q = drawerQuery.trim().toLowerCase();
-    return room.wishlist.filter(
-      (w) => !q || `${w.title} ${w.platform}`.toLowerCase().includes(q),
-    );
-  }, [room.wishlist, drawerQuery]);
+    const activeKind: WishlistKind = drawerTab === "collection" ? "zerar" : drawerTab;
+    return room.wishlist.filter((w) => {
+      const wk: WishlistKind = w.wishKind ?? "zerar";
+      if (wk !== activeKind) return false;
+      return !q || `${w.title} ${w.platform}`.toLowerCase().includes(q);
+    });
+  }, [room.wishlist, drawerQuery, drawerTab]);
+
+  const wishCounts = useMemo(() => {
+    let zerar = 0;
+    let assistir = 0;
+    let ler = 0;
+    for (const w of room.wishlist) {
+      const wk: WishlistKind = w.wishKind ?? "zerar";
+      if (wk === "assistir") assistir++;
+      else if (wk === "ler") ler++;
+      else zerar++;
+    }
+    return { zerar, assistir, ler };
+  }, [room.wishlist]);
 
   const inspectingMediaInfo = inspectingItem
     ? physicalMediaInfo(inspectingItem.spec.key)
@@ -3176,18 +4214,92 @@ function RoomShelf3DInner({
     }
   }
 
-  async function handleRoomWallPhotoUpload(file: File | null) {
-    if (!file) return;
+  async function handleSearchWallGoogle() {
+    const q = wallGoogleQuery.trim();
+    if (q.length < 2) {
+      setWallError("Digita o que você quer pra parede (ex.: tijolo, madeira, cyberpunk, galáxia, anime...).");
+      return;
+    }
+    setWallGoogleSearching(true);
+    setWallError(null);
     try {
-      const res = await fileToArtJpeg(file, 1440);
+      const [googleRes, archiveRes] = await Promise.all([
+        api.buscarImagensGoogle(`${q} wallpaper parede textura hd`, false).catch(() => ({
+          results: [],
+          message: null,
+        })),
+        searchPosterImagesMany(q, "wallpaper").catch(() => []),
+      ]);
+      const seen = new Set<string>();
+      const merged: Array<{ label: string; url: string }> = [];
+      for (const item of [...googleRes.results, ...archiveRes]) {
+        if (!item.url || seen.has(item.url)) continue;
+        seen.add(item.url);
+        merged.push({ label: item.label || q, url: item.url });
+        if (merged.length >= 24) break;
+      }
+      setWallGoogleResults(merged);
+      if (merged.length === 0) {
+        setWallError("Não achei imagens com esse termo agora. Usa 'Abrir Google Imagens' ou cola o link!");
+      }
+    } catch {
+      setWallError("Erro ao buscar no Google agora. Tenta novamente ou cola o link da imagem!");
+    } finally {
+      setWallGoogleSearching(false);
+    }
+  }
+
+  async function handleApplyWallImageHd(rawUrl: string) {
+    const clean = rawUrl.trim();
+    if (!clean) {
+      setWallError("Escolhe uma imagem ou cola o link dela primeiro.");
+      return;
+    }
+    setWallEnhancingHd(true);
+    setWallError(null);
+    try {
+      const hdUrl = await enhanceImageToHD(clean, {
+        targetMaxDim: 1600,
+        sharpen: 0.62,
+      });
       setRoom((prev) => ({
         ...prev,
         roomWallStyle: "custom",
-        roomWallCustomUrl: res.previewUrl,
+        roomWallCustomUrl: hdUrl,
       }));
-      setRoomToast("Papel de parede personalizado aplicado nas paredes do quarto!");
+      setRoomToast("Papel de parede tratado em HD pela IA e aplicado nas paredes!");
+    } catch {
+      setRoom((prev) => ({
+        ...prev,
+        roomWallStyle: "custom",
+        roomWallCustomUrl: clean,
+      }));
+      setRoomToast("Papel de parede aplicado nas paredes do quarto!");
+    } finally {
+      setWallEnhancingHd(false);
+    }
+  }
+
+  async function handleRoomWallPhotoUpload(file: File | null) {
+    if (!file) return;
+    setWallEnhancingHd(true);
+    setWallError(null);
+    try {
+      const res = await fileToArtJpeg(file, 1600);
+      const hdUrl = await enhanceImageToHD(res.previewUrl, {
+        targetMaxDim: 1600,
+        sharpen: 0.56,
+      });
+      setRoom((prev) => ({
+        ...prev,
+        roomWallStyle: "custom",
+        roomWallCustomUrl: hdUrl,
+      }));
+      setRoomToast("Foto tratada em HD e aplicada nas paredes do quarto!");
     } catch {
       setRoomToast("Não consegui ler essa imagem pra parede.");
+    } finally {
+      setWallEnhancingHd(false);
     }
   }
 
@@ -3833,6 +4945,266 @@ function RoomShelf3DInner({
           <div ref={mountRef} className="h-full w-full" />
         )}
 
+        {/* VÍDEO OCULTO QUE ALIMENTA A TEXTURA 3D DO TELÃO DA SALA DE CINEMA (MP4 + Transmissão de Tela WebRTC!) */}
+        <video
+          ref={cinemaVideoRef}
+          playsInline
+          autoPlay
+          crossOrigin="anonymous"
+          className="pointer-events-none fixed top-0 left-0 h-1 w-1 opacity-0"
+        />
+
+        {/* PROJEÇÃO 3D REAL DO YOUTUBE NO TELÃO GIGANTE DA SALA DE CINEMA (7.4m x 3.45m!) */}
+        <div
+          ref={cinemaYoutubeOverlayRef}
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            width: 960,
+            height: 448,
+            transformOrigin: "0 0",
+            visibility: "hidden",
+            opacity: 0,
+            zIndex: 13,
+            pointerEvents: cinemaYtInteract ? "auto" : "none",
+            overflow: "hidden",
+            borderRadius: 4,
+            backgroundColor: "#000",
+          }}
+        >
+          {activeCinemaYoutubeId && (
+            <iframe
+              ref={cinemaYoutubeIframeRef}
+              key={activeCinemaYoutubeId}
+              src={`https://www.youtube.com/embed/${activeCinemaYoutubeId}?autoplay=1&enablejsapi=1&rel=0&modestbranding=1&playsinline=1`}
+              title={cinemaState.title || "Telão da Sala de Cinema 3D"}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allowFullScreen
+              className="h-full w-full border-0"
+              onLoad={() => {
+                window.setTimeout(() => {
+                  sendCinemaYtCommand("setVolume", [cinemaState.volume ?? 75]);
+                  if (cinemaMuted) sendCinemaYtCommand("mute");
+                  if (cinemaState.currentTime > 1) {
+                    sendCinemaYtCommand("seekTo", [Math.floor(cinemaState.currentTime), true]);
+                  }
+                  if (!cinemaState.playing) sendCinemaYtCommand("pauseVideo");
+                }, 450);
+              }}
+            />
+          )}
+        </div>
+
+        {/* PROJEÇÃO 3D REAL DO YOUTUBE COLADA NA TELA DO MONITOR DO PC GAMER (com som ao vivo!) */}
+        <div
+          ref={pcYoutubeOverlayRef}
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            width: 640,
+            height: 290,
+            transformOrigin: "0 0",
+            visibility: "hidden",
+            opacity: 0,
+            zIndex: 12,
+            pointerEvents: pcYtInteract ? "auto" : "none",
+            overflow: "hidden",
+            borderRadius: 4,
+            backgroundColor: "#000",
+            boxShadow: "0 0 28px rgba(56,189,248,0.28)",
+          }}
+        >
+          {activePcYoutubeId && (
+            <iframe
+              ref={pcYoutubeIframeRef}
+              key={activePcYoutubeId}
+              src={`https://www.youtube.com/embed/${activePcYoutubeId}?autoplay=1&enablejsapi=1&rel=0&modestbranding=1&playsinline=1`}
+              title={room.pcYoutubeTitle || "YouTube no PC Gamer"}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allowFullScreen
+              className="h-full w-full border-0"
+              onLoad={() => {
+                window.setTimeout(() => {
+                  sendYouTubeCommand("setVolume", [room.pcYoutubeVolume ?? 65]);
+                  if (pcYtMuted) sendYouTubeCommand("mute");
+                  if (!room.pcYoutubePlaying) sendYouTubeCommand("pauseVideo");
+                }, 400);
+              }}
+            />
+          )}
+        </div>
+
+        {/* CONTROLE FLUTUANTE DO YOUTUBE NO PC GAMER (Play/Pause, Volume, Mudo e Interagir na tela!) */}
+        {activePcYoutubeId && !inspectingItem && !inspectingFigure && !readingBook && (
+          <div className="absolute right-3 bottom-3 z-25 flex flex-wrap items-center gap-1.5 rounded-2xl bg-[#110e1a]/92 px-3 py-2 text-[11px] text-white shadow-2xl ring-1 ring-rose-500/45 backdrop-blur-md">
+            <Youtube size={15} className="shrink-0 text-rose-500" />
+            <span className="max-w-[130px] truncate font-extrabold text-white/90">
+              {room.pcYoutubeTitle || "YouTube PC"}
+            </span>
+            <button
+              type="button"
+              title={room.pcYoutubePlaying ? "Pausar vídeo" : "Tocar vídeo"}
+              onClick={() => {
+                const nextPlay = !room.pcYoutubePlaying;
+                sendYouTubeCommand(nextPlay ? "playVideo" : "pauseVideo");
+                setRoom((prev) => ({ ...prev, pcYoutubePlaying: nextPlay }));
+                if (!readOnly) {
+                  mpRef.current?.broadcastRoomMedia({
+                    pcYoutube: {
+                      url: room.pcYoutubeUrl ?? null,
+                      title: room.pcYoutubeTitle ?? null,
+                      playing: nextPlay,
+                      volume: room.pcYoutubeVolume ?? 65,
+                    },
+                  });
+                }
+              }}
+              className="rounded-full bg-rose-500 p-1.5 text-white hover:bg-rose-400"
+            >
+              {room.pcYoutubePlaying ? <Pause size={12} /> : <Play size={12} />}
+            </button>
+            <button
+              type="button"
+              title={pcYtMuted ? "Ativar som" : "Silenciar"}
+              onClick={() => {
+                const nextMuted = !pcYtMuted;
+                setPcYtMuted(nextMuted);
+                sendYouTubeCommand(nextMuted ? "mute" : "unMute");
+              }}
+              className="rounded-full bg-white/10 p-1.5 text-white/85 hover:bg-white/20"
+            >
+              {pcYtMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={pcYtMuted ? 0 : (room.pcYoutubeVolume ?? 65)}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setPcYtMuted(v === 0);
+                sendYouTubeCommand(v === 0 ? "mute" : "unMute");
+                sendYouTubeCommand("setVolume", [v]);
+                setRoom((prev) => ({ ...prev, pcYoutubeVolume: v }));
+              }}
+              title="Volume do PC"
+              className="h-1.5 w-16 cursor-pointer accent-rose-500"
+            />
+            <button
+              type="button"
+              title="Ativar/desativar cliques diretos dentro da tela do YouTube"
+              onClick={() => setPcYtInteract((v) => !v)}
+              className={`rounded-full px-2 py-1 text-[10px] font-extrabold ${
+                pcYtInteract
+                  ? "bg-emerald-400 text-[#0c1a12]"
+                  : "bg-white/10 text-white/80 hover:bg-white/20"
+              }`}
+            >
+              {pcYtInteract ? "🖱 Tela ativa" : "🖱 Interagir"}
+            </button>
+            {!readOnly && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPcYtInput(room.pcYoutubeUrl ?? "");
+                    setPcYtTitleInput(room.pcYoutubeTitle ?? "");
+                    setPcTab("youtube");
+                    setPcDialogOpen(true);
+                  }}
+                  className="rounded-full bg-white/10 px-2 py-1 text-[10px] font-bold text-white/85 hover:bg-white/20"
+                >
+                  Trocar
+                </button>
+                <button
+                  type="button"
+                  title="Desligar YouTube do monitor"
+                  onClick={handleStopPcYoutube}
+                  className="rounded-full bg-white/10 p-1 text-white/70 hover:bg-rose-500/35 hover:text-white"
+                >
+                  <X size={12} />
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* DOCK PERSISTENTE DO CELULAR DO CRIADO-MUDO (Spotify / Deezer tocando enquanto você anda no quarto e pros amigos!) */}
+        {room.bedsideMusic && activeBedsideEmbed && (
+          <div
+            className={`absolute bottom-3 left-3 z-25 overflow-hidden rounded-2xl bg-[#110e1a]/94 text-white shadow-2xl ring-1 backdrop-blur-md transition-all ${
+              room.bedsideMusic.provider === "spotify"
+                ? "ring-[#1db954]/55"
+                : "ring-purple-400/55"
+            } ${phoneDockExpanded ? "w-[320px] max-w-[88vw]" : "w-auto"}`}
+          >
+            <div className="flex items-center justify-between gap-2 px-3 py-2 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setPhoneDockExpanded((v) => !v)}
+                className="flex min-w-0 items-center gap-1.5 text-left"
+              >
+                <Smartphone
+                  size={13}
+                  className={
+                    room.bedsideMusic.provider === "spotify"
+                      ? "shrink-0 text-[#1db954]"
+                      : "shrink-0 text-purple-400"
+                  }
+                />
+                <span className="truncate font-extrabold">
+                  {room.bedsideMusic.provider === "spotify" ? "Spotify" : "Deezer"} ·{" "}
+                  {room.bedsideMusic.title || "Celular do quarto"}
+                </span>
+              </button>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPhoneDockExpanded((v) => !v)}
+                  className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/85 hover:bg-white/20"
+                >
+                  {phoneDockExpanded ? "Minimizar" : "Abrir player"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPhoneProviderTab(room.bedsideMusic?.provider ?? "spotify");
+                    setPhoneLinkInput(room.bedsideMusic?.url ?? "");
+                    setPhoneTitleInput(room.bedsideMusic?.title ?? "");
+                    setPhoneDialogOpen(true);
+                  }}
+                  className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/85 hover:bg-white/20"
+                >
+                  📱
+                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    title="Desligar música do celular"
+                    onClick={handleStopBedsideMusic}
+                    className="rounded-full bg-white/10 p-1 text-white/70 hover:bg-rose-500/35 hover:text-white"
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className={phoneDockExpanded ? "block px-2 pb-2" : "h-0 overflow-hidden opacity-0"}>
+              <iframe
+                key={activeBedsideEmbed.embedUrl}
+                src={activeBedsideEmbed.embedUrl}
+                title="Celular do Quarto - Música"
+                allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+                loading="lazy"
+                className="w-full rounded-xl border-0"
+                style={{ height: room.bedsideMusic.provider === "spotify" ? 152 : 168 }}
+              />
+            </div>
+          </div>
+        )}
+
         {/* HUD topo esquerdo */}
         {!inspectingItem && !inspectingFigure && !readingBook && (
           <div className="pointer-events-none absolute top-3 left-3 z-20 flex max-w-[68%] items-center gap-1.5 rounded-full bg-black/65 px-3 py-1.5 text-[11px] font-bold text-white/90 ring-1 ring-white/15 backdrop-blur-sm">
@@ -3857,6 +5229,73 @@ function RoomShelf3DInner({
                 <Users size={12} /> {remotePeers.length + 1}
               </span>
             )}
+            <button
+              type="button"
+              title={
+                roomZone === "cinema"
+                  ? "Voltar pro seu Quarto 3D"
+                  : "Ir pra Sala de Cinema 3D vizinha (ou saia pela porta!)"
+              }
+              onClick={() => {
+                if (roomZone === "cinema") {
+                  controllerRef.current?.goToBedroom();
+                } else {
+                  controllerRef.current?.goToCinemaRoom();
+                }
+              }}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-extrabold text-white ring-1 backdrop-blur-sm ${
+                roomZone === "cinema"
+                  ? "bg-amber-500/85 text-[#141a38] ring-amber-300/60"
+                  : "bg-rose-600/85 ring-rose-300/50 hover:bg-rose-500"
+              }`}
+            >
+              <Film size={13} />
+              <span className="hidden sm:inline">
+                {roomZone === "cinema" ? "Voltar Quarto" : "Cinema 3D"}
+              </span>
+            </button>
+            <button
+              type="button"
+              title={
+                voiceInCall
+                  ? "Controles da Call por Proximidade 3D"
+                  : "Entrar na Call de Voz por Proximidade 3D com seus amigos!"
+              }
+              onClick={() => {
+                if (!voiceInCall) {
+                  void handleToggleVoiceCall();
+                } else {
+                  setVoicePanelOpen((v) => !v);
+                }
+              }}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-extrabold ring-1 backdrop-blur-sm ${
+                voiceInCall
+                  ? "bg-emerald-500/90 text-[#052013] ring-emerald-200/70"
+                  : "bg-black/70 text-emerald-300 ring-emerald-400/45 hover:bg-emerald-500/20"
+              }`}
+            >
+              {voiceInCall && voiceMuted ? <MicOff size={13} /> : <Mic size={13} />}
+              <span className="hidden sm:inline">
+                {voiceInCall ? `Call 3D (${voicePeers.length + 1})` : "Call 3D"}
+              </span>
+            </button>
+            <button
+              type="button"
+              title="Abrir Chat do Quarto 3D (aparece balãozinho em cima da cabeça!)"
+              onClick={() => {
+                setChatOpen((v) => !v);
+                setChatUnread(0);
+              }}
+              className="relative inline-flex items-center gap-1 rounded-full bg-indigo-500/80 px-2.5 py-1.5 text-[11px] font-extrabold text-white ring-1 ring-indigo-300/50 backdrop-blur-sm hover:bg-indigo-500"
+            >
+              <MessageCircle size={13} />
+              <span className="hidden sm:inline">Chat</span>
+              {chatUnread > 0 && (
+                <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[9px] leading-none font-black text-white">
+                  {chatUnread}
+                </span>
+              )}
+            </button>
             <span className="pointer-events-none hidden rounded-full bg-black/60 px-3 py-1.5 text-[11px] font-bold text-white/85 ring-1 ring-white/15 backdrop-blur-sm sm:inline-block">
               {sceneItems.length} {sceneItems.length === 1 ? "jogo" : "jogos"}
             </span>
@@ -3880,6 +5319,14 @@ function RoomShelf3DInner({
                   className="inline-flex items-center gap-1 rounded-full bg-emerald-500/25 px-2.5 py-1.5 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/40 backdrop-blur-sm hover:bg-emerald-500/35"
                 >
                   <HelpCircle size={13} /> Tutorial
+                </button>
+                <button
+                  type="button"
+                  title="Mudar papel de parede ou cor das paredes do quarto"
+                  onClick={() => setWallStyleOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-full bg-sky-500/25 px-2.5 py-1.5 text-[11px] font-bold text-sky-200 ring-1 ring-sky-400/40 backdrop-blur-sm hover:bg-sky-500/35"
+                >
+                  <Palette size={13} /> Parede
                 </button>
                 <button
                   type="button"
@@ -4063,14 +5510,14 @@ function RoomShelf3DInner({
         {/* PAINEL LATERAL DE PAPEL DE PAREDE DO QUARTO (SEM FUNDO EMBAÇADO pra ver a mudança ao vivo!) */}
         {!readOnly && wallStyleOpen && (
           <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-end p-3">
-            <div className="pointer-events-auto max-h-[90%] w-full max-w-xs space-y-3 overflow-y-auto rounded-3xl bg-[#15131f]/95 p-4 text-white shadow-2xl ring-1 ring-sky-400/45">
+            <div className="pointer-events-auto max-h-[92%] w-full max-w-sm space-y-3 overflow-y-auto rounded-3xl bg-[#15131f]/95 p-4 text-white shadow-2xl ring-1 ring-sky-400/45">
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="font-[family-name:var(--font-display)] text-sm font-extrabold text-sky-300">
-                    Papel de Parede do Quarto
+                    Papel de Parede & Cor das Paredes
                   </h3>
                   <p className="text-[10.5px] text-white/60">
-                    Clique pra ver as paredes mudando ao vivo!
+                    Muda ao vivo no quarto! Imagens do Google são melhoradas pra HD pela IA.
                   </p>
                 </div>
                 <button
@@ -4082,53 +5529,240 @@ function RoomShelf3DInner({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 gap-1.5">
-                {ROOM_WALL_STYLES.map((ws) => (
-                  <button
-                    key={ws.key}
-                    type="button"
-                    onClick={() =>
-                      setRoom((prev) => ({
-                        ...prev,
-                        roomWallStyle: ws.key,
-                      }))
-                    }
-                    className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-bold transition ${
-                      room.roomWallStyle === ws.key
-                        ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
-                        : "bg-white/8 text-white/85 hover:bg-white/15"
-                    }`}
-                  >
-                    <span
-                      className="h-5 w-5 shrink-0 rounded-full ring-1 ring-white/30"
-                      style={{
-                        background: `linear-gradient(135deg, ${ws.swatch} 55%, ${ws.accent} 100%)`,
-                      }}
-                    />
-                    <span>{ws.label}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="border-t border-white/10 pt-2.5">
+              {/* 3 Abas: Pré-prontos · Cor lisa · Google HD / Foto */}
+              <div className="grid grid-cols-3 gap-1">
                 <button
                   type="button"
-                  onClick={() => wallPhotoRef.current?.click()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-sky-500/20 py-2 text-xs font-extrabold text-sky-200 ring-1 ring-sky-400/40 hover:bg-sky-500/30"
+                  onClick={() => setWallTab("presets")}
+                  className={`rounded-xl py-1.5 text-[11px] font-extrabold transition ${
+                    wallTab === "presets"
+                      ? "bg-sky-400 text-[#0c1424]"
+                      : "bg-white/10 text-white/75 hover:bg-white/15"
+                  }`}
                 >
-                  <ImagePlus size={14} /> Subir foto própria pra parede
+                  ✨ Pré-prontos
                 </button>
-                <input
-                  ref={wallPhotoRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    void handleRoomWallPhotoUpload(e.target.files?.[0] ?? null);
-                    e.target.value = "";
-                  }}
-                />
+                <button
+                  type="button"
+                  onClick={() => setWallTab("color")}
+                  className={`rounded-xl py-1.5 text-[11px] font-extrabold transition ${
+                    wallTab === "color"
+                      ? "bg-[#ffb627] text-[#141a38]"
+                      : "bg-white/10 text-white/75 hover:bg-white/15"
+                  }`}
+                >
+                  🎨 Cor lisa
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWallTab("google")}
+                  className={`rounded-xl py-1.5 text-[11px] font-extrabold transition ${
+                    wallTab === "google"
+                      ? "bg-emerald-400 text-[#0c1a12]"
+                      : "bg-white/10 text-white/75 hover:bg-white/15"
+                  }`}
+                >
+                  🌐 Google HD
+                </button>
               </div>
+
+              {wallTab === "presets" && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {ROOM_WALL_STYLES.map((ws) => (
+                    <button
+                      key={ws.key}
+                      type="button"
+                      onClick={() =>
+                        setRoom((prev) => ({
+                          ...prev,
+                          roomWallStyle: ws.key,
+                        }))
+                      }
+                      className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                        room.roomWallStyle === ws.key
+                          ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                          : "bg-white/8 text-white/85 hover:bg-white/15"
+                      }`}
+                    >
+                      <span
+                        className="h-5 w-5 shrink-0 rounded-full ring-1 ring-white/30"
+                        style={{
+                          background: `linear-gradient(135deg, ${ws.swatch} 55%, ${ws.accent} 100%)`,
+                        }}
+                      />
+                      <span className="truncate">{ws.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {wallTab === "color" && (
+                <div className="space-y-2.5">
+                  <p className="text-[11px] text-white/70">
+                    Escolha uma cor normal pronta ou selecione qualquer cor exata abaixo:
+                  </p>
+                  <div className="grid grid-cols-6 gap-1.5">
+                    {ROOM_WALL_SOLID_COLORS.map((c) => {
+                      const active =
+                        room.roomWallStyle === "solid-color" &&
+                        (room.roomWallColor ?? "").toLowerCase() === c.hex.toLowerCase();
+                      return (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          title={c.label}
+                          onClick={() =>
+                            setRoom((prev) => ({
+                              ...prev,
+                              roomWallStyle: "solid-color",
+                              roomWallColor: c.hex,
+                            }))
+                          }
+                          className={`h-9 w-full rounded-xl transition ${
+                            active
+                              ? "scale-105 ring-2 ring-[#ffb627] ring-offset-2 ring-offset-[#15131f]"
+                              : "ring-1 ring-white/25 hover:scale-105"
+                          }`}
+                          style={{ backgroundColor: c.hex }}
+                        />
+                      );
+                    })}
+                  </div>
+                  <label className="flex items-center justify-between rounded-xl bg-white/8 px-3 py-2 text-xs font-bold">
+                    <span className="text-white/85">Cor personalizada livre:</span>
+                    <span className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] text-white/65">
+                        {room.roomWallColor ?? "#1b1c26"}
+                      </span>
+                      <input
+                        type="color"
+                        value={room.roomWallColor ?? "#1b1c26"}
+                        onChange={(e) =>
+                          setRoom((prev) => ({
+                            ...prev,
+                            roomWallStyle: "solid-color",
+                            roomWallColor: e.target.value,
+                          }))
+                        }
+                        className="h-7 w-10 cursor-pointer rounded border border-white/25 bg-transparent"
+                      />
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {wallTab === "google" && (
+                <div className="space-y-2.5">
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={wallGoogleQuery}
+                      onChange={(e) => setWallGoogleQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void handleSearchWallGoogle();
+                      }}
+                      placeholder="Ex.: galáxia, tijolo, floresta, cyberpunk, anime..."
+                      className="min-w-0 flex-1 rounded-xl border border-white/15 bg-black/35 px-3 py-2 text-xs text-white outline-none focus:border-sky-400"
+                    />
+                    <button
+                      type="button"
+                      disabled={wallGoogleSearching || wallEnhancingHd}
+                      onClick={() => void handleSearchWallGoogle()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-sky-400 px-3 py-2 text-xs font-extrabold text-[#0b1326] disabled:opacity-55"
+                    >
+                      <Globe size={13} />
+                      {wallGoogleSearching ? "..." : "Google"}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    <a
+                      href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
+                        (wallGoogleQuery.trim() || "papel de parede quarto textura") + " wallpaper hd",
+                      )}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-white/90 hover:bg-white/18"
+                    >
+                      <ExternalLink size={12} /> Abrir Google Imagens
+                    </a>
+                    <button
+                      type="button"
+                      disabled={wallEnhancingHd}
+                      onClick={() => wallPhotoRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded-xl bg-sky-500/20 px-2.5 py-1.5 text-[11px] font-extrabold text-sky-200 ring-1 ring-sky-400/40 hover:bg-sky-500/30 disabled:opacity-55"
+                    >
+                      <ImagePlus size={12} /> Subir foto do PC/celular
+                    </button>
+                  </div>
+
+                  {wallEnhancingHd && (
+                    <div className="flex items-center gap-2 rounded-xl bg-purple-500/20 px-3 py-2 text-[11px] font-extrabold text-purple-200 ring-1 ring-purple-400/40">
+                      <Sparkles size={14} className="animate-pulse" />
+                      IA melhorando imagem para qualidade HD e aplicando nas paredes...
+                    </div>
+                  )}
+
+                  {wallError && (
+                    <p className="text-[11px] font-semibold text-amber-300">{wallError}</p>
+                  )}
+
+                  {wallGoogleResults.length > 0 && (
+                    <div className="space-y-1">
+                      <p className="text-[10.5px] font-bold text-white/65">
+                        Clique em qualquer imagem (tratamento HD automático pela IA):
+                      </p>
+                      <div className="grid max-h-48 grid-cols-3 gap-1.5 overflow-y-auto pr-1">
+                        {wallGoogleResults.map((r) => (
+                          <button
+                            key={r.url}
+                            type="button"
+                            disabled={wallEnhancingHd}
+                            onClick={() => void handleApplyWallImageHd(r.url)}
+                            className="aspect-video overflow-hidden rounded-lg bg-black/40 ring-1 ring-white/15 transition hover:ring-2 hover:ring-sky-400 disabled:opacity-50"
+                          >
+                            <img
+                              src={r.url}
+                              alt={r.label}
+                              className="h-full w-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex gap-1.5">
+                    <input
+                      type="url"
+                      value={wallUrlInput}
+                      onChange={(e) => setWallUrlInput(e.target.value)}
+                      placeholder="Ou cola o link de qualquer imagem do Google..."
+                      className="min-w-0 flex-1 rounded-xl border border-white/15 bg-black/35 px-2.5 py-1.5 text-[11px] text-white outline-none focus:border-emerald-400"
+                    />
+                    <button
+                      type="button"
+                      disabled={wallEnhancingHd || !wallUrlInput.trim()}
+                      onClick={() => void handleApplyWallImageHd(wallUrlInput)}
+                      className="rounded-xl bg-emerald-400 px-2.5 py-1.5 text-[11px] font-extrabold text-[#0c1a12] disabled:opacity-50"
+                    >
+                      Aplicar HD
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <input
+                ref={wallPhotoRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  void handleRoomWallPhotoUpload(e.target.files?.[0] ?? null);
+                  e.target.value = "";
+                }}
+              />
             </div>
           </div>
         )}
@@ -4696,18 +6330,804 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* Menu rápido ao clicar num móvel do quarto (Cadeira Gamer, Mesa do PC, Cama, Criado-mudo!) */}
+        {/* PAINEL FLUTUANTE DA CALL DE VOZ POR PROXIMIDADE 3D */}
+        {voiceInCall && voicePanelOpen && !inspectingItem && !inspectingFigure && !readingBook && (
+          <div className="absolute top-14 right-3 z-35 w-64 space-y-2.5 rounded-2xl bg-[#101824]/94 p-3.5 text-xs text-white shadow-2xl ring-1 ring-emerald-400/55 backdrop-blur-md">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 font-extrabold text-emerald-300">
+                <Mic size={14} /> Voz por Proximidade 3D
+              </span>
+              <button
+                type="button"
+                onClick={() => setVoicePanelOpen(false)}
+                className="rounded-full p-1 text-white/60 hover:text-white"
+              >
+                <X size={13} />
+              </button>
+            </div>
+            <p className="text-[10.5px] leading-snug text-white/65">
+              A voz fica mais alta quando o bonequinho chega perto e acompanha esquerda/direita em 3D!
+            </p>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !voiceMuted;
+                  setVoiceMuted(next);
+                  voiceRef.current?.setMicMuted(next);
+                }}
+                className={`inline-flex flex-1 items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-extrabold ${
+                  voiceMuted
+                    ? "bg-rose-500/85 text-white"
+                    : "bg-emerald-500 text-[#052013]"
+                }`}
+              >
+                {voiceMuted ? <MicOff size={13} /> : <Mic size={13} />}
+                {voiceMuted ? "Mutado" : "Microfone ativo"}
+              </button>
+              <button
+                type="button"
+                title="Sair da chamada"
+                onClick={() => void handleToggleVoiceCall()}
+                className="rounded-xl bg-rose-500/25 p-2 text-rose-200 ring-1 ring-rose-400/40 hover:bg-rose-500/40"
+              >
+                <PhoneOff size={14} />
+              </button>
+            </div>
+            <label className="block space-y-1">
+              <div className="flex justify-between text-[10.5px] text-white/75">
+                <span>Volume da call</span>
+                <span className="font-extrabold text-emerald-300">{voiceVolume}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={140}
+                value={voiceVolume}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setVoiceVolume(v);
+                  voiceRef.current?.setCallVolume(v / 100);
+                }}
+                className="h-1.5 w-full cursor-pointer accent-emerald-400"
+              />
+            </label>
+            <div className="space-y-1 border-t border-white/10 pt-2">
+              <p className="text-[10px] font-bold text-white/55 uppercase">
+                Na call agora ({voicePeers.length + 1}):
+              </p>
+              <div className="flex items-center justify-between rounded-lg bg-white/8 px-2 py-1 text-[11px]">
+                <span className="font-bold">Você {voiceMuted ? "(mutado)" : ""}</span>
+                <span className="text-[10px] text-emerald-300">● Online</span>
+              </div>
+              {voicePeers.map((vp) => (
+                <div
+                  key={vp.userId}
+                  className={`flex items-center justify-between rounded-lg px-2 py-1 text-[11px] ${
+                    vp.speaking ? "bg-emerald-500/20 ring-1 ring-emerald-400/50" : "bg-white/6"
+                  }`}
+                >
+                  <span className="truncate font-bold">
+                    {vp.displayName} {vp.muted ? "🔇" : vp.speaking ? "🗣️" : ""}
+                  </span>
+                  <span className="shrink-0 text-[10px] text-white/60">
+                    {vp.distance.toFixed(1)}m
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* BARRA RÁPIDA NA SALA DE CINEMA (Poltrona sentada + Controles do Telão Gigante!) */}
+        {(roomZone === "cinema" || seatedSeat) &&
+          !inspectingItem &&
+          !inspectingFigure &&
+          !readingBook && (
+            <div className="absolute bottom-3 left-1/2 z-25 flex -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-2xl bg-[#160b14]/94 px-3.5 py-2 text-[11px] text-white shadow-2xl ring-1 ring-rose-400/55 backdrop-blur-md">
+              {seatedSeat && (
+                <>
+                  <span className="font-extrabold text-amber-300">
+                    💺 {seatedSeat.label}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => controllerRef.current?.standUpFromCinemaSeat()}
+                    className="rounded-full bg-white/15 px-2.5 py-1 text-[10.5px] font-bold hover:bg-white/25"
+                  >
+                    Levantar
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setCinemaDialogOpen(true)}
+                className="inline-flex items-center gap-1 rounded-full bg-rose-500 px-3 py-1 text-[10.5px] font-extrabold text-white shadow hover:bg-rose-400"
+              >
+                <Film size={12} /> {cinemaState.mode === "idle" ? "Escolher filme / Tela" : "Telão"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCinemaDimmed((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-full bg-white/12 px-2.5 py-1 text-[10.5px] font-bold text-amber-200 hover:bg-white/20"
+              >
+                <Lightbulb size={12} /> {cinemaDimmed ? "Acender luzes" : "Apagar luzes"}
+              </button>
+              {cinemaState.mode !== "idle" && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextPlay = !cinemaState.playing;
+                      if (cinemaState.mode === "youtube") {
+                        sendCinemaYtCommand(nextPlay ? "playVideo" : "pauseVideo");
+                      } else if (cinemaState.mode === "mp4" && cinemaVideoRef.current) {
+                        if (nextPlay) void cinemaVideoRef.current.play().catch(() => {});
+                        else cinemaVideoRef.current.pause();
+                      }
+                      const next = {
+                        ...cinemaState,
+                        playing: nextPlay,
+                        currentTime: cinemaVideoRef.current?.currentTime ?? cinemaState.currentTime,
+                        updatedAt: Date.now(),
+                      };
+                      setCinemaState(next);
+                      if (!readOnly) mpRef.current?.broadcastCinemaState(next);
+                    }}
+                    className="rounded-full bg-white/15 p-1.5 text-white hover:bg-white/25"
+                    title={cinemaState.playing ? "Pausar" : "Tocar"}
+                  >
+                    {cinemaState.playing ? <Pause size={12} /> : <Play size={12} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nm = !cinemaMuted;
+                      setCinemaMuted(nm);
+                      if (cinemaState.mode === "youtube") {
+                        sendCinemaYtCommand(nm ? "mute" : "unMute");
+                      } else if (cinemaVideoRef.current) {
+                        cinemaVideoRef.current.muted = nm;
+                      }
+                    }}
+                    className="rounded-full bg-white/12 p-1.5 text-white/85 hover:bg-white/20"
+                  >
+                    {cinemaMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+                  </button>
+                  {cinemaState.mode === "youtube" && (
+                    <button
+                      type="button"
+                      onClick={() => setCinemaYtInteract((v) => !v)}
+                      className={`rounded-full px-2.5 py-1 text-[10px] font-extrabold ${
+                        cinemaYtInteract ? "bg-emerald-400 text-[#0c1a12]" : "bg-white/12 text-white/85"
+                      }`}
+                    >
+                      {cinemaYtInteract ? "🖱 Telão ativo" : "🖱 Interagir"}
+                    </button>
+                  )}
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      onClick={handleStopCinema}
+                      className="rounded-full bg-white/10 p-1.5 text-white/75 hover:bg-rose-500/40 hover:text-white"
+                      title="Parar filme"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+        {/* MODAL DA SALA DE CINEMA 3D: YouTube Sincronizado · Transmitir Tela (Netflix/Crunchyroll/PC) · Vídeo MP4 */}
+        {cinemaDialogOpen && (
+          <div
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/72 p-4 backdrop-blur-xs"
+            onClick={() => setCinemaDialogOpen(false)}
+          >
+            <div
+              className="max-h-[92%] w-full max-w-md space-y-3 overflow-y-auto rounded-3xl bg-[#180f1c] p-4 text-white shadow-2xl ring-1 ring-rose-400/45"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-base font-extrabold text-rose-300">
+                    <Film size={16} /> Telão da Sala de Cinema 3D
+                  </h3>
+                  <p className="text-[11px] text-white/65">
+                    Assista filmes, animes e vídeos no telão gigante junto com seus amigos!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCinemaDialogOpen(false)}
+                  className="rounded-full bg-white/10 p-1.5 text-white/70 hover:text-white"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              {readOnly ? (
+                <div className="space-y-2.5 rounded-2xl bg-white/6 p-3 text-xs">
+                  <p className="font-bold text-rose-200">
+                    {cinemaState.mode === "idle"
+                      ? "Nenhuma sessão rodando no momento. Peça pro dono da sala dar o play!"
+                      : `🎬 Em exibição: ${cinemaState.title || "Sessão do Cinema"}`}
+                  </p>
+                  <label className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-[11px] text-white/75">Seu volume do Telão:</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={cinemaState.volume ?? 75}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setCinemaState((p) => ({ ...p, volume: v }));
+                        sendCinemaYtCommand("setVolume", [v]);
+                        if (cinemaVideoRef.current) cinemaVideoRef.current.volume = v / 100;
+                      }}
+                      className="h-1.5 w-32 cursor-pointer accent-rose-500"
+                    />
+                  </label>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCinemaTab("youtube");
+                        setCinemaError(null);
+                      }}
+                      className={`rounded-xl py-2 text-[11px] font-extrabold ${
+                        cinemaTab === "youtube"
+                          ? "bg-rose-500 text-white"
+                          : "bg-white/10 text-white/80 hover:bg-white/15"
+                      }`}
+                    >
+                      ▶ YouTube
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCinemaTab("screen");
+                        setCinemaError(null);
+                      }}
+                      className={`rounded-xl py-2 text-[11px] font-extrabold ${
+                        cinemaTab === "screen"
+                          ? "bg-purple-500 text-white"
+                          : "bg-white/10 text-white/80 hover:bg-white/15"
+                      }`}
+                    >
+                      🖥️ Transmitir Tela
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCinemaTab("mp4");
+                        setCinemaError(null);
+                      }}
+                      className={`rounded-xl py-2 text-[11px] font-extrabold ${
+                        cinemaTab === "mp4"
+                          ? "bg-amber-400 text-[#141a38]"
+                          : "bg-white/10 text-white/80 hover:bg-white/15"
+                      }`}
+                    >
+                      🎞️ MP4 / Arquivo
+                    </button>
+                  </div>
+
+                  {cinemaTab === "youtube" && (
+                    <div className="space-y-2.5">
+                      <input
+                        type="url"
+                        value={cinemaYtInput}
+                        onChange={(e) => setCinemaYtInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handlePlayCinemaYoutube();
+                        }}
+                        placeholder="Cola o link do filme, anime ou vídeo no YouTube..."
+                        className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-2 text-xs text-white outline-none focus:border-rose-400"
+                      />
+                      <input
+                        type="text"
+                        value={cinemaTitleInput}
+                        onChange={(e) => setCinemaTitleInput(e.target.value)}
+                        placeholder="Nome da sessão (opcional)"
+                        className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-1.5 text-xs text-white outline-none focus:border-rose-400"
+                      />
+                      <div className="space-y-1">
+                        <p className="text-[10.5px] font-bold text-white/60">Testar agora no Telão:</p>
+                        {[
+                          {
+                            title: "Big Buck Bunny (Curta 3D Full HD)",
+                            url: "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+                          },
+                          {
+                            title: "Lofi Cinema Night · Live 24h",
+                            url: "https://www.youtube.com/watch?v=jfKfPfyJRdk",
+                          },
+                        ].map((it) => (
+                          <button
+                            key={it.url}
+                            type="button"
+                            onClick={() => handlePlayCinemaYoutube(it.url, it.title)}
+                            className="flex w-full items-center justify-between rounded-xl bg-white/8 px-3 py-2 text-left text-xs font-bold hover:bg-rose-500/20"
+                          >
+                            <span className="truncate">▶ {it.title}</span>
+                            <span className="text-[10px] font-extrabold text-rose-300">Exibir</span>
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handlePlayCinemaYoutube()}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500 py-2.5 text-xs font-extrabold text-white shadow hover:bg-rose-400"
+                      >
+                        <Play size={14} /> Passar no Telão pra todos!
+                      </button>
+                    </div>
+                  )}
+
+                  {cinemaTab === "screen" && (
+                    <div className="space-y-2.5 rounded-2xl bg-purple-500/12 p-3 ring-1 ring-purple-400/35">
+                      <p className="text-xs font-bold text-purple-200">
+                        Transmita Netflix, Crunchyroll, Prime Video, Disney+ ou qualquer filme do seu PC ao vivo no Telão 3D!
+                      </p>
+                      <p className="text-[11px] leading-snug text-white/70">
+                        Na janela do navegador, escolha a aba do filme e marque <b>“Compartilhar áudio da guia”</b> para seus amigos sentados no cinema ouvirem junto em tempo real!
+                      </p>
+                      {localScreenSharing ? (
+                        <button
+                          type="button"
+                          onClick={handleStopCinema}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500 py-2.5 text-xs font-extrabold text-white"
+                        >
+                          <X size={14} /> Encerrar transmissão de tela
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleStartCinemaScreenShare()}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-purple-500 py-2.5 text-xs font-extrabold text-white shadow hover:bg-purple-400"
+                        >
+                          <ScreenShare size={14} /> Transmitir minha tela no Telão!
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {cinemaTab === "mp4" && (
+                    <div className="space-y-2.5">
+                      <input
+                        type="url"
+                        value={cinemaMp4Input}
+                        onChange={(e) => setCinemaMp4Input(e.target.value)}
+                        placeholder="Link direto .mp4 ou .webm (sincronizado pros amigos)"
+                        className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
+                      />
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handlePlayCinemaMp4(cinemaMp4Input)}
+                          className="flex-1 rounded-xl bg-amber-400 py-2 text-xs font-extrabold text-[#141a38]"
+                        >
+                          ▶ Rodar link no Telão
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => cinemaFileRef.current?.click()}
+                          className="rounded-xl bg-white/12 px-3 py-2 text-xs font-bold text-white hover:bg-white/20"
+                        >
+                          📁 Arquivo do PC
+                        </button>
+                        <input
+                          ref={cinemaFileRef}
+                          type="file"
+                          accept="video/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) {
+                              const u = URL.createObjectURL(f);
+                              handlePlayCinemaMp4(u, f.name);
+                            }
+                            e.target.value = "";
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {cinemaError && (
+                    <p className="text-[11px] font-semibold text-amber-300">{cinemaError}</p>
+                  )}
+
+                  {cinemaState.mode !== "idle" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleStopCinema();
+                        setCinemaDialogOpen(false);
+                      }}
+                      className="w-full rounded-xl bg-white/8 py-2 text-xs font-bold text-white/75 hover:bg-rose-500/25"
+                    >
+                      Desligar Telão e acender luzes
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* CHATBOX AO VIVO DO QUARTO 3D (com balãozinho flutuante em cima da cabeça de quem fala!) */}
+        {chatOpen && !inspectingItem && !inspectingFigure && !readingBook && (
+          <div
+            className="absolute right-3 bottom-16 z-35 flex w-80 max-w-[90vw] flex-col overflow-hidden rounded-2xl bg-[#12101e]/92 text-white shadow-2xl ring-1 ring-indigo-400/50 backdrop-blur-md"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 px-3 py-2">
+              <div className="flex items-center gap-1.5">
+                <MessageCircle size={14} className="text-indigo-300" />
+                <span className="text-xs font-extrabold text-indigo-200">
+                  Chat do Quarto 3D
+                </span>
+                <span className="rounded-full bg-white/10 px-1.5 py-0.5 text-[9.5px] font-bold text-white/65">
+                  {remotePeers.length + 1} online
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChatOpen(false)}
+                className="rounded-full bg-white/10 p-1 text-white/70 hover:text-white"
+              >
+                <X size={13} />
+              </button>
+            </div>
+
+            <div
+              ref={chatScrollRef}
+              className="max-h-52 min-h-[110px] space-y-1.5 overflow-y-auto px-3 py-2 text-xs"
+            >
+              {chatMessages.length === 0 ? (
+                <p className="py-4 text-center text-[11px] text-white/50">
+                  Escreva abaixo para conversar! Sua fala também aparece num balãozinho em cima da cabeça do seu bonequinho!
+                </p>
+              ) : (
+                chatMessages.map((m) => {
+                  const isMine = m.userId === (myProfile?.userId || "me");
+                  return (
+                    <div
+                      key={m.id}
+                      className={`rounded-xl px-2.5 py-1.5 ${
+                        isMine ? "bg-indigo-500/28 text-white" : "bg-white/8 text-white/95"
+                      }`}
+                    >
+                      <span
+                        className="mr-1.5 text-[10.5px] font-black"
+                        style={{ color: m.avatarColor || "#7dd3fc" }}
+                      >
+                        {isMine ? "Você" : m.displayName} (@{m.username}):
+                      </span>
+                      <span className="break-words text-[11.5px]">{m.text}</span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSendRoomChat();
+              }}
+              className="flex items-center gap-1.5 border-t border-white/10 p-2"
+            >
+              <input
+                type="text"
+                value={chatInput}
+                onFocus={() => setChatInputFocused(true)}
+                onBlur={() => setChatInputFocused(false)}
+                onChange={(e) => setChatInput(e.target.value)}
+                maxLength={220}
+                placeholder="Escrever mensagem pro quarto..."
+                className="min-w-0 flex-1 rounded-xl border border-white/15 bg-black/40 px-2.5 py-1.5 text-xs text-white outline-none focus:border-indigo-400"
+              />
+              <button
+                type="submit"
+                disabled={!chatInput.trim()}
+                className="inline-flex shrink-0 items-center justify-center rounded-xl bg-indigo-500 p-2 text-white shadow hover:bg-indigo-400 disabled:opacity-45"
+                title="Enviar mensagem"
+              >
+                <Send size={13} />
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* PAINEL LATERAL DO TAPETE FOFINHO 3D (SEM FUNDO EMBAÇADO pra ver mudando ao vivo!) */}
+        {!readOnly && rugStyleOpen && (
+          <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-end p-3">
+            <div className="pointer-events-auto max-h-[92%] w-full max-w-sm space-y-3 overflow-y-auto rounded-3xl bg-[#15131f]/95 p-4 text-white shadow-2xl ring-1 ring-amber-400/45">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-[family-name:var(--font-display)] text-sm font-extrabold text-amber-300">
+                    Tapete Fofinho 3D
+                  </h3>
+                  <p className="text-[10.5px] text-white/60">
+                    Qualquer desenho ou imagem da internet mantém textura peluda fofinha!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRugStyleOpen(false)}
+                  className="rounded-full bg-white/10 p-1 text-white/75 hover:text-white"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setRugTab("presets")}
+                  className={`rounded-xl py-1.5 text-[11px] font-extrabold transition ${
+                    rugTab === "presets"
+                      ? "bg-[#ffb627] text-[#141a38]"
+                      : "bg-white/10 text-white/75 hover:bg-white/15"
+                  }`}
+                >
+                  ✨ Estilos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRugTab("color")}
+                  className={`rounded-xl py-1.5 text-[11px] font-extrabold transition ${
+                    rugTab === "color"
+                      ? "bg-sky-400 text-[#0c1424]"
+                      : "bg-white/10 text-white/75 hover:bg-white/15"
+                  }`}
+                >
+                  🎨 Cor lisa
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRugTab("google")}
+                  className={`rounded-xl py-1.5 text-[11px] font-extrabold transition ${
+                    rugTab === "google"
+                      ? "bg-emerald-400 text-[#0c1a12]"
+                      : "bg-white/10 text-white/75 hover:bg-white/15"
+                  }`}
+                >
+                  🌐 Google / Foto
+                </button>
+              </div>
+
+              {rugTab === "presets" && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {RUG_STYLES.map((rs) => (
+                    <button
+                      key={rs.key}
+                      type="button"
+                      onClick={() =>
+                        setRoom((prev) => ({
+                          ...prev,
+                          rugStyle: rs.key,
+                        }))
+                      }
+                      className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                        (room.rugStyle ?? "plush-purple") === rs.key
+                          ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                          : "bg-white/8 text-white/85 hover:bg-white/15"
+                      }`}
+                    >
+                      <span
+                        className="h-5 w-5 shrink-0 rounded-full ring-1 ring-white/30"
+                        style={{
+                          background: `linear-gradient(135deg, ${rs.swatch} 55%, ${rs.accent} 100%)`,
+                        }}
+                      />
+                      <span className="truncate">{rs.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {rugTab === "color" && (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-6 gap-1.5">
+                    {ROOM_WALL_SOLID_COLORS.map((c) => {
+                      const active =
+                        room.rugStyle === "solid-color" &&
+                        (room.rugColor ?? "").toLowerCase() === c.hex.toLowerCase();
+                      return (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          title={c.label}
+                          onClick={() =>
+                            setRoom((prev) => ({
+                              ...prev,
+                              rugStyle: "solid-color",
+                              rugColor: c.hex,
+                            }))
+                          }
+                          className={`h-8 w-full rounded-xl transition ${
+                            active
+                              ? "scale-105 ring-2 ring-[#ffb627] ring-offset-2 ring-offset-[#15131f]"
+                              : "ring-1 ring-white/25 hover:scale-105"
+                          }`}
+                          style={{ backgroundColor: c.hex }}
+                        />
+                      );
+                    })}
+                  </div>
+                  <label className="flex items-center justify-between rounded-xl bg-white/8 px-3 py-2 text-xs font-bold">
+                    <span className="text-white/85">Cor personalizada:</span>
+                    <input
+                      type="color"
+                      value={room.rugColor ?? "#31284a"}
+                      onChange={(e) =>
+                        setRoom((prev) => ({
+                          ...prev,
+                          rugStyle: "solid-color",
+                          rugColor: e.target.value,
+                        }))
+                      }
+                      className="h-7 w-10 cursor-pointer rounded border border-white/25 bg-transparent"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {rugTab === "google" && (
+                <div className="space-y-2.5">
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={rugGoogleQuery}
+                      onChange={(e) => setRugGoogleQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void handleSearchRugGoogle();
+                      }}
+                      placeholder="Ex.: pokebola, akatsuki, dragão, persa, zelda..."
+                      className="min-w-0 flex-1 rounded-xl border border-white/15 bg-black/35 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                    />
+                    <button
+                      type="button"
+                      disabled={rugGoogleSearching || rugApplying}
+                      onClick={() => void handleSearchRugGoogle()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-400 px-3 py-2 text-xs font-extrabold text-[#0c1a12] disabled:opacity-55"
+                    >
+                      <Globe size={13} />
+                      {rugGoogleSearching ? "..." : "Google"}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    <a
+                      href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
+                        rugGoogleQuery.trim() || "wallpaper gamer arte hd",
+                      )}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-white/90 hover:bg-white/18"
+                    >
+                      <ExternalLink size={12} /> Abrir Google Imagens
+                    </a>
+                    <button
+                      type="button"
+                      disabled={rugApplying}
+                      onClick={() => rugPhotoRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded-xl bg-amber-500/20 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-200 ring-1 ring-amber-400/40 hover:bg-amber-500/30"
+                    >
+                      <ImagePlus size={12} /> Subir foto
+                    </button>
+                  </div>
+
+                  {rugApplying && (
+                    <p className="rounded-xl bg-purple-500/20 px-3 py-2 text-[11px] font-extrabold text-purple-200">
+                      ✨ Aplicando textura peluda fofinha de tapete...
+                    </p>
+                  )}
+                  {rugError && <p className="text-[11px] font-semibold text-amber-300">{rugError}</p>}
+
+                  {rugGoogleResults.length > 0 && (
+                    <div className="grid max-h-44 grid-cols-3 gap-1.5 overflow-y-auto pr-1">
+                      {rugGoogleResults.map((r) => (
+                        <button
+                          key={r.url}
+                          type="button"
+                          disabled={rugApplying}
+                          onClick={() => void handleApplyRugImagePlush(r.url)}
+                          className="aspect-video overflow-hidden rounded-lg bg-black/40 ring-1 ring-white/15 transition hover:ring-2 hover:ring-amber-400"
+                        >
+                          <img
+                            src={r.url}
+                            alt={r.label}
+                            className="h-full w-full object-cover"
+                            referrerPolicy="no-referrer"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex gap-1.5">
+                    <input
+                      type="url"
+                      value={rugUrlInput}
+                      onChange={(e) => setRugUrlInput(e.target.value)}
+                      placeholder="Ou cola link de qualquer imagem..."
+                      className="min-w-0 flex-1 rounded-xl border border-white/15 bg-black/35 px-2.5 py-1.5 text-[11px] text-white outline-none focus:border-amber-400"
+                    />
+                    <button
+                      type="button"
+                      disabled={rugApplying || !rugUrlInput.trim()}
+                      onClick={() => void handleApplyRugImagePlush(rugUrlInput)}
+                      className="rounded-xl bg-[#ffb627] px-2.5 py-1.5 text-[11px] font-extrabold text-[#141a38] disabled:opacity-50"
+                    >
+                      Aplicar
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setRugStyleOpen(false);
+                  setPlacingFurniture({ id: "rug", rotY: room.furniture.rug.rotY });
+                  setRoomToast("Clique no chão pra mover o Tapete fofinho! Use Q/E pra girar.");
+                }}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-white/10 py-2 text-xs font-bold text-white/90 hover:bg-white/18"
+              >
+                <Move size={13} /> Mover tapete de lugar
+              </button>
+
+              <input
+                ref={rugPhotoRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  void handleRugPhotoUpload(e.target.files?.[0] ?? null);
+                  e.target.value = "";
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Menu rápido ao clicar num móvel do quarto (Cadeira Gamer, Mesa do PC, Cama, Criado-mudo, Tapete!) */}
         {furnitureDialog && !placingFurniture && (
-          <div className="absolute right-3 bottom-4 left-3 z-35 mx-auto flex max-w-lg flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#14101c]/94 px-4 py-3 text-xs text-white shadow-2xl ring-1 ring-emerald-400/50 backdrop-blur-md">
+          <div className="absolute right-3 bottom-4 left-3 z-35 mx-auto flex max-w-xl flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#14101c]/94 px-4 py-3 text-xs text-white shadow-2xl ring-1 ring-emerald-400/50 backdrop-blur-md">
             <div className="min-w-0">
               <p className="font-extrabold text-emerald-300">
                 {FURNITURE_SPECS[furnitureDialog].label}
               </p>
               <p className="text-[11px] text-white/65">
-                Mude de lugar pelo quarto ou gire livremente!
+                {furnitureDialog === "rug"
+                  ? "Mude o tapete de lugar, gire ou troque o desenho mantendo ele fofinho!"
+                  : "Mude de lugar pelo quarto ou gire livremente!"}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              {furnitureDialog === "rug" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFurnitureDialog(null);
+                    setRugStyleOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-sky-400 px-3 py-1.5 text-[11px] font-extrabold text-[#0c1424]"
+                >
+                  <Palette size={13} /> Mudar desenho / cor
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -4809,6 +7229,7 @@ function RoomShelf3DInner({
           !posterDialog &&
           !figureDialog &&
           !pcDialogOpen &&
+          !phoneDialogOpen &&
           tourStep === null &&
           !drawerOpen && (
             <div
@@ -5024,11 +7445,19 @@ function RoomShelf3DInner({
                   </p>
                   <p className="truncate text-[11px] text-white/65">
                     {inspectingItem.platform ? `${inspectingItem.platform} · ` : ""}
-                    {handMediaPulled
-                      ? `Arrasta pra girar o ${inspectingMediaVerb} 3D (frente e verso)`
-                      : handCaseOpen
-                        ? `Caixinha aberta · clica no ${inspectingMediaVerb} ou no botão abaixo pra tirar`
-                        : "Arrasta a caixinha pra girar 360° na mão"}
+                    {inspectingItem.spec.isPrintMedia
+                      ? handCaseOpen
+                        ? inspectingItem.spec.isPrintMedia === "livro"
+                          ? "Livro aberto · leia as páginas ou vire abaixo"
+                          : inspectingItem.spec.isPrintMedia === "manga"
+                            ? "Mangá aberto · veja as cenas internas ou passe a página"
+                            : "HQ aberta · veja os quadros coloridos internos"
+                        : "Arrasta pra girar 360° na mão ou abra pra ver as páginas"
+                      : handMediaPulled
+                        ? `Arrasta pra girar o ${inspectingMediaVerb} 3D (frente e verso)`
+                        : handCaseOpen
+                          ? `Caixinha aberta · clica no ${inspectingMediaVerb} ou no botão abaixo pra tirar`
+                          : "Arrasta a caixinha pra girar 360° na mão"}
                   </p>
                 </div>
               </div>
@@ -5052,11 +7481,49 @@ function RoomShelf3DInner({
                       : "bg-[#ffb627] text-[#141a38] shadow"
                   }`}
                 >
-                  <PackageOpen size={15} />
-                  {handCaseOpen ? "Fechar caixinha" : "Abrir caixinha"}
+                  {inspectingItem.spec.isPrintMedia ? (
+                    <BookOpen size={15} />
+                  ) : (
+                    <PackageOpen size={15} />
+                  )}
+                  {handCaseOpen
+                    ? inspectingItem.spec.isPrintMedia === "livro"
+                      ? "Fechar livro"
+                      : inspectingItem.spec.isPrintMedia === "manga"
+                        ? "Fechar mangá"
+                        : inspectingItem.spec.isPrintMedia === "hq"
+                          ? "Fechar HQ"
+                          : "Fechar caixinha"
+                    : inspectingItem.spec.isPrintMedia === "livro"
+                      ? "Abrir livro"
+                      : inspectingItem.spec.isPrintMedia === "manga"
+                        ? "Abrir mangá"
+                        : inspectingItem.spec.isPrintMedia === "hq"
+                          ? "Abrir HQ"
+                          : "Abrir caixinha"}
                 </button>
 
-                {handCaseOpen &&
+                {handCaseOpen && inspectingItem.spec.isPrintMedia ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => controllerRef.current?.flipHandPrintPage(-1)}
+                      className="inline-flex items-center gap-1 rounded-full bg-white/15 px-3.5 py-2 text-xs font-extrabold text-white ring-1 ring-white/30 hover:bg-white/25 sm:text-sm"
+                    >
+                      <ChevronLeft size={14} /> Página anterior
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => controllerRef.current?.flipHandPrintPage(1)}
+                      className="inline-flex items-center gap-1 rounded-full bg-emerald-400 px-3.5 py-2 text-xs font-extrabold text-[#0c1a12] shadow hover:bg-emerald-300 sm:text-sm"
+                    >
+                      {inspectingItem.spec.isPrintMedia === "livro"
+                        ? "Virar página"
+                        : "Próxima cena"}{" "}
+                      <ChevronRight size={14} />
+                    </button>
+                  </>
+                ) : handCaseOpen &&
                   ((inspectingItem.discCount ?? 1) >= 2 ? (
                     Array.from({ length: inspectingItem.discCount ?? 1 }, (_, dIdx) => {
                       const active = handMediaPulled && handPulledDiscIndex === dIdx;
@@ -5203,7 +7670,7 @@ function RoomShelf3DInner({
                     onClick={removeInspectedFromShelf}
                     className="inline-flex items-center gap-1 rounded-full bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-200 ring-1 ring-rose-400/30 hover:bg-rose-500/35"
                   >
-                    <Trash2 size={12} /> Tirar da estante
+                    <Trash2 size={12} /> Remover do quarto
                   </button>
                 )}
               </div>
@@ -5385,6 +7852,7 @@ function RoomShelf3DInner({
           !figureDialog &&
           !furnitureDialog &&
           !pcDialogOpen &&
+          !phoneDialogOpen &&
           tourStep === null &&
           !drawerOpen && (
             <>
@@ -6449,6 +8917,19 @@ function RoomShelf3DInner({
                 )}
               </div>
 
+              {posterDialog.wall !== "door" && !posterDialog.editingPosterId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPosterDialog(null);
+                    setWallStyleOpen(true);
+                  }}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-sky-500/18 py-2 text-[11px] font-extrabold text-sky-200 ring-1 ring-sky-400/40 transition hover:bg-sky-500/28"
+                >
+                  <Palette size={13} /> Mudar papel de parede ou cor das paredes do quarto
+                </button>
+              )}
+
               {posterMode === "wall-shelf" ? (
                 <div className="space-y-3 rounded-2xl bg-white/5 p-3">
                   <p className="text-xs font-bold text-emerald-300">
@@ -6638,7 +9119,7 @@ function RoomShelf3DInner({
                   >
                     <Wand2 size={14} />
                     {posterGeneratingAi
-                      ? "Gemini IA pintando seu pôster em HD..."
+                      ? "Pollinations IA pintando seu pôster..."
                       : "Gerar pôster exclusivo com IA"}
                   </button>
 
@@ -6651,15 +9132,8 @@ function RoomShelf3DInner({
                       />
                       <div className="text-[11px] text-white/80">
                         <p className="font-extrabold text-emerald-300">
-                          {posterAiEngine === "nano-banana"
-                            ? "Arte pronta em HD · Nano Banana (Gemini)!"
-                            : "Arte pronta em HD (sem marca d'água)!"}
+                          {posterAiEngine ? "Arte pronta · Pollinations IA!" : "Arte pronta em HD!"}
                         </p>
-                        {posterAiEngine === "free" && (
-                          <p className="mt-0.5 text-[10px] leading-snug text-amber-200/85">
-                            Modo gratuito usado porque o Nano Banana do Google AI exige faturamento ativo na chave Gemini.
-                          </p>
-                        )}
                         <p className="mt-0.5 text-white/60">
                           Escolha tamanho, moldura e luz abaixo e clique em Pendurar.
                         </p>
@@ -6673,17 +9147,33 @@ function RoomShelf3DInner({
                 <p className="text-[11px] font-semibold text-amber-300">{posterError}</p>
               )}
 
-              {/* Tamanho do pôster / quadro */}
+              {/* Tamanho do pôster / quadro (presets + esticar livre em HD!) */}
               {posterMode !== "wall-shelf" && (
               <>
-              <div>
-                <p className="mb-1.5 text-[11px] font-bold text-white/70">Tamanho:</p>
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold text-white/70">Tamanho (presets ou estique livremente em HD):</p>
                 <div className="grid grid-cols-4 gap-1">
                   {(["small", "medium", "large", "wide"] as PosterSizeKey[]).map((sk) => (
                     <button
                       key={sk}
                       type="button"
-                      onClick={() => setPosterSize(sk)}
+                      onClick={() => {
+                        setPosterSize(sk);
+                        const ps = POSTER_SIZES[sk];
+                        setPosterCustomW(ps.w);
+                        setPosterCustomH(ps.h);
+                        if (posterDialog?.editingPosterId) {
+                          const pid = posterDialog.editingPosterId;
+                          setRoom((prev) => ({
+                            ...prev,
+                            wallPosters: prev.wallPosters.map((p) =>
+                              p.id === pid
+                                ? { ...p, size: sk, customW: ps.w, customH: ps.h }
+                                : p,
+                            ),
+                          }));
+                        }
+                      }}
                       className={`rounded-lg py-1.5 text-[11px] font-bold ${
                         posterSize === sk
                           ? "bg-[#ffb627] text-[#141a38]"
@@ -6694,6 +9184,71 @@ function RoomShelf3DInner({
                     </button>
                   ))}
                 </div>
+
+                {/* Sliders de Largura e Altura em HD (adaptam a imagem sem distorcer!) */}
+                <div className="grid grid-cols-2 gap-2 rounded-xl bg-white/6 p-2">
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[10.5px] font-bold">
+                      <span className="text-white/70">Largura</span>
+                      <span className="text-[#ffd166]">
+                        {Math.round((posterCustomW ?? POSTER_SIZES[posterSize].w) * 100)} cm
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.36}
+                      max={posterDialog?.wall === "door" ? 0.74 : 2.55}
+                      step={0.04}
+                      value={posterCustomW ?? POSTER_SIZES[posterSize].w}
+                      onChange={(e) => {
+                        const w = Number(e.target.value);
+                        setPosterCustomW(w);
+                        if (posterDialog?.editingPosterId) {
+                          const pid = posterDialog.editingPosterId;
+                          setRoom((prev) => ({
+                            ...prev,
+                            wallPosters: prev.wallPosters.map((p) =>
+                              p.id === pid ? { ...p, customW: w } : p,
+                            ),
+                          }));
+                        }
+                      }}
+                      className="h-1.5 w-full cursor-pointer accent-[#ffb627]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[10.5px] font-bold">
+                      <span className="text-white/70">Altura</span>
+                      <span className="text-[#ffd166]">
+                        {Math.round((posterCustomH ?? POSTER_SIZES[posterSize].h) * 100)} cm
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.36}
+                      max={posterDialog?.wall === "door" ? 1.7 : 2.0}
+                      step={0.04}
+                      value={posterCustomH ?? POSTER_SIZES[posterSize].h}
+                      onChange={(e) => {
+                        const h = Number(e.target.value);
+                        setPosterCustomH(h);
+                        if (posterDialog?.editingPosterId) {
+                          const pid = posterDialog.editingPosterId;
+                          setRoom((prev) => ({
+                            ...prev,
+                            wallPosters: prev.wallPosters.map((p) =>
+                              p.id === pid ? { ...p, customH: h } : p,
+                            ),
+                          }));
+                        }
+                      }}
+                      className="h-1.5 w-full cursor-pointer accent-[#ffb627]"
+                    />
+                  </label>
+                </div>
+                <p className="text-[10px] text-emerald-300/85">
+                  Dica: depois de pendurar, você também pode puxar o cantinho verde do quadro direto na parede 3D — a imagem se adapta em HD!
+                </p>
               </div>
 
               {/* Moldura + Iluminação dedicada do pôster */}
@@ -6774,12 +9329,21 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* MODAL DO GUARDA-ROUPAS 3D (camisas, calças, bermudas + presentes protegidos!) */}
+        {/* MODAL DO GUARDA-ROUPAS 3D (camisas, calças, bermudas + presentes + cor e estilo do armário!) */}
         {!readOnly && wardrobeOpen && myProfile && (
           <WardrobeModal
             profile={myProfile}
             friends={friends}
             unclaimedClothingGiftsCount={unclaimedClothingGifts.length}
+            wardrobeStyle={room.wardrobeStyle ?? "dark-walnut"}
+            wardrobeColor={room.wardrobeColor ?? null}
+            onChangeWardrobeAppearance={({ style, color }) => {
+              setRoom((prev) => ({
+                ...prev,
+                wardrobeStyle: style,
+                wardrobeColor: color,
+              }));
+            }}
             onClose={() => setWardrobeOpen(false)}
             onSaved={(updated, toastMsg) => {
               onProfileUpdated?.(updated);
@@ -7169,7 +9733,7 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* MODAL INTERATIVO DA TELA DO PC GAMER: Papel de parede + brilho de tela ligada */}
+        {/* MODAL INTERATIVO DA TELA DO PC GAMER: Papel de parede + YouTube com som no monitor! */}
         {pcDialogOpen && (
           <div
             className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
@@ -7183,10 +9747,10 @@ function RoomShelf3DInner({
                 <div>
                   <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-base font-extrabold">
                     <Monitor size={16} className="text-[#38bdf8]" />
-                    Tela do PC Gamer
+                    Monitor do PC Gamer
                   </h3>
                   <p className="text-[11px] text-white/60">
-                    Escolha o papel de parede e a cor do brilho emitido pelo monitor!
+                    Troque o papel de parede HD ou rode vídeos do YouTube com som direto na tela!
                   </p>
                 </div>
                 <button
@@ -7198,6 +9762,160 @@ function RoomShelf3DInner({
                 </button>
               </div>
 
+              {/* Abas: Papel de Parede vs YouTube ao vivo no Monitor */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPcTab("wallpaper");
+                    setPcError(null);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                    pcTab === "wallpaper"
+                      ? "bg-[#38bdf8] text-[#0b1326]"
+                      : "bg-white/10 text-white/80 hover:bg-white/15"
+                  }`}
+                >
+                  <Monitor size={13} /> Papel de parede
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPcTab("youtube");
+                    setPcError(null);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                    pcTab === "youtube"
+                      ? "bg-rose-500 text-white"
+                      : "bg-rose-500/18 text-rose-200 ring-1 ring-rose-400/35 hover:bg-rose-500/28"
+                  }`}
+                >
+                  <Youtube size={14} /> YouTube no Monitor
+                </button>
+              </div>
+
+              {pcTab === "youtube" ? (
+                <div className="space-y-3">
+                  <div className="space-y-2 rounded-2xl bg-black/35 p-3 ring-1 ring-rose-500/30">
+                    <p className="text-[11px] font-bold text-rose-200">
+                      Cole o link de qualquer vídeo ou live do YouTube para tocar direto dentro do monitor 3D:
+                    </p>
+                    <input
+                      type="url"
+                      autoFocus
+                      value={pcYtInput}
+                      onChange={(e) => setPcYtInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleApplyPcYoutube();
+                      }}
+                      placeholder="https://www.youtube.com/watch?v=... ou youtu.be/..."
+                      className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-2 text-xs text-white outline-none focus:border-rose-400"
+                    />
+                    <input
+                      type="text"
+                      value={pcYtTitleInput}
+                      onChange={(e) => setPcYtTitleInput(e.target.value)}
+                      placeholder="Nome curto opcional (ex.: Lo-Fi Gamer, Gameplay...)"
+                      className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-1.5 text-xs text-white outline-none focus:border-rose-400"
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      <a
+                        href="https://www.youtube.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-white/90 hover:bg-white/18"
+                      >
+                        <ExternalLink size={12} /> Abrir YouTube pra escolher vídeo
+                      </a>
+                    </div>
+                  </div>
+
+                  {/* Sugestões rápidas pra testar na hora */}
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-bold text-white/65">Ou teste agora com um clique:</p>
+                    <div className="grid grid-cols-1 gap-1.5">
+                      {[
+                        {
+                          title: "Lofi Girl · Beats pra jogar & relaxar",
+                          url: "https://www.youtube.com/watch?v=jfKfPfyJRdk",
+                        },
+                        {
+                          title: "Synthwave Radio · Beats gamer retrô",
+                          url: "https://www.youtube.com/watch?v=4xDzrJKXOOY",
+                        },
+                        {
+                          title: "Nintendo & RPG Relaxing Soundtrack",
+                          url: "https://www.youtube.com/watch?v=sAtnfX6gQ2A",
+                        },
+                      ].map((preset) => (
+                        <button
+                          key={preset.url}
+                          type="button"
+                          onClick={() => handleApplyPcYoutube(preset.url, preset.title)}
+                          className="flex items-center justify-between rounded-xl bg-white/8 px-3 py-2 text-left text-xs font-bold text-white/90 hover:bg-rose-500/20"
+                        >
+                          <span className="flex items-center gap-2 truncate">
+                            <Play size={12} className="shrink-0 text-rose-400" />
+                            <span className="truncate">{preset.title}</span>
+                          </span>
+                          <span className="text-[10px] font-extrabold text-rose-300">Tocar</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Controle de volume do PC */}
+                  <div className="flex items-center justify-between gap-2 rounded-xl bg-white/6 px-3 py-2">
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-white/80">
+                      <Volume2 size={14} className="text-rose-400" /> Volume do PC:
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={room.pcYoutubeVolume ?? 65}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setPcYtMuted(v === 0);
+                        sendYouTubeCommand(v === 0 ? "mute" : "unMute");
+                        sendYouTubeCommand("setVolume", [v]);
+                        setRoom((prev) => ({ ...prev, pcYoutubeVolume: v }));
+                      }}
+                      className="h-1.5 w-32 cursor-pointer accent-rose-500"
+                    />
+                    <span className="min-w-[2.2rem] text-right text-xs font-extrabold text-rose-300">
+                      {room.pcYoutubeVolume ?? 65}%
+                    </span>
+                  </div>
+
+                  {pcError && <p className="text-[11px] font-semibold text-amber-300">{pcError}</p>}
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    {activePcYoutubeId ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleStopPcYoutube();
+                          setPcDialogOpen(false);
+                        }}
+                        className="rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white/80 hover:bg-rose-500/25"
+                      >
+                        Desligar vídeo
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleApplyPcYoutube()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500 px-4 py-2 text-xs font-extrabold text-white shadow hover:bg-rose-400"
+                    >
+                      <Play size={13} /> Rodar no monitor 3D!
+                    </button>
+                  </div>
+                </div>
+              ) : (
+              <>
               <div className="space-y-2">
                 <input
                   type="text"
@@ -7218,9 +9936,19 @@ function RoomShelf3DInner({
                     onClick={() => void handleSearchPcWallpaper()}
                     className="inline-flex items-center gap-1 rounded-xl bg-[#38bdf8] px-3 py-1.5 text-xs font-extrabold text-[#0b1326] disabled:opacity-55"
                   >
-                    <Sparkles size={13} />
-                    {pcSearching ? "Buscando..." : "Buscar wallpapers (IA)"}
+                    <Globe size={13} />
+                    {pcSearching ? "Buscando Google..." : "Procurar no Google"}
                   </button>
+                  <a
+                    href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
+                      pcQuery.trim() || "wallpaper gamer 4k",
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white/90 hover:bg-white/18"
+                  >
+                    <ExternalLink size={12} /> Abrir Google Imagens
+                  </a>
                   <input
                     ref={pcFileRef}
                     type="file"
@@ -7322,6 +10050,238 @@ function RoomShelf3DInner({
                   {pcSavingHd ? "Tratando em HD..." : "Aplicar na tela (HD)"}
                 </button>
               </div>
+              </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* MODAL DO CELULAR 3D NO CRIADO-MUDO: SPOTIFY & DEEZER (pra você e seus amigos no quarto ouvirem juntos!) */}
+        {phoneDialogOpen && (
+          <div
+            className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+            onClick={() => setPhoneDialogOpen(false)}
+          >
+            <div
+              className="max-h-[92%] w-full max-w-sm space-y-3 overflow-y-auto rounded-[2rem] border-4 border-[#272a38] bg-gradient-to-b from-[#131724] via-[#111320] to-[#0a0c14] p-4 text-white shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Notch estilo smartphone */}
+              <div className="mx-auto h-3 w-20 rounded-full bg-black/80 ring-1 ring-white/10" />
+
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-base font-extrabold text-emerald-300">
+                    <Smartphone size={16} /> Celular do Quarto
+                  </h3>
+                  <p className="text-[11px] text-white/60">
+                    {readOnly
+                      ? "Ouça no Spotify ou Deezer o que está tocando no quarto!"
+                      : "Conecte sua conta Spotify ou Deezer pra ouvir no quarto com seus amigos!"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPhoneDialogOpen(false)}
+                  className="rounded-full bg-white/10 p-1.5 text-white/70 hover:text-white"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              {readOnly ? (
+                room.bedsideMusic && activeBedsideEmbed ? (
+                  <div className="space-y-2.5">
+                    <div className="rounded-2xl bg-white/6 p-2.5 text-xs">
+                      <p className="font-extrabold text-emerald-300">
+                        <Music size={13} className="mr-1 inline" />
+                        {room.bedsideMusic.title || "Música do quarto"}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-white/60">
+                        Clique em ▶ no player abaixo pra ouvir junto (se estiver logado no{" "}
+                        {room.bedsideMusic.provider === "spotify" ? "Spotify" : "Deezer"}, toca completa!).
+                      </p>
+                    </div>
+                    <iframe
+                      src={activeBedsideEmbed.embedUrl}
+                      title="Música do Quarto"
+                      allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+                      className="w-full rounded-2xl border-0"
+                      style={{ height: room.bedsideMusic.provider === "spotify" ? 152 : 180 }}
+                    />
+                  </div>
+                ) : (
+                  <p className="rounded-2xl bg-white/6 p-4 text-center text-xs text-white/65">
+                    Nenhuma música tocando no celular do dono no momento.
+                  </p>
+                )
+              ) : (
+                <div className="space-y-3">
+                  {/* Seletor Spotify vs Deezer */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPhoneProviderTab("spotify");
+                        setPhoneError(null);
+                      }}
+                      className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                        phoneProviderTab === "spotify"
+                          ? "bg-[#1db954] text-[#04170a] shadow"
+                          : "bg-white/10 text-white/80 hover:bg-white/15"
+                      }`}
+                    >
+                      🎧 Spotify
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPhoneProviderTab("deezer");
+                        setPhoneError(null);
+                      }}
+                      className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                        phoneProviderTab === "deezer"
+                          ? "bg-purple-500 text-white shadow"
+                          : "bg-white/10 text-white/80 hover:bg-white/15"
+                      }`}
+                    >
+                      🎵 Deezer
+                    </button>
+                  </div>
+
+                  <div className="space-y-2 rounded-2xl bg-white/6 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-bold text-white/80">
+                        1. Abra sua conta {phoneProviderTab === "spotify" ? "Spotify" : "Deezer"} e copie o link da música ou playlist:
+                      </p>
+                    </div>
+                    <a
+                      href={
+                        phoneProviderTab === "spotify"
+                          ? "https://open.spotify.com/"
+                          : "https://www.deezer.com/"
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold ${
+                        phoneProviderTab === "spotify"
+                          ? "bg-[#1db954]/20 text-[#86efac] ring-1 ring-[#1db954]/50 hover:bg-[#1db954]/30"
+                          : "bg-purple-500/20 text-purple-200 ring-1 ring-purple-400/50 hover:bg-purple-500/30"
+                      }`}
+                    >
+                      <ExternalLink size={13} />
+                      Abrir minha conta {phoneProviderTab === "spotify" ? "Spotify" : "Deezer"}
+                    </a>
+
+                    <p className="pt-1 text-[11px] font-bold text-white/80">
+                      2. Cole o link da música, álbum ou playlist aqui:
+                    </p>
+                    <input
+                      type="url"
+                      value={phoneLinkInput}
+                      onChange={(e) => setPhoneLinkInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleApplyBedsideMusic();
+                      }}
+                      placeholder={
+                        phoneProviderTab === "spotify"
+                          ? "https://open.spotify.com/playlist/... ou /track/..."
+                          : "https://www.deezer.com/br/playlist/... ou /track/..."
+                      }
+                      className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                    />
+                    <input
+                      type="text"
+                      value={phoneTitleInput}
+                      onChange={(e) => setPhoneTitleInput(e.target.value)}
+                      placeholder="Nome exibido na telinha do celular (opcional)"
+                      className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-1.5 text-xs text-white outline-none focus:border-emerald-400"
+                    />
+                  </div>
+
+                  {/* Playlists prontas pra testar na hora */}
+                  <div className="space-y-1.5">
+                    <p className="text-[10.5px] font-bold text-white/60">
+                      Ou teste agora com 1 clique ({phoneProviderTab === "spotify" ? "Spotify" : "Deezer"}):
+                    </p>
+                    <div className="grid grid-cols-1 gap-1.5">
+                      {(phoneProviderTab === "spotify"
+                        ? [
+                            {
+                              title: "Lofi Beats · Gamer Chill",
+                              url: "https://open.spotify.com/playlist/37i9dQZF1DWWQRwui0ExPn",
+                            },
+                            {
+                              title: "Top Gaming Tracks",
+                              url: "https://open.spotify.com/playlist/37i9dQZF1DWTyiBJ6yEqeu",
+                            },
+                          ]
+                        : [
+                            {
+                              title: "Lo-Fi Chill Beats (Deezer)",
+                              url: "https://www.deezer.com/br/playlist/6546848244",
+                            },
+                            {
+                              title: "Gaming Hits (Deezer)",
+                              url: "https://www.deezer.com/br/playlist/1111142221",
+                            },
+                          ]
+                      ).map((pl) => (
+                        <button
+                          key={pl.url}
+                          type="button"
+                          onClick={() =>
+                            handleApplyBedsideMusic(phoneProviderTab, pl.url, pl.title)
+                          }
+                          className="flex items-center justify-between rounded-xl bg-white/8 px-3 py-2 text-left text-xs font-bold text-white/90 hover:bg-white/15"
+                        >
+                          <span className="flex items-center gap-1.5 truncate">
+                            <Music size={12} className="shrink-0 text-emerald-300" />
+                            <span className="truncate">{pl.title}</span>
+                          </span>
+                          <span className="text-[10px] font-extrabold text-emerald-300">Tocar</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {phoneError && (
+                    <p className="text-[11px] font-semibold text-amber-300">{phoneError}</p>
+                  )}
+
+                  <p className="text-[10px] leading-snug text-white/55">
+                    Dica: estando logado na sua conta Spotify ou Deezer no navegador, o player toca suas músicas completas e continua tocando no cantinho enquanto você e seus amigos andam pelo quarto!
+                  </p>
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    {room.bedsideMusic ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleStopBedsideMusic();
+                          setPhoneDialogOpen(false);
+                        }}
+                        className="rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white/80 hover:bg-rose-500/25"
+                      >
+                        Desligar
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleApplyBedsideMusic()}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold shadow ${
+                        phoneProviderTab === "spotify"
+                          ? "bg-[#1db954] text-[#04170a]"
+                          : "bg-purple-500 text-white"
+                      }`}
+                    >
+                      <Play size={13} /> Tocar no quarto!
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -7354,28 +10314,67 @@ function RoomShelf3DInner({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 px-5 pt-3">
+            <div className="grid grid-cols-2 gap-1.5 px-5 pt-3">
               <button
                 type="button"
                 onClick={() => setDrawerTab("collection")}
                 className={`rounded-xl py-2 text-xs font-extrabold transition ${
                   drawerTab === "collection"
-                    ? "bg-[#ffb627] text-[#141a38]"
-                    : "bg-[var(--surface-2)] text-[var(--dim)]"
+                    ? "bg-[#ffb627] text-[#141a38] shadow"
+                    : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
                 }`}
               >
-                Minha coleção ({games.length})
+                📦 Minha coleção ({games.length})
               </button>
               <button
                 type="button"
-                onClick={() => setDrawerTab("wishlist")}
+                onClick={() => {
+                  setDrawerTab("zerar");
+                  setWishError(null);
+                  setWishResults([]);
+                  setWishBackResults([]);
+                }}
                 className={`rounded-xl py-2 text-xs font-extrabold transition ${
-                  drawerTab === "wishlist"
-                    ? "bg-[#fb7185] text-[#141a38]"
-                    : "bg-[var(--surface-2)] text-[var(--dim)]"
+                  drawerTab === "zerar"
+                    ? "bg-[#fb7185] text-[#141a38] shadow"
+                    : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
                 }`}
               >
-                Quero zerar ({room.wishlist.length})
+                🎮 Quero zerar ({wishCounts.zerar})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerTab("assistir");
+                  setWishError(null);
+                  setWishResults([]);
+                  setWishBackResults([]);
+                  setWishFormat("auto");
+                }}
+                className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                  drawerTab === "assistir"
+                    ? "bg-[#38bdf8] text-[#0c1a2e] shadow"
+                    : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+                }`}
+              >
+                📺 Quero assistir ({wishCounts.assistir})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerTab("ler");
+                  setWishError(null);
+                  setWishResults([]);
+                  setWishBackResults([]);
+                  setWishExcerpt(null);
+                }}
+                className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                  drawerTab === "ler"
+                    ? "bg-[#34d399] text-[#0c1f16] shadow"
+                    : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+                }`}
+              >
+                📚 Quero ler ({wishCounts.ler})
               </button>
             </div>
 
@@ -7389,17 +10388,55 @@ function RoomShelf3DInner({
                   type="search"
                   value={drawerQuery}
                   onChange={(e) => setDrawerQuery(e.target.value)}
-                  placeholder="Filtrar jogos…"
+                  placeholder="Filtrar jogos, filmes, animes, séries ou doramas…"
                   className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] py-2 pr-3 pl-9 text-sm outline-none focus:border-[var(--accent)]"
                 />
               </label>
 
+              {drawerTab === "collection" && (
+                <div className="flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setDrawerMediaFilter("all")}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-extrabold transition ${
+                      drawerMediaFilter === "all"
+                        ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                        : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    Tudo ({games.length})
+                  </button>
+                  {MEDIA_NICHES.map((n) => {
+                    const c = games.filter((g) => (g.mediaType ?? "games") === n.key).length;
+                    if (c === 0 && n.key !== "games") return null;
+                    return (
+                      <button
+                        key={n.key}
+                        type="button"
+                        onClick={() => setDrawerMediaFilter(n.key)}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-extrabold transition ${
+                          drawerMediaFilter === n.key
+                            ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                            : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+                        }`}
+                      >
+                        {n.emoji} {n.label} ({c})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               {drawerTab === "collection" ? (
                 <ul className="space-y-2">
                   {filteredCollection.map((g) => {
+                    const existingPlacement = room.placements.find(
+                      (p) => p.source === "collection" && p.gameId === g.id,
+                    );
+                    const isInRoom = Boolean(existingPlacement);
                     const placedShelf = placedCollectionMap.get(g.id);
                     const cover = coverOf(g);
-                    const sb = sectionBadge(g.section);
+                    const sb = sectionBadge(g.section, g.mediaType);
                     return (
                       <li
                         key={g.id}
@@ -7424,27 +10461,53 @@ function RoomShelf3DInner({
                               {sb.label}
                             </span>
                             {g.platform && <span>{g.platform}</span>}
-                            {placedShelf != null && (
-                              <span className="text-emerald-400">· Já na P{placedShelf + 1}</span>
+                            {isInRoom && (
+                              <span className="font-bold text-emerald-400">
+                                {existingPlacement?.freePos
+                                  ? "· No quarto"
+                                  : placedShelf != null
+                                    ? `· Na P${placedShelf + 1}`
+                                    : "· No quarto"}
+                              </span>
                             )}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDrawerOpen(false);
-                            setPendingNew({
-                              source: "collection",
-                              gameId: g.id,
-                              title: g.title,
-                              preset: "spine",
-                            });
-                            setRoomToast(`Clica em qualquer ponto da madeira pra colocar “${g.title}”!`);
-                          }}
-                          className="shrink-0 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-extrabold text-[var(--on-accent)]"
-                        >
-                          Colocar
-                        </button>
+                        {isInRoom ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDrawerOpen(false);
+                              if (existingPlacement) {
+                                setInspectingUid(existingPlacement.uid);
+                                setHandCaseOpen(false);
+                                setHandMediaPulled(false);
+                              }
+                            }}
+                            title="Já está guardado no quarto! Clique pra pegar na mão"
+                            className="shrink-0 rounded-xl bg-emerald-500/20 px-3 py-1.5 text-xs font-extrabold text-emerald-300 ring-1 ring-emerald-400/60 transition hover:bg-emerald-500/30"
+                          >
+                            ✓ Guardado
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDrawerOpen(false);
+                              setPendingNew({
+                                source: "collection",
+                                gameId: g.id,
+                                title: g.title,
+                                preset: "spine",
+                              });
+                              setRoomToast(
+                                `Clica em qualquer ponto da madeira pra colocar “${g.title}”!`,
+                              );
+                            }}
+                            className="shrink-0 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-extrabold text-[var(--on-accent)]"
+                          >
+                            Colocar
+                          </button>
+                        )}
                       </li>
                     );
                   })}
@@ -7452,36 +10515,147 @@ function RoomShelf3DInner({
               ) : (
                 <div className="space-y-4">
                   <div className="space-y-2.5 rounded-2xl bg-[var(--surface-2)]/80 p-3.5 ring-1 ring-[var(--border)]/50">
-                    <p className="flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-[#fb7185] uppercase">
-                      <Sparkles size={14} /> Novo jogo que quero zerar
+                    <p
+                      className={`flex items-center gap-1.5 text-xs font-extrabold tracking-wide uppercase ${
+                        drawerTab === "assistir"
+                          ? "text-[#38bdf8]"
+                          : drawerTab === "ler"
+                            ? "text-[#34d399]"
+                            : "text-[#fb7185]"
+                      }`}
+                    >
+                      <Sparkles size={14} />
+                      {drawerTab === "assistir"
+                        ? "Novo filme, anime, série ou dorama pra assistir"
+                        : drawerTab === "ler"
+                          ? "Novo livro, mangá ou HQ pra ler"
+                          : "Novo jogo que quero zerar"}
                     </p>
+
+                    {drawerTab === "assistir" && (
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            ["filmes", "🎬 Filme"],
+                            ["animes", "🍥 Anime"],
+                            ["series", "📺 Série"],
+                            ["doramas", "🌸 Dorama"],
+                          ] as const
+                        ).map(([k, lbl]) => (
+                          <button
+                            key={k}
+                            type="button"
+                            onClick={() => {
+                              setWishWatchSub(k);
+                              setWishFormat("auto");
+                            }}
+                            className={`rounded-xl py-1.5 text-[11px] font-extrabold transition ${
+                              wishWatchSub === k
+                                ? "bg-[#38bdf8] text-[#0c1a2e]"
+                                : "bg-[var(--surface)] text-[var(--dim)]"
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {drawerTab === "ler" && (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            ["livro", "📖 Livro"],
+                            ["manga", "🍥 Mangá"],
+                            ["hq", "💥 HQ"],
+                          ] as const
+                        ).map(([k, lbl]) => (
+                          <button
+                            key={k}
+                            type="button"
+                            onClick={() => {
+                              setWishReadSub(k);
+                              if (k === "livro") setWishIssueNumber("");
+                            }}
+                            className={`rounded-xl py-1.5 text-xs font-extrabold transition ${
+                              wishReadSub === k
+                                ? "bg-[#34d399] text-[#0c1f16]"
+                                : "bg-[var(--surface)] text-[var(--dim)]"
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
                     <input
                       type="text"
                       value={wishTitle}
                       onChange={(e) => setWishTitle(e.target.value)}
-                      placeholder="Nome do jogo (ex.: Chrono Trigger, Silent Hill 2…)"
+                      placeholder={
+                        drawerTab === "assistir"
+                          ? "Nome (ex.: Attack on Titan, Breaking Bad, Round 6…)"
+                          : drawerTab === "ler"
+                            ? "Nome (ex.: One Piece, Berserk, Batman Absoluto, Duna…)"
+                            : "Nome do jogo (ex.: Chrono Trigger, Silent Hill 2…)"
+                      }
                       className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm outline-none focus:border-[#fb7185]"
                     />
+
+                    {drawerTab === "ler" && (wishReadSub === "manga" || wishReadSub === "hq") && (
+                      <input
+                        type="text"
+                        value={wishIssueNumber}
+                        onChange={(e) => setWishIssueNumber(e.target.value)}
+                        placeholder={
+                          wishReadSub === "manga"
+                            ? "Nº do Volume (opcional — ex.: 64)"
+                            : "Nº da Edição (opcional — ex.: 1)"
+                        }
+                        className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs outline-none focus:border-[#34d399]"
+                      />
+                    )}
+
                     <div className="grid grid-cols-2 gap-2">
                       <input
                         type="text"
                         value={wishPlatform}
                         onChange={(e) => setWishPlatform(e.target.value)}
-                        placeholder="Console (ex.: SNES, PS2, Switch 2)"
+                        placeholder={
+                          drawerTab === "assistir"
+                            ? "Streaming (ex.: Crunchyroll, Netflix…)"
+                            : drawerTab === "ler"
+                              ? "Autor / Editora (opcional)"
+                              : "Console (ex.: SNES, PS2, Switch 2)"
+                        }
                         className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs outline-none focus:border-[#fb7185]"
                       />
-                      <select
-                        value={wishFormat}
-                        onChange={(e) => setWishFormat(e.target.value as BoxFormatKey | "auto")}
-                        className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-xs outline-none focus:border-[#fb7185]"
-                      >
-                        <option value="auto">Caixinha automática</option>
-                        {BOX_FORMATS.map((f) => (
-                          <option key={f.key} value={f.key}>
-                            {f.label}
-                          </option>
-                        ))}
-                      </select>
+                      {drawerTab === "ler" ? (
+                        <div className="flex items-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-xs font-bold text-emerald-300">
+                          Modelo 3D: {boxFormatSpec(wishReadSub).label.split(" ")[0]}
+                        </div>
+                      ) : drawerTab === "assistir" && wishWatchSub !== "filmes" ? (
+                        <div className="flex items-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-xs font-bold text-sky-300">
+                          Modelo 3D: Blu-ray
+                        </div>
+                      ) : (
+                        <select
+                          value={wishFormat}
+                          onChange={(e) => setWishFormat(e.target.value as BoxFormatKey | "auto")}
+                          className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-xs outline-none focus:border-[#fb7185]"
+                        >
+                          <option value="auto">Caixinha automática</option>
+                          {(drawerTab === "assistir"
+                            ? VIDEO_BOX_FORMAT_KEYS.map((k) => boxFormatSpec(k))
+                            : BOX_FORMATS
+                          ).map((f) => (
+                            <option key={f.key} value={f.key}>
+                              {f.label}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -7492,7 +10666,11 @@ function RoomShelf3DInner({
                         className="inline-flex items-center gap-1 rounded-xl bg-[#ffb627] px-3 py-1.5 text-xs font-extrabold text-[#141a38] disabled:opacity-60"
                       >
                         <Search size={13} />
-                        {wishSearching ? "Pesquisando IA..." : "Buscar capa, contracapa e disco (IA)"}
+                        {wishSearching
+                          ? "Pesquisando IA..."
+                          : drawerTab === "zerar"
+                            ? "Buscar capa, contracapa e disco (IA)"
+                            : "Buscar capa e contracapa (IA)"}
                       </button>
                       <input
                         ref={wishFileRef}
@@ -7641,7 +10819,8 @@ function RoomShelf3DInner({
                       />
                     </div>
 
-                    {/* Seção Mídia / Discos (PS1 1 CD vs multi-CD · PS2 1 DVD vs 2 DVDs · imagem do disco) */}
+                    {/* Seção Mídia / Discos (somente para Quero zerar — jogos!) */}
+                    {drawerTab === "zerar" && (
                     <div className="space-y-2 rounded-xl bg-[var(--surface)]/70 p-2.5 ring-1 ring-[var(--border)]/50">
                       <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <p className="flex items-center gap-1 text-[11px] font-extrabold text-[var(--text)]">
@@ -7719,6 +10898,7 @@ function RoomShelf3DInner({
                         </button>
                       </div>
                     </div>
+                    )}
 
                     {wishError && (
                       <p className="text-xs font-semibold text-rose-400">{wishError}</p>
@@ -7727,15 +10907,28 @@ function RoomShelf3DInner({
                     <button
                       type="button"
                       onClick={() => void handleCreateWishlistGame()}
-                      className="w-full rounded-xl bg-[#fb7185] py-2 text-xs font-extrabold text-[#141a38] shadow"
+                      className={`w-full rounded-xl py-2 text-xs font-extrabold shadow ${
+                        drawerTab === "assistir"
+                          ? "bg-[#38bdf8] text-[#0c1a2e]"
+                          : drawerTab === "ler"
+                            ? "bg-[#34d399] text-[#0c1f16]"
+                            : "bg-[#fb7185] text-[#141a38]"
+                      }`}
                     >
-                      Salvar em “Quero zerar” e colocar na estante
+                      {drawerTab === "assistir"
+                        ? "Salvar em “Quero assistir” e colocar na estante"
+                        : drawerTab === "ler"
+                          ? "Salvar em “Quero ler” e colocar na estante"
+                          : "Salvar em “Quero zerar” e colocar na estante"}
                     </button>
                   </div>
 
                   {filteredWishlist.length > 0 ? (
                     <ul className="space-y-2">
                       {filteredWishlist.map((w) => {
+                        const existingWishPl = room.placements.find(
+                          (p) => p.source === "wishlist" && p.wishlistId === w.id,
+                        );
                         const placedShelf = placedWishlistMap.get(w.id);
                         return (
                           <li
@@ -7755,25 +10948,54 @@ function RoomShelf3DInner({
                               <p className="truncate text-sm font-bold">{w.title}</p>
                               <p className="text-[11px] text-[var(--dim)]">
                                 {w.platform || boxFormatSpec(w.boxFormat).label}
-                                {placedShelf != null ? ` · Na P${placedShelf + 1}` : ""}
+                                {existingWishPl
+                                  ? existingWishPl.freePos
+                                    ? " · No quarto"
+                                    : placedShelf != null
+                                      ? ` · Na P${placedShelf + 1}`
+                                      : " · No quarto"
+                                  : ""}
                               </p>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDrawerOpen(false);
-                                setPendingNew({
-                                  source: "wishlist",
-                                  wishlistId: w.id,
-                                  title: w.title,
-                                  preset: "angled",
-                                });
-                                setRoomToast(`Clica em qualquer ponto da madeira pra colocar “${w.title}”!`);
-                              }}
-                              className="rounded-xl bg-[#fb7185] px-2.5 py-1.5 text-xs font-extrabold text-[#141a38]"
-                            >
-                              Colocar
-                            </button>
+                            {existingWishPl ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDrawerOpen(false);
+                                  setInspectingUid(existingWishPl.uid);
+                                  setHandCaseOpen(false);
+                                  setHandMediaPulled(false);
+                                }}
+                                className="rounded-xl bg-emerald-500/20 px-2.5 py-1.5 text-xs font-extrabold text-emerald-300 ring-1 ring-emerald-400/60 hover:bg-emerald-500/30"
+                              >
+                                ✓ Guardado
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDrawerOpen(false);
+                                  setPendingNew({
+                                    source: "wishlist",
+                                    wishlistId: w.id,
+                                    title: w.title,
+                                    preset: "angled",
+                                  });
+                                  setRoomToast(
+                                    `Clica em qualquer ponto da madeira pra colocar “${w.title}”!`,
+                                  );
+                                }}
+                                className={`rounded-xl px-2.5 py-1.5 text-xs font-extrabold ${
+                                  drawerTab === "assistir"
+                                    ? "bg-[#38bdf8] text-[#0c1a2e]"
+                                    : drawerTab === "ler"
+                                      ? "bg-[#34d399] text-[#0c1f16]"
+                                      : "bg-[#fb7185] text-[#141a38]"
+                                }`}
+                              >
+                                Colocar
+                              </button>
+                            )}
                             <button
                               type="button"
                               aria-label={`Excluir ${w.title}`}
@@ -7788,7 +11010,11 @@ function RoomShelf3DInner({
                     </ul>
                   ) : (
                     <p className="text-center text-xs text-[var(--dim)]">
-                      Nenhum jogo em “Quero zerar” ainda. Adiciona acima pra guardar a caixinha 3D na estante!
+                      {drawerTab === "assistir"
+                        ? "Nenhum título em “Quero assistir” ainda. Adiciona acima pra colocar o Blu-ray 3D na estante!"
+                        : drawerTab === "ler"
+                          ? "Nenhum título em “Quero ler” ainda. Adiciona acima pra guardar seu livro, mangá ou HQ 3D na estante!"
+                          : "Nenhum jogo em “Quero zerar” ainda. Adiciona acima pra guardar a caixinha 3D na estante!"}
                     </p>
                   )}
                 </div>

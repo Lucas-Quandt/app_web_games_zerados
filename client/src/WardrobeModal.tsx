@@ -22,6 +22,11 @@ import {
 import { api } from "./api";
 import { fileToArtJpeg } from "./artClient";
 import { BOTTOM_DESIGNS, SHIRT_DESIGNS } from "./roomFurniture3d";
+import {
+  BOOKCASE_COLOR_SWATCHES,
+  BOOKCASE_STYLES,
+  type BookcaseStyleKey,
+} from "./roomShelfStore";
 import type {
   FriendEntry,
   PantsStyle,
@@ -212,6 +217,9 @@ export function WardrobeModal({
   profile,
   friends = [],
   unclaimedClothingGiftsCount = 0,
+  wardrobeStyle = "dark-walnut",
+  wardrobeColor = null,
+  onChangeWardrobeAppearance,
   onClose,
   onSaved,
   onMoveWardrobe,
@@ -221,13 +229,19 @@ export function WardrobeModal({
   profile: UserProfile;
   friends?: FriendEntry[];
   unclaimedClothingGiftsCount?: number;
+  wardrobeStyle?: BookcaseStyleKey;
+  wardrobeColor?: string | null;
+  onChangeWardrobeAppearance?: (next: {
+    style: BookcaseStyleKey;
+    color: string | null;
+  }) => void;
   onClose: () => void;
   onSaved: (next: UserProfile, toastMsg?: string) => void;
   onMoveWardrobe?: () => void;
   onLookInMirror?: () => void;
   onGoToDoorGift?: () => void;
 }) {
-  const [garmentTab, setGarmentTab] = useState<"shirt" | "calca" | "bermuda">("shirt");
+  const [garmentTab, setGarmentTab] = useState<"shirt" | "calca" | "bermuda" | "furniture">("shirt");
 
   // Estado do criador de Camisas
   const [shirtColor, setShirtColor] = useState(profile.shirtColor || profile.avatarColor || "#38bdf8");
@@ -704,7 +718,7 @@ export function WardrobeModal({
 
       await api.sendClothingGift({
         recipientUserId: giftRecipientId,
-        itemKind: garmentTab,
+        itemKind: garmentTab === "calca" || garmentTab === "bermuda" ? garmentTab : "shirt",
         itemName: autoName,
         color: activeColor,
         design: useCustom ? "custom" : activeDesign,
@@ -742,11 +756,17 @@ export function WardrobeModal({
 
   return (
     <div
-      className="absolute inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-4"
-      onClick={onClose}
+      className={`absolute inset-0 z-50 flex items-center p-3 sm:p-4 ${
+        garmentTab === "furniture"
+          ? "pointer-events-none justify-end bg-transparent"
+          : "justify-center bg-black/65"
+      }`}
+      onClick={garmentTab === "furniture" ? undefined : onClose}
     >
       <div
-        className="max-h-[94%] w-full max-w-lg space-y-3 overflow-y-auto rounded-3xl bg-[#161425] p-4 text-white shadow-2xl ring-1 ring-amber-400/45"
+        className={`pointer-events-auto max-h-[94%] w-full space-y-3 overflow-y-auto rounded-3xl bg-[#161425]/96 p-4 text-white shadow-2xl ring-1 ring-amber-400/45 ${
+          garmentTab === "furniture" ? "max-w-sm" : "max-w-lg"
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-2">
@@ -791,13 +811,14 @@ export function WardrobeModal({
           </div>
         )}
 
-        {/* ABAS PRINCIPAIS: CAMISAS · CALÇAS · BERMUDAS */}
-        <div className="grid grid-cols-3 gap-1.5">
+        {/* ABAS PRINCIPAIS: CAMISAS · CALÇAS · BERMUDAS · ESTILO DO ARMÁRIO */}
+        <div className="grid grid-cols-4 gap-1.5">
           {(
             [
               ["shirt", "👕 Camisas"],
               ["calca", "👖 Calças"],
               ["bermuda", "🩳 Bermudas"],
+              ["furniture", "🎨 Armário"],
             ] as const
           ).map(([k, lbl]) => (
             <button
@@ -809,9 +830,11 @@ export function WardrobeModal({
                 setGiftingSavedItem(null);
                 setErr(null);
               }}
-              className={`rounded-xl py-2 text-xs font-extrabold transition ${
+              className={`rounded-xl py-2 text-[11px] font-extrabold transition ${
                 garmentTab === k
-                  ? "bg-[#ffb627] text-[#141a38] shadow"
+                  ? k === "furniture"
+                    ? "bg-sky-400 text-[#0c1424] shadow"
+                    : "bg-[#ffb627] text-[#141a38] shadow"
                   : "bg-white/10 text-white/80 hover:bg-white/15"
               }`}
             >
@@ -819,6 +842,118 @@ export function WardrobeModal({
             </button>
           ))}
         </div>
+
+        {garmentTab === "furniture" ? (
+          <div className="space-y-3 rounded-2xl bg-black/30 p-3 ring-1 ring-sky-400/30">
+            <div>
+              <p className="text-xs font-extrabold text-sky-300">
+                Estilo e cor do Guarda-Roupas 3D
+              </p>
+              <p className="text-[10.5px] text-white/60">
+                Veja o guarda-roupas mudando ao vivo no quarto sem embaçar o fundo!
+              </p>
+            </div>
+
+            <div>
+              <p className="mb-1.5 text-[11px] font-bold text-white/75">Estilo do móvel:</p>
+              <div className="grid grid-cols-2 gap-1.5">
+                {BOOKCASE_STYLES.map((st) => {
+                  const active = wardrobeStyle === st.key && !wardrobeColor;
+                  return (
+                    <button
+                      key={st.key}
+                      type="button"
+                      onClick={() =>
+                        onChangeWardrobeAppearance?.({ style: st.key, color: null })
+                      }
+                      className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                        active
+                          ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                          : "bg-white/8 text-white/85 hover:bg-white/15"
+                      }`}
+                    >
+                      <span
+                        className="h-4 w-4 shrink-0 rounded-full ring-1 ring-white/30"
+                        style={{ backgroundColor: st.swatch }}
+                      />
+                      <span className="truncate">{st.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1.5 flex items-center justify-between">
+                <p className="text-[11px] font-bold text-white/75">Cor personalizada:</p>
+                {wardrobeColor && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeWardrobeAppearance?.({ style: wardrobeStyle, color: null })
+                    }
+                    className="text-[10.5px] font-bold text-sky-300 hover:underline"
+                  >
+                    Voltar pra cor do estilo
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-6 gap-1.5">
+                {BOOKCASE_COLOR_SWATCHES.filter((sw): sw is { label: string; color: string } =>
+                  Boolean(sw.color),
+                ).map((sw) => {
+                  const active =
+                    Boolean(wardrobeColor) &&
+                    wardrobeColor?.toLowerCase() === sw.color.toLowerCase();
+                  return (
+                    <button
+                      key={sw.color}
+                      type="button"
+                      title={sw.label}
+                      onClick={() =>
+                        onChangeWardrobeAppearance?.({ style: wardrobeStyle, color: sw.color })
+                      }
+                      className={`h-8 w-full rounded-xl transition ${
+                        active
+                          ? "scale-105 ring-2 ring-[#ffb627] ring-offset-2 ring-offset-[#161425]"
+                          : "ring-1 ring-white/25 hover:scale-105"
+                      }`}
+                      style={{ backgroundColor: sw.color }}
+                    />
+                  );
+                })}
+              </div>
+              <label className="mt-2 flex items-center justify-between rounded-xl bg-white/8 px-3 py-2 text-xs font-bold">
+                <span className="text-white/85">Cor livre:</span>
+                <input
+                  type="color"
+                  value={wardrobeColor ?? "#3a2314"}
+                  onChange={(e) =>
+                    onChangeWardrobeAppearance?.({
+                      style: wardrobeStyle,
+                      color: e.target.value,
+                    })
+                  }
+                  className="h-7 w-10 cursor-pointer rounded border border-white/25 bg-transparent"
+                />
+              </label>
+            </div>
+
+            {onMoveWardrobe && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onMoveWardrobe();
+                }}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-white/10 py-2 text-xs font-bold text-white/90 hover:bg-white/18"
+              >
+                <Move size={13} /> Mover guarda-roupas de lugar no quarto
+              </button>
+            )}
+          </div>
+        ) : (
+        <>
 
         {/* GALERIA DE PEÇAS SALVAS (fotinhas prontas + presentes protegidos contra edição!) */}
         <div className="rounded-2xl bg-black/30 p-2.5 ring-1 ring-white/10">
@@ -1476,6 +1611,8 @@ export function WardrobeModal({
             {isShirt ? "👕 Salvar & Vestir!" : garmentTab === "bermuda" ? "🩳 Salvar & Vestir!" : "👖 Salvar & Vestir!"}
           </button>
         </div>
+        </>
+        )}
       </div>
     </div>
   );

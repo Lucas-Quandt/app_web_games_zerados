@@ -3,7 +3,7 @@
 // - No perfil de um amigo: se o dono NÃO estiver lá dentro, entra direto; se o dono ESTIVER lá dentro, obriga tocar a campainha e esperar ele abrir a porta!
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Bell, DoorOpen, Gift, Loader2, Users } from "lucide-react";
+import { ArrowLeft, Bell, DoorOpen, Gift, Loader2, Lock, UserPlus, Users } from "lucide-react";
 import { RoomDoorLobbyClient } from "./roomMultiplayer";
 import { ProfileAvatar } from "./SocialModals";
 import type { UserProfile } from "./supabaseApi";
@@ -13,6 +13,9 @@ export function RoomDoorScreen({
   roomOwnerProfile,
   myProfile,
   readOnly,
+  isFriend = true,
+  friendRequestPending = false,
+  onSendFriendRequest,
   unopenedGiftsCount = 0,
   onEnterRoom,
   onExitVisit,
@@ -21,6 +24,9 @@ export function RoomDoorScreen({
   roomOwnerProfile: UserProfile | null;
   myProfile: UserProfile | null;
   readOnly: boolean;
+  isFriend?: boolean;
+  friendRequestPending?: boolean;
+  onSendFriendRequest?: () => Promise<void> | void;
   unopenedGiftsCount?: number;
   onEnterRoom: (viaDoorway: boolean) => void;
   onExitVisit?: () => void;
@@ -32,10 +38,11 @@ export function RoomDoorScreen({
   const [ringCount, setRingCount] = useState(0);
   const [ringCooldown, setRingCooldown] = useState(false);
   const [openingAnim, setOpeningAnim] = useState(false);
+  const [sendingFriendReq, setSendingFriendReq] = useState(false);
 
   // No perfil de um amigo, escuta em tempo real se o dono está dentro do quarto agora!
   useEffect(() => {
-    if (!readOnly || !roomOwnerUserId || !myProfile) return;
+    if (!readOnly || !isFriend || !roomOwnerUserId || !myProfile) return;
     const lobby = new RoomDoorLobbyClient(
       roomOwnerUserId,
       {
@@ -137,6 +144,14 @@ export function RoomDoorScreen({
                 )}
               </div>
 
+              {/* Aviso de porta trancada para não-amigos */}
+              {readOnly && !isFriend && (
+                <div className="w-full rounded-xl bg-rose-950/90 px-2 py-2 text-center text-[10.5px] font-extrabold text-rose-200 shadow-lg ring-1 ring-rose-400/50">
+                  <Lock size={14} className="mx-auto mb-0.5 text-rose-300" />
+                  Acesso restrito a amigos
+                </div>
+              )}
+
               {/* Aviso de PRESENTE atrás da porta (somente pro dono!) */}
               {!readOnly && unopenedGiftsCount > 0 && (
                 <div className="w-full animate-pulse rounded-xl bg-red-600/90 px-2 py-1.5 text-center text-[10.5px] font-extrabold text-[#fef08a] shadow-lg ring-2 ring-[#fbbf24]">
@@ -162,9 +177,40 @@ export function RoomDoorScreen({
           <div className="h-3 w-[250px] rounded-b-lg bg-[#2a170c] shadow-lg sm:w-[270px]" />
         </div>
 
-        {/* Botão principal: Abrir porta (próprio / amigo ausente) OU Tocar Campainha (dono dentro!) */}
+        {/* Botão principal: Trancado (não-amigo) OU Abrir porta OU Tocar Campainha */}
         <div className="mt-6 flex flex-col items-center gap-2.5 text-center">
-          {!readOnly ? (
+          {readOnly && !isFriend ? (
+            <>
+              <div className="inline-flex items-center gap-2 rounded-full bg-rose-500/20 px-5 py-2.5 text-xs font-extrabold text-rose-200 ring-1 ring-rose-400/45">
+                <Lock size={15} /> Somente amigos podem entrar no Quarto 3D de {ownerName}
+              </div>
+              <p className="max-w-sm text-xs text-white/65">
+                Você pode ver o perfil e a coleção de {ownerUser || ownerName}, mas para entrar no Quarto 3D dele vocês precisam ser amigos.
+              </p>
+              {onSendFriendRequest && (
+                <button
+                  type="button"
+                  disabled={friendRequestPending || sendingFriendReq}
+                  onClick={async () => {
+                    setSendingFriendReq(true);
+                    try {
+                      await onSendFriendRequest();
+                    } finally {
+                      setSendingFriendReq(false);
+                    }
+                  }}
+                  className="mt-1 inline-flex items-center gap-2 rounded-full bg-[#ffb627] px-6 py-2.5 text-xs font-extrabold text-[#141a38] shadow-xl transition hover:scale-[1.03] disabled:opacity-60"
+                >
+                  <UserPlus size={15} />
+                  {friendRequestPending
+                    ? "Pedido de amizade enviado · Aguardando aceitar"
+                    : sendingFriendReq
+                      ? "Enviando pedido..."
+                      : "Adicionar como amigo"}
+                </button>
+              )}
+            </>
+          ) : !readOnly ? (
             <>
               <button
                 type="button"

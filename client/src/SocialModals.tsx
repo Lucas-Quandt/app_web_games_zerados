@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { fileToArtJpeg } from "./artClient";
+import type { GlobalOnlinePeer } from "./roomMultiplayer";
 import {
   AVATAR_COLORS,
   AVATAR_GENDERS,
@@ -496,6 +497,7 @@ export function FriendsSocialModal({
   incoming,
   outgoing,
   invites,
+  onlineUsers,
   initialTab = "friends",
   onClose,
   onRefresh,
@@ -509,6 +511,7 @@ export function FriendsSocialModal({
   incoming: FriendEntry[];
   outgoing: FriendEntry[];
   invites: RoomInviteEntry[];
+  onlineUsers?: Map<string, GlobalOnlinePeer>;
   initialTab?: "friends" | "requests" | "search";
   onClose: () => void;
   onRefresh: () => void;
@@ -718,18 +721,71 @@ export function FriendsSocialModal({
                   </button>
                 </div>
               ) : (
-                friends.map((entry) => (
+                [...friends]
+                  .sort((a, b) => {
+                    const oa = onlineUsers?.get(a.profile.userId);
+                    const ob = onlineUsers?.get(b.profile.userId);
+                    const sa = oa ? (oa.status === "in_own_room" ? 2 : 1) : 0;
+                    const sb = ob ? (ob.status === "in_own_room" ? 2 : 1) : 0;
+                    return sb - sa;
+                  })
+                  .map((entry) => {
+                    const online = onlineUsers?.get(entry.profile.userId);
+                    const isInOwnRoom = online?.status === "in_own_room";
+                    const isOnline = Boolean(online);
+                    return (
                   <div
                     key={entry.friendshipId}
-                    className="rounded-2xl bg-white/6 p-3 ring-1 ring-white/10"
+                    className={`rounded-2xl p-3 ring-1 ${
+                      isInOwnRoom
+                        ? "bg-purple-500/12 ring-purple-400/45"
+                        : isOnline
+                          ? "bg-emerald-500/8 ring-emerald-400/30"
+                          : "bg-white/6 ring-white/10"
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2.5">
-                        <ProfileAvatar profile={entry.profile} size="md" />
+                        <div className="relative shrink-0">
+                          <ProfileAvatar profile={entry.profile} size="md" />
+                          <span
+                            title={
+                              isInOwnRoom
+                                ? "Online no Quarto 3D agora!"
+                                : isOnline
+                                  ? "Online na aplicação"
+                                  : "Offline"
+                            }
+                            className={`absolute -right-0.5 -bottom-0.5 h-3.5 w-3.5 rounded-full ring-2 ring-[#15182c] ${
+                              isInOwnRoom
+                                ? "animate-pulse bg-purple-400"
+                                : isOnline
+                                  ? "bg-emerald-400"
+                                  : "bg-slate-500"
+                            }`}
+                          />
+                        </div>
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-extrabold">
-                            {entry.profile.displayName}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="truncate text-sm font-extrabold">
+                              {entry.profile.displayName}
+                            </p>
+                            {isInOwnRoom ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-purple-500/25 px-2 py-0.5 text-[10px] font-extrabold text-purple-200 ring-1 ring-purple-400/45">
+                                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-purple-300" />
+                                No Quarto 3D agora!
+                              </span>
+                            ) : isOnline ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300 ring-1 ring-emerald-400/40">
+                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                                Online
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-semibold text-white/40">
+                                Offline
+                              </span>
+                            )}
+                          </div>
                           <p className="truncate text-xs text-white/60">
                             @{entry.profile.username}
                           </p>
@@ -765,7 +821,7 @@ export function FriendsSocialModal({
                         }}
                         className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-3 py-1.5 text-[11px] font-extrabold text-[#141a38]"
                       >
-                        <BookOpen size={12} /> Entrar no Quarto 3D
+                        <BookOpen size={12} /> {isInOwnRoom ? "Tocar campainha no Quarto 3D" : "Entrar no Quarto 3D"}
                       </button>
                       <button
                         type="button"
@@ -777,7 +833,8 @@ export function FriendsSocialModal({
                       </button>
                     </div>
                   </div>
-                ))
+                    );
+                  })
               )}
             </>
           )}
@@ -970,24 +1027,36 @@ export function FriendsSocialModal({
                           <p className="truncate text-[11px] text-white/60">@{prof.username}</p>
                         </div>
                       </div>
-                      {isFriend ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
-                          <UserCheck size={12} /> Amigo
-                        </span>
-                      ) : isPending ? (
-                        <span className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/65">
-                          Pendente
-                        </span>
-                      ) : (
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <button
                           type="button"
-                          disabled={busyId === prof.userId}
-                          onClick={() => void handleSendRequest(prof)}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-3 py-1.5 text-[11px] font-extrabold text-[#141a38]"
+                          onClick={() => {
+                            onClose();
+                            onVisitProfile(prof);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-white/20"
                         >
-                          <UserPlus size={12} /> Adicionar
+                          <Eye size={12} /> Ver perfil
                         </button>
-                      )}
+                        {isFriend ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
+                            <UserCheck size={12} /> Amigo
+                          </span>
+                        ) : isPending ? (
+                          <span className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/65">
+                            Pendente
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyId === prof.userId}
+                            onClick={() => void handleSendRequest(prof)}
+                            className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-3 py-1.5 text-[11px] font-extrabold text-[#141a38]"
+                          >
+                            <UserPlus size={12} /> Adicionar
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}

@@ -155,7 +155,14 @@ function obbOverlap2D(
   return true;
 }
 
-export type MovableFurnitureId = "bed" | "nightstand" | "desk" | "chair" | "wardrobe" | "mirror";
+export type MovableFurnitureId =
+  | "bed"
+  | "nightstand"
+  | "desk"
+  | "chair"
+  | "wardrobe"
+  | "mirror"
+  | "rug";
 
 export interface FurnitureTransform {
   x: number;
@@ -216,6 +223,13 @@ export const FURNITURE_SPECS: Record<MovableFurnitureId, FurnitureSpec> = {
     hd: 0.14,
     defaultPos: { x: 0.85, z: 5.92, rotY: Math.PI },
   },
+  rug: {
+    id: "rug",
+    label: "Tapete fofinho",
+    hw: 1.78,
+    hd: 1.18,
+    defaultPos: { x: 0, z: 1.95, rotY: 0 },
+  },
 };
 
 export function createDefaultFurnitureLayout(): RoomFurnitureLayout {
@@ -226,6 +240,7 @@ export function createDefaultFurnitureLayout(): RoomFurnitureLayout {
     chair: { ...FURNITURE_SPECS.chair.defaultPos },
     wardrobe: { ...FURNITURE_SPECS.wardrobe.defaultPos },
     mirror: { ...FURNITURE_SPECS.mirror.defaultPos },
+    rug: { ...FURNITURE_SPECS.rug.defaultPos },
   };
 }
 
@@ -264,6 +279,11 @@ export function checkRoomItemCollision(
     if (pt.x < -5.58 || pt.x > 5.58 || pt.z < -0.27 || pt.z > 6.14) {
       return { blocked: true, reason: "Fora dos limites das paredes do quarto" };
     }
+  }
+
+  // O tapete fica rente ao chão, então pode ficar em qualquer parte livre ou sob móveis!
+  if (candidate.kind === "furniture" && candidate.furnitureId === "rug") {
+    return { blocked: false };
   }
 
   const candBox = { x: candidate.x, z: candidate.z, hw, hd, rotY: candidate.rotY };
@@ -378,8 +398,11 @@ export interface RoomPlacement {
   wishlistId?: string;
 }
 
+export type WishlistKind = "zerar" | "assistir" | "ler";
+
 export interface WishlistGame {
   id: string;
+  wishKind?: WishlistKind;
   title: string;
   platform: string;
   boxFormat: BoxFormatKey;
@@ -388,6 +411,7 @@ export interface WishlistGame {
   discCount?: number;
   discLabels?: string[];
   discArtUrls?: string[];
+  readingExcerpt?: string | null;
   notes: string;
   createdAt: string;
 }
@@ -433,7 +457,16 @@ export interface ShelfDivider {
   style: DividerStyle;
 }
 
-export type RoomWallId = "back" | "front" | "left" | "right" | "door";
+export type RoomWallId =
+  | "back"
+  | "front"
+  | "left"
+  | "right"
+  | "door"
+  | "corridor-north"
+  | "corridor-south"
+  | "corridor-left"
+  | "corridor-right";
 export type PosterSizeKey = "small" | "medium" | "large" | "wide";
 
 export interface WallPoster {
@@ -446,6 +479,9 @@ export interface WallPoster {
   title: string;
   imageUrl: string | null;
   size: PosterSizeKey;
+  /** Largura/altura livres em metros quando o usuário estica o pôster/quadro na parede! */
+  customW?: number;
+  customH?: number;
   framed: boolean;
   lit: boolean;
   lightColor: string;
@@ -457,6 +493,112 @@ export const POSTER_SIZES: Record<PosterSizeKey, { label: string; w: number; h: 
   large: { label: "Grande", w: 1.16, h: 1.58 },
   wide: { label: "Paisagem", w: 1.48, h: 0.86 },
 };
+
+export function getPosterDimensions(poster: Pick<WallPoster, "size" | "wall" | "customW" | "customH">): {
+  w: number;
+  h: number;
+  doorFit: number;
+} {
+  const base = POSTER_SIZES[poster.size] ?? POSTER_SIZES.medium;
+  const rawW =
+    typeof poster.customW === "number" && Number.isFinite(poster.customW)
+      ? Math.max(0.32, Math.min(2.6, poster.customW))
+      : base.w;
+  const rawH =
+    typeof poster.customH === "number" && Number.isFinite(poster.customH)
+      ? Math.max(0.32, Math.min(2.05, poster.customH))
+      : base.h;
+  if (poster.wall === "door") {
+    const fitW = rawW > 0.74 ? 0.74 / rawW : 1;
+    const fitH = rawH > 1.72 ? 1.72 / rawH : 1;
+    const doorFit = Math.min(fitW, fitH);
+    return { w: rawW * doorFit, h: rawH * doorFit, doorFit };
+  }
+  return { w: rawW, h: rawH, doorFit: 1 };
+}
+
+export type MusicProvider = "spotify" | "deezer";
+
+export interface BedsideMusicState {
+  provider: MusicProvider;
+  url: string;
+  title: string;
+  playing: boolean;
+  volume: number;
+}
+
+export function parseYouTubeVideoId(input: string): string | null {
+  const raw = input.trim();
+  if (!raw) return null;
+  if (/^[a-zA-Z0-9_-]{11}$/.test(raw)) return raw;
+  try {
+    const u = new URL(raw.startsWith("http") ? raw : `https://${raw}`);
+    const host = u.hostname.replace(/^www\./, "").toLowerCase();
+    if (host === "youtu.be") {
+      const id = u.pathname.split("/").filter(Boolean)[0] ?? "";
+      return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
+    }
+    if (host === "youtube.com" || host === "m.youtube.com" || host === "music.youtube.com") {
+      const v = u.searchParams.get("v");
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const parts = u.pathname.split("/").filter(Boolean);
+      const markerIdx = parts.findIndex((p) => p === "embed" || p === "shorts" || p === "live" || p === "v");
+      if (markerIdx >= 0 && parts[markerIdx + 1] && /^[a-zA-Z0-9_-]{11}$/.test(parts[markerIdx + 1]!)) {
+        return parts[markerIdx + 1]!;
+      }
+    }
+  } catch {
+    // tenta regex
+  }
+  const m = raw.match(/(?:v=|youtu\.be\/|embed\/|shorts\/|live\/)([a-zA-Z0-9_-]{11})/);
+  return m?.[1] ?? null;
+}
+
+export function parseSpotifyEmbedUrl(input: string): { embedUrl: string; kind: string; id: string } | null {
+  const raw = input.trim();
+  if (!raw) return null;
+  const uriMatch = raw.match(/^spotify:(track|album|playlist|episode|show|artist):([a-zA-Z0-9]+)$/i);
+  if (uriMatch) {
+    const kind = uriMatch[1]!.toLowerCase();
+    const id = uriMatch[2]!;
+    return {
+      kind,
+      id,
+      embedUrl: `https://open.spotify.com/embed/${kind}/${id}?utm_source=generator&theme=0`,
+    };
+  }
+  const urlMatch = raw.match(
+    /open\.spotify\.com\/(?:embed\/|intl-[a-z-]+\/)?(track|album|playlist|episode|show|artist)\/([a-zA-Z0-9]+)/i,
+  );
+  if (urlMatch) {
+    const kind = urlMatch[1]!.toLowerCase();
+    const id = urlMatch[2]!;
+    return {
+      kind,
+      id,
+      embedUrl: `https://open.spotify.com/embed/${kind}/${id}?utm_source=generator&theme=0`,
+    };
+  }
+  return null;
+}
+
+export function parseDeezerEmbedUrl(input: string): { embedUrl: string; kind: string; id: string } | null {
+  const raw = input.trim();
+  if (!raw) return null;
+  const match = raw.match(
+    /deezer\.com\/(?:widget\/(?:dark|light)\/|[a-z]{2}\/)?(track|album|playlist|artist|episode)\/(\d+)/i,
+  );
+  if (match) {
+    const kind = match[1]!.toLowerCase();
+    const id = match[2]!;
+    return {
+      kind,
+      id,
+      embedUrl: `https://widget.deezer.com/widget/dark/${kind}/${id}`,
+    };
+  }
+  return null;
+}
 
 export interface ActionFigurePart3D {
   shape: "sphere" | "box" | "cylinder" | "cone" | "torus" | "capsule";
@@ -513,11 +655,17 @@ export function createDefaultAgumonFigure(): ActionFigureItem {
 export type RoomWallStyleKey =
   | "dark-slate"
   | "brick-dark"
+  | "brick-white"
   | "wood-slats"
   | "hex-cyber"
   | "starry-night"
   | "concrete-loft"
   | "cream-cozy"
+  | "marble-dark"
+  | "striped-retro"
+  | "geometric-gold"
+  | "pixel-arcade"
+  | "solid-color"
   | "custom";
 
 export interface RoomWallStyleSpec {
@@ -529,12 +677,66 @@ export interface RoomWallStyleSpec {
 
 export const ROOM_WALL_STYLES: RoomWallStyleSpec[] = [
   { key: "dark-slate", label: "Escuro gamer", swatch: "#15131f", accent: "#252038" },
-  { key: "brick-dark", label: "Tijolinho loft", swatch: "#261b1c", accent: "#422b2b" },
+  { key: "brick-dark", label: "Tijolinho loft escuro", swatch: "#261b1c", accent: "#422b2b" },
+  { key: "brick-white", label: "Tijolinho branco", swatch: "#e5e3de", accent: "#c5c0b7" },
   { key: "wood-slats", label: "Ripado madeira", swatch: "#3d2616", accent: "#6e472a" },
   { key: "hex-cyber", label: "Hexágono cyber", swatch: "#10192b", accent: "#22d3ee" },
   { key: "starry-night", label: "Noite estrelada", swatch: "#0c1228", accent: "#818cf8" },
   { key: "concrete-loft", label: "Cimento queimado", swatch: "#353944", accent: "#525866" },
   { key: "cream-cozy", label: "Off-white clean", swatch: "#dcd6ca", accent: "#bfb6a4" },
+  { key: "marble-dark", label: "Mármore preto & ouro", swatch: "#14151a", accent: "#d4af37" },
+  { key: "striped-retro", label: "Listrado retrô", swatch: "#1c2538", accent: "#334466" },
+  { key: "geometric-gold", label: "Geométrico dourado", swatch: "#182230", accent: "#eab308" },
+  { key: "pixel-arcade", label: "Pixel arcade 8-bit", swatch: "#140f2c", accent: "#ec4899" },
+];
+
+export const ROOM_WALL_SOLID_COLORS: Array<{ label: string; hex: string }> = [
+  { label: "Grafite", hex: "#1b1c26" },
+  { label: "Preto fosco", hex: "#111216" },
+  { label: "Cinza chumbo", hex: "#383d49" },
+  { label: "Cinza claro", hex: "#9aa1ad" },
+  { label: "Branco gelo", hex: "#e8e8e6" },
+  { label: "Creme suave", hex: "#e2d8c5" },
+  { label: "Areia", hex: "#cbb799" },
+  { label: "Marrom café", hex: "#4a3428" },
+  { label: "Azul marinho", hex: "#162647" },
+  { label: "Azul petróleo", hex: "#153d4d" },
+  { label: "Azul céu", hex: "#4a84b8" },
+  { label: "Roxo gamer", hex: "#2d1b4e" },
+  { label: "Lilás suave", hex: "#7c65a8" },
+  { label: "Verde musgo", hex: "#1d3d30" },
+  { label: "Verde menta", hex: "#4f8d78" },
+  { label: "Vinho escuro", hex: "#4d1a26" },
+  { label: "Terracota", hex: "#9c4a35" },
+  { label: "Rosa antigo", hex: "#9e5c72" },
+];
+
+export type RugStyleKey =
+  | "plush-purple"
+  | "persian-wine"
+  | "cream-cloud"
+  | "gamer-grid"
+  | "forest-moss"
+  | "retro-check"
+  | "galaxy-shag"
+  | "solid-color"
+  | "custom";
+
+export interface RugStyleSpec {
+  key: Exclude<RugStyleKey, "solid-color" | "custom">;
+  label: string;
+  swatch: string;
+  accent: string;
+}
+
+export const RUG_STYLES: RugStyleSpec[] = [
+  { key: "plush-purple", label: "Roxo felpudo", swatch: "#31284a", accent: "#9b84d8" },
+  { key: "persian-wine", label: "Persa vinho & ouro", swatch: "#5a1a28", accent: "#eab308" },
+  { key: "cream-cloud", label: "Nuvem off-white", swatch: "#e5dfd3", accent: "#c5baa5" },
+  { key: "gamer-grid", label: "Cyber neon", swatch: "#10192e", accent: "#22d3ee" },
+  { key: "forest-moss", label: "Verde musgo macio", swatch: "#1e3d30", accent: "#4ade80" },
+  { key: "retro-check", label: "Xadrez conforto", swatch: "#292338", accent: "#f59e0b" },
+  { key: "galaxy-shag", label: "Galáxia estrelada", swatch: "#12102c", accent: "#ec4899" },
 ];
 
 export interface WallShelfItem {
@@ -606,6 +808,8 @@ export interface RoomState {
   /** Estilo ou foto do papel de parede das paredes do quarto 3D! */
   roomWallStyle: RoomWallStyleKey;
   roomWallCustomUrl: string | null;
+  /** Cor lisa normal das paredes quando roomWallStyle === "solid-color". */
+  roomWallColor?: string;
   /** Prateleiras avulsas flutuantes presas direto nas paredes! */
   wallShelves: WallShelfItem[];
   /** Adesivos personalizados colados nas estantes! */
@@ -622,6 +826,24 @@ export interface RoomState {
   pcShowTaskbar: boolean;
   /** Qualidade adaptativa no celular ("auto" ajusta sozinho por potência e FPS!). */
   mobileQuality: MobileQualityMode;
+  /** Estilo e cor personalizada do Guarda-Roupas 3D. */
+  wardrobeStyle?: BookcaseStyleKey;
+  wardrobeColor?: string | null;
+  /** Estilo, cor ou imagem da internet (com textura peluda fofinha!) do Tapete 3D. */
+  rugStyle?: RugStyleKey;
+  rugColor?: string | null;
+  rugImageUrl?: string | null;
+  /** Vídeo do YouTube tocando direto dentro da tela do monitor do PC gamer! */
+  pcYoutubeUrl?: string | null;
+  pcYoutubeTitle?: string | null;
+  pcYoutubePlaying?: boolean;
+  pcYoutubeVolume?: number;
+  /** Música tocando no celular em pé ao lado do abajur no criado-mudo (Spotify / Deezer)! */
+  bedsideMusic?: BedsideMusicState | null;
+  /** IDs de itens da coleção que o usuário tirou do Quarto 3D (continuam nas grades, não voltam sozinhos pra mesa!). */
+  dismissedGameIds?: number[];
+  /** Flag indicando que o quarto já passou pela primeira sincronização de empilhamento automático na mesa do PC. */
+  deskAutoSyncReady?: boolean;
   seeded: boolean;
 }
 
@@ -766,6 +988,16 @@ export function normalizeRoomState(
               rotY: typeof rawFurn.mirror.rotY === "number" ? rawFurn.mirror.rotY : defFurn.mirror.rotY,
             }
           : defFurn.mirror,
+      rug:
+        rawFurn?.rug &&
+        typeof rawFurn.rug.x === "number" &&
+        typeof rawFurn.rug.z === "number"
+          ? {
+              x: rawFurn.rug.x,
+              z: rawFurn.rug.z,
+              rotY: typeof rawFurn.rug.rotY === "number" ? rawFurn.rug.rotY : defFurn.rug.rotY,
+            }
+          : defFurn.rug,
     };
 
     const parsedQuality: MobileQualityMode =
@@ -798,11 +1030,16 @@ export function normalizeRoomState(
       roomWallStyle:
         parsed.roomWallStyle &&
         (parsed.roomWallStyle === "custom" ||
+          parsed.roomWallStyle === "solid-color" ||
           ROOM_WALL_STYLES.some((s) => s.key === parsed.roomWallStyle))
           ? parsed.roomWallStyle
           : "dark-slate",
       roomWallCustomUrl:
         typeof parsed.roomWallCustomUrl === "string" ? parsed.roomWallCustomUrl : null,
+      roomWallColor:
+        typeof parsed.roomWallColor === "string" && /^#[0-9a-f]{3,8}$/i.test(parsed.roomWallColor)
+          ? parsed.roomWallColor
+          : "#1b1c26",
       wallShelves: Array.isArray(parsed.wallShelves) ? parsed.wallShelves : [],
       shelfStickers: Array.isArray(parsed.shelfStickers) ? parsed.shelfStickers : [],
       roomBrightness:
@@ -816,7 +1053,54 @@ export function normalizeRoomState(
       pcWallpaperUrl: typeof parsed.pcWallpaperUrl === "string" ? parsed.pcWallpaperUrl : null,
       pcGlowColor: typeof parsed.pcGlowColor === "string" ? parsed.pcGlowColor : "#38bdf8",
       pcShowTaskbar: parsed.pcShowTaskbar ?? true,
+      wardrobeStyle:
+        parsed.wardrobeStyle && BOOKCASE_STYLES.some((s) => s.key === parsed.wardrobeStyle)
+          ? parsed.wardrobeStyle
+          : "dark-walnut",
+      wardrobeColor:
+        typeof parsed.wardrobeColor === "string" && /^#[0-9a-f]{3,8}$/i.test(parsed.wardrobeColor)
+          ? parsed.wardrobeColor
+          : null,
+      rugStyle:
+        parsed.rugStyle &&
+        (parsed.rugStyle === "custom" ||
+          parsed.rugStyle === "solid-color" ||
+          RUG_STYLES.some((r) => r.key === parsed.rugStyle))
+          ? parsed.rugStyle
+          : "plush-purple",
+      rugColor:
+        typeof parsed.rugColor === "string" && /^#[0-9a-f]{3,8}$/i.test(parsed.rugColor)
+          ? parsed.rugColor
+          : "#31284a",
+      rugImageUrl: typeof parsed.rugImageUrl === "string" ? parsed.rugImageUrl : null,
+      pcYoutubeUrl: typeof parsed.pcYoutubeUrl === "string" ? parsed.pcYoutubeUrl : null,
+      pcYoutubeTitle: typeof parsed.pcYoutubeTitle === "string" ? parsed.pcYoutubeTitle : null,
+      pcYoutubePlaying: Boolean(parsed.pcYoutubePlaying),
+      pcYoutubeVolume:
+        typeof parsed.pcYoutubeVolume === "number"
+          ? Math.max(0, Math.min(100, Math.round(parsed.pcYoutubeVolume)))
+          : 65,
+      bedsideMusic:
+        parsed.bedsideMusic &&
+        (parsed.bedsideMusic.provider === "spotify" || parsed.bedsideMusic.provider === "deezer") &&
+        typeof parsed.bedsideMusic.url === "string" &&
+        parsed.bedsideMusic.url.trim()
+          ? {
+              provider: parsed.bedsideMusic.provider,
+              url: parsed.bedsideMusic.url,
+              title: typeof parsed.bedsideMusic.title === "string" ? parsed.bedsideMusic.title : "",
+              playing: Boolean(parsed.bedsideMusic.playing),
+              volume:
+                typeof parsed.bedsideMusic.volume === "number"
+                  ? Math.max(0, Math.min(100, Math.round(parsed.bedsideMusic.volume)))
+                  : 70,
+            }
+          : null,
       mobileQuality: localMobileQuality ?? parsedQuality,
+      dismissedGameIds: Array.isArray(parsed.dismissedGameIds)
+        ? parsed.dismissedGameIds.filter((n): n is number => typeof n === "number")
+        : [],
+      deskAutoSyncReady: Boolean(parsed.deskAutoSyncReady),
       seeded: true,
     };
   }
@@ -921,6 +1205,7 @@ function createSeededRoomState(collectionGames: Game[]): RoomState {
     furniture: createDefaultFurnitureLayout(),
     roomWallStyle: "dark-slate",
     roomWallCustomUrl: null,
+    roomWallColor: "#1b1c26",
     wallShelves: [],
     shelfStickers: [],
     roomBrightness: 65,
@@ -928,8 +1213,170 @@ function createSeededRoomState(collectionGames: Game[]): RoomState {
     pcWallpaperUrl: null,
     pcGlowColor: "#38bdf8",
     pcShowTaskbar: true,
+    wardrobeStyle: "dark-walnut",
+    wardrobeColor: null,
+    rugStyle: "plush-purple",
+    rugColor: "#31284a",
+    rugImageUrl: null,
+    pcYoutubeUrl: null,
+    pcYoutubeTitle: null,
+    pcYoutubePlaying: false,
+    pcYoutubeVolume: 65,
+    bedsideMusic: null,
     mobileQuality: "auto",
+    dismissedGameIds: [],
+    deskAutoSyncReady: true,
     seeded: true,
+  };
+}
+
+const PC_DESK_TOP_Y = 0.725;
+const PC_DESK_STACK_LOCAL_X = -0.22;
+const PC_DESK_STACK_LOCAL_Z = -0.52;
+
+/** Calcula o ponto base da pilha em cima da mesa do PC (acompanha posição e rotação livre da mesa!). */
+export function getPcDeskStackAnchor(desk: FurnitureTransform): {
+  x: number;
+  z: number;
+  y: number;
+  rotY: number;
+} {
+  const cos = Math.cos(desk.rotY);
+  const sin = Math.sin(desk.rotY);
+  return {
+    x: desk.x + PC_DESK_STACK_LOCAL_X * cos + PC_DESK_STACK_LOCAL_Z * sin,
+    z: desk.z - PC_DESK_STACK_LOCAL_X * sin + PC_DESK_STACK_LOCAL_Z * cos,
+    y: PC_DESK_TOP_Y,
+    rotY: desk.rotY - Math.PI / 2,
+  };
+}
+
+/**
+ * Empilha automaticamente um ou mais itens da coleção (Games, Filmes, Animes, Séries, Doramas,
+ * Livros/Mangás/HQs) em cima da mesa do PC, um em cima do outro na ordem de cadastro!
+ */
+export function appendCollectionItemsToPcDesk(
+  room: RoomState,
+  itemsToAdd: Game[],
+  allGames: Game[],
+): RoomState {
+  if (itemsToAdd.length === 0) return room;
+  const placedIds = new Set(
+    room.placements
+      .filter((p) => p.source === "collection" && p.gameId != null)
+      .map((p) => p.gameId!),
+  );
+  const ordered = [...itemsToAdd]
+    .filter((g) => !placedIds.has(g.id))
+    .sort((a, b) => a.id - b.id);
+  if (ordered.length === 0) return room;
+
+  const gameById = new Map<number, Game>();
+  for (const g of allGames) gameById.set(g.id, g);
+  for (const g of ordered) gameById.set(g.id, g);
+
+  const anchor = getPcDeskStackAnchor(room.furniture.desk);
+  let topY = anchor.y;
+  let pileCount = 0;
+
+  for (const p of room.placements) {
+    if (!p.freePos) continue;
+    const dist = Math.hypot(p.freePos.x - anchor.x, p.freePos.z - anchor.z);
+    if (dist <= 0.24 && p.freePos.y >= anchor.y - 0.06) {
+      const refGame = p.gameId != null ? gameById.get(p.gameId) : undefined;
+      const refSpec = refGame
+        ? refGame.boxFormat
+          ? boxFormatSpec(refGame.boxFormat)
+          : detectBoxFormat(refGame.platform, refGame.mediaType)
+        : boxFormatSpec("padrao");
+      const refDims = realCaseDimensions3D(refSpec);
+      const itemH = p.flat ? refDims.d : refDims.h;
+      topY = Math.max(topY, p.freePos.y + itemH + 0.003);
+      pileCount += 1;
+    }
+  }
+
+  const fallbackBcId = room.bookcases[0]?.id ?? 0;
+  const newPlacements: RoomPlacement[] = [];
+  for (const g of ordered) {
+    const spec = g.boxFormat
+      ? boxFormatSpec(g.boxFormat)
+      : detectBoxFormat(g.platform, g.mediaType);
+    const dims = realCaseDimensions3D(spec);
+    const naturalJitter = ((pileCount % 3) - 1) * 0.045;
+    newPlacements.push({
+      uid: `desk-${g.id}-${Date.now().toString(36)}`,
+      bookcase: fallbackBcId,
+      shelf: 0,
+      x: 0,
+      z: 0,
+      rotY: anchor.rotY + naturalJitter,
+      flat: true,
+      stackLevel: pileCount,
+      freePos: { x: anchor.x, y: topY, z: anchor.z },
+      source: "collection",
+      gameId: g.id,
+    });
+    topY += dims.d + 0.003;
+    pileCount += 1;
+  }
+
+  const addedIds = new Set(ordered.map((g) => g.id));
+  const nextDismissed = (room.dismissedGameIds ?? []).filter((id) => !addedIds.has(id));
+
+  return {
+    ...room,
+    placements: [...room.placements, ...newPlacements],
+    dismissedGameIds: nextDismissed,
+    deskAutoSyncReady: true,
+  };
+}
+
+/**
+ * Sincroniza itens recém-cadastrados da coleção pra pilha da mesa do PC,
+ * respeitando sempre itens que o usuário removeu do quarto (dismissedGameIds)!
+ */
+export function syncUnplacedCollectionToPcDesk(
+  room: RoomState,
+  allGames: Game[],
+): { room: RoomState; changed: boolean } {
+  const placedIds = new Set(
+    room.placements
+      .filter((p) => p.source === "collection" && p.gameId != null)
+      .map((p) => p.gameId!),
+  );
+  const dismissed = new Set(room.dismissedGameIds ?? []);
+
+  // Primeira migração de quartos antigos: preserva jogos antigos que o usuário já havia tirado da estante,
+  // mas já empilha na mesa todos os novos nichos (Filmes, Animes, Séries, Doramas, Livros/Mangás)!
+  if (!room.deskAutoSyncReady) {
+    const legacyDismissed = new Set(dismissed);
+    const nonGamesToStack: Game[] = [];
+    for (const g of allGames) {
+      if (placedIds.has(g.id) || dismissed.has(g.id)) continue;
+      if ((g.mediaType ?? "games") === "games") {
+        legacyDismissed.add(g.id);
+      } else {
+        nonGamesToStack.push(g);
+      }
+    }
+    const baseRoom: RoomState = {
+      ...room,
+      dismissedGameIds: [...legacyDismissed],
+      deskAutoSyncReady: true,
+    };
+    const nextRoom =
+      nonGamesToStack.length > 0
+        ? appendCollectionItemsToPcDesk(baseRoom, nonGamesToStack, allGames)
+        : baseRoom;
+    return { room: nextRoom, changed: true };
+  }
+
+  const missing = allGames.filter((g) => !placedIds.has(g.id) && !dismissed.has(g.id));
+  if (missing.length === 0) return { room, changed: false };
+  return {
+    room: appendCollectionItemsToPcDesk(room, missing, allGames),
+    changed: true,
   };
 }
 
