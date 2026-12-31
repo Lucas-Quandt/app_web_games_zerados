@@ -5737,6 +5737,15 @@ export class RoomThreeController {
     const mir = this.furnitureLayout.mirror;
     const mirrorWorld = new THREE.Vector3(mir.x, FLOOR_Y + 1.05, mir.z);
     const mirFwd = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), mir.rotY);
+    const ns = this.furnitureLayout.nightstand;
+    const phoneLocal = new THREE.Vector3(0.155, 0.64, -0.055).applyAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      ns.rotY,
+    );
+    const phoneWorld = new THREE.Vector3(ns.x + phoneLocal.x, FLOOR_Y + phoneLocal.y, ns.z + phoneLocal.z);
+    const nsFwd = new THREE.Vector3(0, 0, -1).applyAxisAngle(new THREE.Vector3(0, 1, 0), ns.rotY);
+    const rug = this.furnitureLayout.rug;
+    const rugWorld = new THREE.Vector3(rug.x, FLOOR_Y + 0.06, rug.z);
 
     return {
       caseWorld: [caseWorld.x, caseWorld.y, caseWorld.z] as [number, number, number],
@@ -5747,6 +5756,18 @@ export class RoomThreeController {
         Math.max(-4.8, Math.min(4.8, desk.x + deskFrontDir.x * 1.48)),
         1.28,
         Math.max(0.4, Math.min(5.2, desk.z + deskFrontDir.z * 1.48)),
+      ] as [number, number, number],
+      phoneWorld: [phoneWorld.x, phoneWorld.y, phoneWorld.z] as [number, number, number],
+      phoneCamPos: [
+        Math.max(-4.8, Math.min(4.8, phoneWorld.x + nsFwd.x * 1.25)),
+        1.05,
+        Math.max(0.5, Math.min(5.4, phoneWorld.z + nsFwd.z * 1.25)),
+      ] as [number, number, number],
+      rugWorld: [rugWorld.x, rugWorld.y, rugWorld.z] as [number, number, number],
+      rugCamPos: [
+        Math.max(-4.4, Math.min(4.4, rug.x)),
+        1.78,
+        Math.max(0.8, Math.min(5.2, rug.z + 1.85)),
       ] as [number, number, number],
       bookWorld: [bookRest.x, bookRest.y + 0.06, bookRest.z] as [number, number, number],
       chairWorld: [chairWorld.x, chairWorld.y, chairWorld.z] as [number, number, number],
@@ -5769,6 +5790,8 @@ export class RoomThreeController {
       ] as [number, number, number],
       doorWorld: [DOOR_CENTER_X, 1.25, ROOM_FRONT_Z - 0.06] as [number, number, number],
       doorCamPos: [DOOR_CENTER_X - 0.2, 1.32, ROOM_FRONT_Z - 2.35] as [number, number, number],
+      cinemaScreenWorld: [0, FLOOR_Y + 1.98, 18.1] as [number, number, number],
+      cinemaCamPos: [0, 1.68, 10.6] as [number, number, number],
     };
   }
 

@@ -2079,33 +2079,50 @@ function RoomShelf3DInner({
       });
     } else if (tourStep === 7) {
       ctrl.focusTourStep({
+        camPos: anchors.phoneCamPos,
+        lookAt: anchors.phoneWorld,
+        beaconWorld: anchors.phoneWorld,
+      });
+    } else if (tourStep === 8) {
+      ctrl.focusTourStep({
+        camPos: anchors.rugCamPos,
+        lookAt: anchors.rugWorld,
+        beaconWorld: anchors.rugWorld,
+      });
+    } else if (tourStep === 9) {
+      ctrl.focusTourStep({
         camPos: [anchors.deskCamPos[0], 1.38, anchors.deskCamPos[2] + 0.35],
         lookAt: anchors.bookWorld,
         beaconWorld: anchors.bookWorld,
       });
-    } else if (tourStep === 8) {
+    } else if (tourStep === 10) {
       ctrl.focusTourStep({
         camPos: anchors.wardrobeCamPos,
         lookAt: anchors.wardrobeWorld,
         beaconWorld: anchors.wardrobeWorld,
       });
-    } else if (tourStep === 9) {
+    } else if (tourStep === 11) {
       ctrl.focusTourStep({
         camPos: anchors.mirrorCamPos,
         lookAt: anchors.mirrorWorld,
         beaconWorld: anchors.mirrorWorld,
       });
-    } else if (tourStep === 10) {
+    } else if (tourStep === 12) {
       ctrl.focusTourStep({
         camPos: anchors.doorCamPos,
         lookAt: anchors.doorWorld,
         beaconWorld: anchors.doorWorld,
       });
-    } else if (tourStep === 11) {
+    } else if (tourStep === 13) {
       ctrl.focusTourStep({
-        camPos: anchors.chairCamPos,
-        lookAt: anchors.chairWorld,
-        beaconWorld: anchors.chairWorld,
+        camPos: [0, 1.4, 3.1],
+        lookAt: [0, 1.25, 0],
+      });
+    } else if (tourStep === 14) {
+      ctrl.focusTourStep({
+        camPos: anchors.cinemaCamPos,
+        lookAt: anchors.cinemaScreenWorld,
+        beaconWorld: anchors.cinemaScreenWorld,
       });
     } else {
       ctrl.focusTourStep({
@@ -7969,86 +7986,104 @@ function RoomShelf3DInner({
             </>
           )}
 
-        {/* TUTORIAL GUIADO AO VIVO NO QUARTO 3D (13 etapas super claras e interativas!) */}
+        {/* TUTORIAL GUIADO AO VIVO NO QUARTO 3D & CINEMA (16 etapas completas!) */}
         {tourStep !== null && (() => {
           const steps = [
             {
-              tag: "PASSO 1 DE 13",
-              title: "Andando Livremente pelo Quarto 3D",
-              hint: "Use W A S D (ou setas) pra caminhar, arraste o fundo pra olhar 360° e Espaço/Shift pra subir ou descer. No celular use as 2 alavancas!",
+              tag: "PASSO 1 DE 16",
+              title: "Andando Livremente & 6 Coleções no Quarto",
+              hint: "Use W A S D pra caminhar, arraste o fundo pra olhar 360° e Espaço/Shift pra subir/descer (no celular use as 2 alavancas!). Seus Games, Filmes, Animes, Séries, Doramas e Livros/Mangás/HQs aparecem todos aqui!",
               pointer: "🎮 Explore livremente!",
             },
             {
-              tag: "PASSO 2 DE 13",
-              title: "Caixinhas 3D, Abrir e Tirar o Disco/Cartucho",
-              hint: "Arraste qualquer caixinha pra deslizar, empilhar deitada ou encostar. Clique curto pega na mão, abre a caixinha e puxa o CD/cartucho em 3D!",
+              tag: "PASSO 2 DE 16",
+              title: "Caixinhas 3D, Abrir Discos, Mangás & Carregar!",
+              hint: "Arraste caixinhas com física real, clique pra pegar na mão, abrir discos/cartuchos ou páginas reais de Livros, Mangás e HQs! Você também pode virar a lombada e carregar na mão pro PC ou prateleiras avulsas!",
               pointer: "👆 Clique ou arraste uma caixinha!",
             },
             {
-              tag: "PASSO 3 DE 13",
+              tag: "PASSO 3 DE 16",
               title: "Plaquinhas de Texto & Divisórias na Prateleira",
               hint: "Clique na borda da tábua pra escrever plaquinhas (ex.: “Jogos de PS2”) ou clique em cima pra adicionar divisórias arrastáveis!",
               pointer: "👆 Clique na tábua da prateleira!",
             },
             {
-              tag: "PASSO 4 DE 13",
+              tag: "PASSO 4 DE 16",
               title: "Cor, Estilo e LED Próprio em Cada Estante!",
-              hint: "Na aba “Esticar / Estilo” você muda a cor da madeira, estica a largura, deixa o LED de cada estante de uma cor diferente (ex.: uma lilás e outra amarela!) e cria estantes livres até no meio do quarto!",
+              hint: "Na aba “Esticar / Estilo” você muda a cor da madeira, estica a largura, deixa o LED de cada estante de uma cor diferente e cria estantes extras até no meio do quarto!",
               pointer: "💡 Personalize cada estante!",
             },
             {
-              tag: "PASSO 5 DE 13",
+              tag: "PASSO 5 DE 16",
               title: "Adesivos do Google em QUALQUER Superfície!",
               hint: "Na aba “Adesivos” pesquise no Google ou suba uma foto. Depois arraste o adesivo pro fundo da estante, tábua, guarda-roupas, mesa do PC, cadeira ou paredes (exceto caixinhas)!",
               pointer: "✨ Cole e arraste pra onde quiser!",
             },
             {
-              tag: "PASSO 6 DE 13",
-              title: "Pôsteres HD, Papel de Parede & Prateleira Avulsa",
-              hint: "Clique em qualquer parede ou atrás da porta pra buscar no Google, gerar pôster por IA ou criar Prateleiras Avulsas (que você pode arrastar pra qualquer parede!). Use “Parede” no topo pra trocar o papel de parede!",
+              tag: "PASSO 6 DE 16",
+              title: "Pôsteres Esticáveis HD, Pollinations IA & Parede",
+              hint: "Clique em qualquer parede (do quarto, da porta ou do corredor!) pra buscar no Google, gerar arte na Pollinations IA ou criar Prateleiras Avulsas. Puxe o cantinho verde do quadro pra esticar em HD! Use “Parede” no topo pro Papel de Parede ou cor lisa!",
               pointer: "👆 Clique na parede!",
             },
             {
-              tag: "PASSO 7 DE 13",
-              title: "PC Gamer com Papel de Parede & Hora Real",
-              hint: "Clique na tela do monitor pra trocar o papel de parede em HD, mudar a cor do brilho neon e ver o relógio em tempo real do seu aparelho!",
+              tag: "PASSO 7 DE 16",
+              title: "PC Gamer · Papel de Parede Google & YouTube ao Vivo!",
+              hint: "Clique na tela do monitor pra trocar o papel de parede HD direto pelo Google, ver a hora real OU abrir a aba “YouTube no Monitor” e assistir vídeos com som, volume e play/pause dentro da tela 3D!",
               pointer: "👆 Clique na tela do PC!",
             },
             {
-              tag: "PASSO 8 DE 13",
-              title: "Livro Guia 3D & Action Figures (Presentes!)",
-              hint: "Clique no Livro na mesa pra abrir o manual 3D de 12 páginas. Clique no Agumon (ou botão Figure 3D) pra criar personagens em HD, ver em 360° ou embrulhar de presente pra um amigo!",
+              tag: "PASSO 8 DE 16",
+              title: "Celular 3D no Criado-Mudo · Spotify & Deezer!",
+              hint: "Clique no celular em pé ao lado do abajur pra conectar sua conta Spotify ou Deezer e tocar suas músicas e playlists no quarto — seus amigos que entrarem também recebem pra ouvir junto!",
+              pointer: "📱 Clique no celular ao lado do abajur!",
+            },
+            {
+              tag: "PASSO 9 DE 16",
+              title: "Tapete Fofinho 3D · Mova e Troque o Desenho!",
+              hint: "Clique no Tapete Fofinho pra mover pra qualquer lugar do chão ou mudar o desenho (estilos prontos, cor lisa ou qualquer imagem do Google) mantendo sempre a textura peluda de tapete de verdade!",
+              pointer: "🧶 Clique no tapete fofinho!",
+            },
+            {
+              tag: "PASSO 10 DE 16",
+              title: "Livro Guia 3D (16 Páginas) & Action Figures!",
+              hint: "Clique no Livro na mesa pra abrir o manual 3D completo. Clique no Agumon (ou “Figure 3D”) pra criar personagens em HD, ver em 360° ou embrulhar de presente (com seu nome e data gravados embaixo do pedestal!)",
               pointer: "👆 Clique no Livro Guia 3D!",
             },
             {
-              tag: "PASSO 9 DE 13",
-              title: "Guarda-Roupas 3D · Galeria de Camisas & Google",
-              hint: "Clique no Guarda-roupas pra criar camisas realistas com estampas, busca no Google, desenho à mão ou foto — todas ficam salvas em fotinhas no cabide pra trocar com 1 clique!",
+              tag: "PASSO 11 DE 16",
+              title: "Guarda-Roupas 3D · Roupas, Presentes & Cor do Armário!",
+              hint: "Clique no Guarda-roupas pra criar e presentear Camisas, Calças e Bermudas (a última roupa fica sempre salva!) e use a aba “🎨 Armário” pra mudar o estilo e a cor do guarda-roupas ao vivo!",
               pointer: "👆 Clique no Guarda-roupas!",
             },
             {
-              tag: "PASSO 10 DE 13",
+              tag: "PASSO 12 DE 16",
               title: "Espelho 3D · Veja Seu Bonequinho Vestido!",
-              hint: "Chegue perto ou clique no Espelho 3D pra se ver ao vivo! No seu Perfil você também monta o bonequinho escolhendo tom de pele, gênero e cabelo!",
+              hint: "Chegue perto ou clique no Espelho 3D pra se ver ao vivo! No seu Perfil você monta o bonequinho escolhendo tom de pele, gênero e cabelo — e clique em qualquer móvel pra mover e girar!",
               pointer: "🪞 Olhe-se no Espelho 3D!",
             },
             {
-              tag: "PASSO 11 DE 13",
-              title: "Porta, Campainha, Multiplayer & Presentes!",
-              hint: "Seus amigos tocam a campainha quantas vezes quiserem e entram por trás da porta quando você abre! Até 10+ amigos andam juntos vendo o que você segura — e presentes chegam brilhando atrás da porta!",
+              tag: "PASSO 13 DE 16",
+              title: "Porta, Campainha, Amigos Online & Presentes!",
+              hint: "Só amigos entram no seu quarto! Quando estiver lá dentro, amigos tocam a campainha e entram por trás da porta. Clique num amigo pra autorizar mover caixinhas e clique na porta quando tiver presente atrás dela!",
               pointer: "🚪 Veja a porta do quarto!",
             },
             {
-              tag: "PASSO 12 DE 13",
-              title: "Mova & Gire TODOS os Móveis do Quarto!",
-              hint: "Clique na Cadeira Gamer, Mesa do PC, Cama, Criado-mudo, Guarda-roupas ou Espelho pra mover pra qualquer lugar livre e girar com Q/E!",
-              pointer: "👆 Clique em qualquer móvel!",
+              tag: "PASSO 14 DE 16",
+              title: "Chatbox com Balãozinho 3D & Call por Proximidade!",
+              hint: "Clique em “💬 Chat” no topo pra conversar com balãozinho 3D em cima da cabeça dos bonequinhos, e em “🎙 Call 3D” pra falar por voz em tempo real (quanto mais perto o amigo chega, mais alto você ouve!)",
+              pointer: "🎙💬 Chat & Call 3D no topo!",
             },
             {
-              tag: "PASSO 13 DE 13",
-              title: "Atalhos Rápidos no Topo da Tela",
-              hint: "Use os botões lá em cima: “Parede”, “Convidar amigos”, “Figure 3D”, “Luz” (brilho geral + LEDs) e “+ Guardar jogo” (seus jogos e lista Quero Zerar). Tudo salva na nuvem!",
-              pointer: "👆 Veja os botões lá em cima!",
+              tag: "PASSO 15 DE 16",
+              title: "Corredor & Sala de Cinema 3D Vizinha!",
+              hint: "Saia pela porta do quarto (ou clique em “🎬 Cinema 3D”)! Decore o corredor com quadros, sente em qualquer uma das 18 poltronas vermelhas e clique no Telão Gigante pra rodar YouTube sincronizado, MP4 ou Transmitir sua Tela (Netflix/Crunchyroll)!",
+              pointer: "🎬 Clique no Telão ou nas Poltronas!",
+            },
+            {
+              tag: "PASSO 16 DE 16",
+              title: "Atalhos no Topo: Guardar, Quero Assistir/Ler & Nuvem!",
+              hint: "Em “+ Guardar jogo” você vê ✓ Guardado em verde e pode adicionar títulos em Quero Zerar, Quero Assistir e Quero Ler! Use “Cinema 3D”, “Call 3D”, “Chat”, “Parede” e “Luz” lá em cima — tudo salva na nuvem!",
+              pointer: "👆 Veja todos os botões lá em cima!",
             },
           ];
           const curr = steps[tourStep] ?? steps[0]!;
@@ -8074,8 +8109,8 @@ function RoomShelf3DInner({
                 </div>
               )}
 
-              {/* Destaque no último passo apontando pros botões do topo! */}
-              {tourStep === steps.length - 1 && (
+              {/* Destaque apontando pros botões do topo (Chat/Call 3D e atalhos finais)! */}
+              {(tourStep === 13 || tourStep === steps.length - 1) && (
                 <div className="pointer-events-none absolute top-14 right-4 z-40 flex animate-bounce flex-col items-end">
                   <span className="mr-10 h-0 w-0 border-x-[7px] border-b-[9px] border-x-transparent border-b-[#ffb627]" />
                   <span className="rounded-full bg-[#ffb627] px-3 py-1 text-xs font-extrabold text-[#141a38] shadow-2xl ring-2 ring-white">

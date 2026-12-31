@@ -864,7 +864,7 @@ export function buildRoundedDeskPeripherals3D(aniso = 4): THREE.Group {
    3. LIVRO 3D INTERATIVO ("GUIA DO QUARTO 3D") COM PÁGINAS ILUSTRADAS!
    ========================================================================== */
 
-export const GUIDE_BOOK_SPREAD_COUNT = 6;
+export const GUIDE_BOOK_SPREAD_COUNT = 8;
 
 interface BookPageContent {
   pageNum: number;
@@ -879,11 +879,15 @@ interface BookPageContent {
     | "posters"
     | "figures"
     | "pc-light"
+    | "music-rug"
     | "furniture"
-    | "cloud"
-    | "shortcuts"
+    | "wardrobe-decor"
     | "friends-gifts"
-    | "wardrobe-decor";
+    | "chat-voice"
+    | "cinema-hall"
+    | "cinema-screen"
+    | "cloud"
+    | "shortcuts";
   highlights: Array<{ icon: string; heading: string; desc: string }>;
   footerTip: string;
 }
@@ -893,168 +897,224 @@ const GUIDE_SPREADS: Array<[BookPageContent, BookPageContent]> = [
     {
       pageNum: 1,
       badge: "CAPÍTULO 1 · EXPLORAÇÃO",
-      title: "Andar e Olhar pelo Quarto",
+      title: "Andar pelo Quarto e Corredor",
       accent: "#f59e0b",
       artKind: "move",
       highlights: [
-        { icon: "⌨", heading: "No PC: W A S D + E / Q", desc: "Ande livremente pelo quarto e suba ou desça a câmera." },
-        { icon: "🖱", heading: "Arraste o fundo pra olhar 360°", desc: "Gire a visão pra qualquer parede, teto, mesa ou porta." },
+        { icon: "⌨", heading: "No PC: W A S D + E / Q", desc: "Ande pelo Quarto, saia pela porta pro Corredor e vá até o Cinema 3D!" },
+        { icon: "🖱", heading: "Arraste o fundo pra olhar 360°", desc: "Gire a visão pra qualquer parede, teto, mesa, corredor ou telão." },
         { icon: "📱", heading: "No Celular: 2 Joysticks + Pinça", desc: "Esquerdo anda, direito gira 360° e pinça com 2 dedos aproxima." },
       ],
       footerTip: "Dica: passe o mouse nos objetos pra ver o brilho verde editável!",
     },
     {
       pageNum: 2,
-      badge: "CAPÍTULO 2 · COLEÇÃO",
-      title: "Guardar e Organizar Jogos",
+      badge: "CAPÍTULO 2 · 6 COLEÇÕES",
+      title: "Games, Filmes, Animes & Livros",
       accent: "#38bdf8",
       artKind: "cases",
       highlights: [
-        { icon: "➕", heading: "Botão “+ Guardar jogo”", desc: "Coloque seus jogos zerados ou cadastre jogos em “Quero zerar”." },
-        { icon: "✋", heading: "Arraste direto na prateleira", desc: "Deslize caixinhas livremente, junte lado a lado ou deixe espaço." },
-        { icon: "📐", heading: "4 Poses + Empilhar Deitadas", desc: "De lombada, meio de lado, vitrine ou empilhadas na tábua!" },
+        { icon: "➕", heading: "“+ Guardar” · ✓ Guardado em Verde", desc: "Veja na hora o que já está no quarto e organize tudo nas estantes!" },
+        { icon: "🎯", heading: "Quero Zerar, Assistir e Ler!", desc: "Adicione desejos de Games, Filmes/Animes/Séries/Doramas e Livros/HQs." },
+        { icon: "📚", heading: "Pilha Automática na Mesa do PC", desc: "Cada título novo cadastrado já chega empilhado na mesa do PC!" },
       ],
-      footerTip: "Cada console tem proporção real: PS1, PS2, Switch, SNES, GBA e mais!",
+      footerTip: "Se tirar um item do quarto, ele continua salvo normalmente nas suas abas!",
     },
   ],
   [
     {
       pageNum: 3,
-      badge: "CAPÍTULO 3 · MÍDIA FÍSICA",
-      title: "Abrir Caixinha, CDs e Fitas",
+      badge: "CAPÍTULO 3 · MÍDIA FÍSICA 3D",
+      title: "Abrir Caixas, Mangás e HQs",
       accent: "#a855f7",
       artKind: "open-case",
       highlights: [
-        { icon: "🔎", heading: "Clique na caixinha pra pegar na mão", desc: "Gire em 360° bem de perto com capa, lombada e contracapa HD." },
-        { icon: "💿", heading: "Abra a caixa e puxe o disco/fita", desc: "Cartuchos reais de SNES/N64/GBA/Switch e CDs/DVDs fininhos!" },
-        { icon: "📀", heading: "Multi-discos inteligentes (IA)", desc: "Jogos de PS1/PS2 com 2, 3 ou 4 discos ganham estojo próprio!" },
+        { icon: "💿", heading: "CDs, Fitas e Multi-Discos (IA)", desc: "Abra jogos pra puxar cartuchos reais ou CDs/DVDs fininhos (1 a 4 discos)!" },
+        { icon: "📖", heading: "Livros, Mangás e HQs Abertos!", desc: "Abra pra ver páginas de livro, cenas reais de mangá e páginas de HQ!" },
+        { icon: "✋", heading: "Carregue na Mão & Física Real", desc: "Carregue caixinhas pro PC ou prateleiras avulsas e vire a lombada!" },
       ],
-      footerTip: "Dica: clique no CD dentro da caixa aberta pra puxá-lo direto pra mão!",
+      footerTip: "As caixinhas têm física real: não atravessam paredes nem entram uma na outra!",
     },
     {
       pageNum: 4,
       badge: "CAPÍTULO 4 · ESTANTES",
-      title: "Plaquinhas, Divisórias e Estantes",
+      title: "Plaquinhas, LED e Adesivos",
       accent: "#10b981",
       artKind: "shelves",
       highlights: [
-        { icon: "🏷", heading: "Clique na frente da prateleira", desc: "Escreva plaquinhas (ex.: “Jogos de PS2”) com vários estilos." },
-        { icon: "📏", heading: "Clique em cima da tábua", desc: "Coloque divisórias arrastáveis, estique a estante ou mude o estilo." },
-        { icon: "🪵", heading: "Crie novas estantes livres", desc: "Coloque estantes extras até no meio do quarto com 6 acabamentos!" },
+        { icon: "🏷", heading: "Plaquinhas & Divisórias Livres", desc: "Clique na frente da tábua pra escrever ou em cima pra pôr divisórias." },
+        { icon: "💡", heading: "Cor e LED Próprio por Estante", desc: "Deixe uma estante lilás e outra amarela, estique ou crie novas estantes!" },
+        { icon: "✨", heading: "Adesivos do Google em Tudo", desc: "Cole e arraste adesivos na estante, mesa, cadeira, armário ou paredes!" },
       ],
-      footerTip: "Use Q e E pra girar a nova estante antes de clicar no chão!",
+      footerTip: "Use Q e E pra girar novas estantes antes de clicar no chão!",
     },
   ],
   [
     {
       pageNum: 5,
-      badge: "CAPÍTULO 5 · PAREDES & PORTA",
-      title: "Pôsteres, Quadros e Porta",
+      badge: "CAPÍTULO 5 · PAREDES & CORREDOR",
+      title: "Pôsteres Esticáveis & Papel de Parede",
       accent: "#ec4899",
       artKind: "posters",
       highlights: [
-        { icon: "🖼", heading: "Clique em qualquer parede ou na porta", desc: "Escolha tamanho, moldura e luz dedicada — até atrás da porta!" },
-        { icon: "🌐", heading: "Google Imagens ou Foto do PC", desc: "Busque dezenas de artes reais ou envie imagem do seu aparelho." },
-        { icon: "✨", heading: "Criar pôster exclusivo com IA", desc: "Descreva qualquer cena e arraste o quadro pela parede depois!" },
+        { icon: "↔", heading: "Estique Quadros em HD sem Distorcer", desc: "Puxe o cantinho verde do quadro na parede ou use Largura/Altura!" },
+        { icon: "✨", heading: "Google HD, Pollinations IA & Corredor", desc: "Pendure quadros no quarto, atrás da porta e nas 4 paredes do Corredor!" },
+        { icon: "🎨", heading: "Botão “Parede” · Papel & Cor Lisa", desc: "Escolha 12 estilos pré-prontos, qualquer cor lisa ou busque no Google HD!" },
       ],
-      footerTip: "Todas as imagens de pôsteres passam por tratamento automático em HD!",
+      footerTip: "Imagens de baixa qualidade do Google são melhoradas pra HD pela IA!",
     },
     {
       pageNum: 6,
       badge: "CAPÍTULO 6 · COLECIONÁVEIS",
-      title: "Action Figures 3D em HD",
+      title: "Action Figures 3D & Presentes",
       accent: "#f97316",
       artKind: "figures",
       highlights: [
-        { icon: "🗿", heading: "Botão “Figure 3D” ou clique num boneco", desc: "Busque qualquer personagem na web, envie foto ou cole um link." },
-        { icon: "⚡", heading: "Recorte HD 1024px automático", desc: "Fundo removido e nitidez melhorada automaticamente em 3D!" },
-        { icon: "🎯", heading: "Coloque em qualquer lugar", desc: "Na mesa do PC, prateleiras, criado-mudo ou topo das estantes." },
+        { icon: "🗿", heading: "Crie Qualquer Personagem em HD", desc: "Busque na web, suba foto ou cole link — recorte 3D automático!" },
+        { icon: "🎁", heading: "Embrulhe e Dê de Presente!", desc: "Envie pra um amigo: chega numa caixa brilhante atrás da porta dele!" },
+        { icon: "🏅", heading: "Gravação Especial no Pedestal", desc: "Presentes vêm com nome do amigo e data gravados embaixo da base!" },
       ],
-      footerTip: "Clique em qualquer Action Figure pra inspecionar em 360° e ajustar tamanho!",
+      footerTip: "Action Figures recebidos de presente preservam o tamanho original dado!",
     },
   ],
   [
     {
       pageNum: 7,
-      badge: "CAPÍTULO 7 · AMBIENTE",
-      title: "PC Gamer e Iluminação",
+      badge: "CAPÍTULO 7 · PC GAMER & LUZ",
+      title: "Monitor com YouTube e Hora Real",
       accent: "#06b6d4",
       artKind: "pc-light",
       highlights: [
-        { icon: "🖥", heading: "Clique na tela do monitor", desc: "Troque o papel de parede HD, a cor do brilho e a barra com hora real." },
-        { icon: "💡", heading: "Botão “Luz” no topo", desc: "Regule o brilho do quarto, a força dos LEDs e escolha entre 6 cores." },
-        { icon: "📖", heading: "Este Livro Guia sempre na mesa", desc: "Clique nele quando quiser reler qualquer recurso do seu quarto!" },
+        { icon: "▶", heading: "YouTube ao Vivo no Monitor 3D!", desc: "Clique no monitor → aba YouTube: rode vídeos com som, volume e pause!" },
+        { icon: "🖥", heading: "Papel de Parede via Google + Brilho", desc: "Busque direto no Google, mude o brilho neon e veja a hora real!" },
+        { icon: "💡", heading: "Botão “Luz” no Topo do Quarto", desc: "Regule a iluminação geral do quarto e a intensidade das fitas LED." },
       ],
-      footerTip: "O relógio no canto do PC acompanha a hora real do seu dispositivo!",
+      footerTip: "Use o botão “🖱 Interagir” pra clicar direto dentro do vídeo no monitor!",
     },
     {
       pageNum: 8,
-      badge: "CAPÍTULO 8 · LAYOUT LIVRE",
-      title: "Mude Todos os Móveis de Lugar",
-      accent: "#84cc16",
-      artKind: "furniture",
+      badge: "CAPÍTULO 8 · MÚSICA & TAPETE",
+      title: "Celular Spotify/Deezer & Tapete",
+      accent: "#22c55e",
+      artKind: "music-rug",
       highlights: [
-        { icon: "🛏", heading: "Cama, Criado-mudo, Mesa e Cadeira", desc: "Passe o mouse em qualquer móvel e clique pra mover ou girar!" },
-        { icon: "🔄", heading: "Gire com Q / E ou nos botões", desc: "Encaixe na parede ou no meio do quarto com proteção anti-colisão." },
-        { icon: "🧲", heading: "Objetos da mesa acompanham!", desc: "Ao mover a Mesa do PC, o monitor, livro e Action Figures vão juntos!" },
+        { icon: "📱", heading: "Celular em Pé ao Lado do Abajur", desc: "Clique no celular no criado-mudo pra conectar Spotify ou Deezer!" },
+        { icon: "🎵", heading: "Ouça Junto com Seus Amigos!", desc: "A música fica no mini-player enquanto vocês andam pelo quarto!" },
+        { icon: "🧶", heading: "Tapete Fofinho Movível & Google", desc: "Clique no tapete pra mover ou pôr qualquer imagem mantendo textura peluda!" },
       ],
-      footerTip: "Você pode restaurar o layout original quando quiser no menu do móvel!",
+      footerTip: "Qualquer imagem escolhida pro tapete ganha pelinhos, costura e franjinhas!",
     },
   ],
   [
     {
       pageNum: 9,
-      badge: "CAPÍTULO 9 · NUVEM & CELULAR",
-      title: "Salvo na Sua Conta Sempre",
-      accent: "#6366f1",
-      artKind: "cloud",
+      badge: "CAPÍTULO 9 · MÓVEIS & ARMÁRIO",
+      title: "Mova Móveis & Estilo do Armário",
+      accent: "#84cc16",
+      artKind: "furniture",
       highlights: [
-        { icon: "☁", heading: "Sincronização automática na conta", desc: "Tudo fica salvo na nuvem: abra no PC ou celular e está igualzinho!" },
-        { icon: "🚀", heading: "Qualidade adaptativa no celular", desc: "O motor 3D se adapta sozinho à potência do celular pra rodar liso." },
-        { icon: "⛶", heading: "Modo Tela Cheia (Fullscreen)", desc: "Expanda o quarto pra ocupar toda a tela e mergulhar na coleção." },
+        { icon: "🛏", heading: "Todos os Móveis São Livres!", desc: "Clique na Cama, Mesa, Cadeira, Criado-mudo, Tapete, Espelho ou Armário." },
+        { icon: "🎨", heading: "Mude a Cor e Estilo do Armário!", desc: "No Guarda-roupas → aba “🎨 Armário” pra ver o móvel mudando ao vivo!" },
+        { icon: "🧲", heading: "Itens da Mesa Acompanham Junto", desc: "Monitor, Livro Guia, Celular no criado-mudo e Figures se movem juntos!" },
       ],
-      footerTip: "O selo “Salvo na conta” no topo confirma que tudo está seguro na nuvem!",
+      footerTip: "Use Q e E pra girar qualquer móvel antes de clicar no chão!",
     },
     {
       pageNum: 10,
-      badge: "CAPÍTULO 10 · RESUMO",
-      title: "Atalhos Rápidos de Ouro",
-      accent: "#eab308",
-      artKind: "shortcuts",
+      badge: "CAPÍTULO 10 · MODA & AVATAR",
+      title: "Guarda-Roupas 3D & Espelho Real",
+      accent: "#ec4899",
+      artKind: "wardrobe-decor",
       highlights: [
-        { icon: "🟢", heading: "Brilho Verde = Pode Editar!", desc: "Sempre que algo acender em verde ao passar o mouse, dá pra clicar!" },
-        { icon: "🎯", heading: "Botão “Tutorial” Guiado ao Vivo", desc: "A câmera te leva até cada objeto e aponta exatamente onde clicar!" },
-        { icon: "🎮", heading: "Monte o quarto gamer dos sonhos", desc: "Misture jogos, pôsteres, estantes, figures e móveis do seu jeito!" },
+        { icon: "👕", heading: "Camisas, Calças e Bermudas!", desc: "Crie peças com estampas, Google, desenho ou foto — última roupa sempre salva!" },
+        { icon: "🎁", heading: "Presenteie Roupas pros Amigos", desc: "A roupa sai do seu armário e chega na caixa atrás da porta do amigo!" },
+        { icon: "🪞", heading: "Espelho 3D & Criador de Avatar", desc: "Veja seu reflexo real no Espelho e edite pele, gênero e cabelo no Perfil!" },
       ],
-      footerTip: "Vire a página pra descobrir o Multiplayer, Presentes e Guarda-roupas!",
+      footerTip: "Roupas recebidas de presente são exclusivas e não podem ser editadas!",
     },
   ],
   [
     {
       pageNum: 11,
-      badge: "CAPÍTULO 11 · AMIGOS & PRESENTES",
-      title: "Visitas, Campainha e Presentes",
+      badge: "CAPÍTULO 11 · AMIGOS & ONLINE",
+      title: "Visitas, Campainha & Privacidade",
       accent: "#f43f5e",
       artKind: "friends-gifts",
       highlights: [
-        { icon: "🔔", heading: "Porta Fechada & Campainha ao Vivo", desc: "Se o dono estiver no quarto, toque a campainha e entre pela porta aberta!" },
-        { icon: "👥", heading: "Veja o que seus amigos seguram!", desc: "Até 10+ amigos andando juntos vendo caixinhas e figures na mão!" },
-        { icon: "🎁", heading: "Dê Action Figures de Presente!", desc: "Embrulhe pra um amigo — o presente chega brilhando atrás da porta!" },
+        { icon: "🟢", heading: "Amigos Online & Alerta no Quarto", desc: "Veja quem está online no app ou no Quarto 3D e receba aviso ao vivo!" },
+        { icon: "🔒", heading: "Quarto 3D Exclusivo pra Amigos", desc: "Não-amigos só veem seu perfil/coleção — a porta fica trancada pra eles!" },
+        { icon: "🔔", heading: "Campainha & Ajuda nas Caixinhas", desc: "Clique no amigo no quarto pra autorizar mover caixinhas durante a visita!" },
       ],
-      footerTip: "Presentes recebidos mantêm o tamanho original especial dado pelo amigo!",
+      footerTip: "Assim que o amigo sai do quarto, a permissão de mexer bloqueia sozinha!",
     },
     {
       pageNum: 12,
-      badge: "CAPÍTULO 12 · ESTILO & ROUPAS",
-      title: "Guarda-Roupas, Espelho e Adesivos",
-      accent: "#ec4899",
-      artKind: "wardrobe-decor",
+      badge: "CAPÍTULO 12 · VOZ & CHAT 3D",
+      title: "Chatbox, Balãozinho & Call 3D",
+      accent: "#6366f1",
+      artKind: "chat-voice",
       highlights: [
-        { icon: "👕", heading: "Guarda-Roupas 3D & Espelho Real", desc: "Crie camisas com Google/desenho, salve fotos e se veja no Espelho 3D!" },
-        { icon: "💡", heading: "LED e Cor Própria por Estante", desc: "Deixe uma estante com LED lilás e outra amarelo, cada uma do seu jeito!" },
-        { icon: "🎨", heading: "Adesivos em Qualquer Superfície", desc: "Cole adesivos na estante, tábua, mesa, cadeira, guarda-roupas ou parede!" },
+        { icon: "💬", heading: "Chatbox + Balãozinho na Cabeça!", desc: "Use “💬 Chat” no topo: suas falas aparecem num balão 3D acima do avatar!" },
+        { icon: "🎙", heading: "Call de Voz por Proximidade 3D", desc: "Clique em “🎙 Call 3D” pra conversar — quem chega perto fica mais alto!" },
+        { icon: "🎧", heading: "Áudio Espacial Esquerda / Direita", desc: "O som acompanha a posição real dos bonequinhos no Quarto e no Cinema!" },
       ],
-      footerTip: "Personalize tom de pele, gênero e cabelo do seu bonequinho no Perfil!",
+      footerTip: "Um anel verde pulsa no bonequinho de quem estiver falando na Call 3D!",
+    },
+  ],
+  [
+    {
+      pageNum: 13,
+      badge: "CAPÍTULO 13 · SEGUNDO CÔMODO",
+      title: "Corredor & Sala de Cinema 3D",
+      accent: "#e11d48",
+      artKind: "cinema-hall",
+      highlights: [
+        { icon: "🚪", heading: "Saia pela Porta ou Use “Cinema 3D”", desc: "Chegue perto da porta do quarto pra sair no corredor até a porta vizinha!" },
+        { icon: "🖼", heading: "Decore o Corredor com Quadros!", desc: "Todas as 4 paredes do corredor aceitam pôsteres e quadros em HD!" },
+        { icon: "💺", heading: "18 Poltronas Vermelhas Sentáveis", desc: "Clique em qualquer poltrona pra sentar ao lado dos amigos — WASD levanta!" },
+      ],
+      footerTip: "Os bonequinhos sentam de verdade nas poltronas olhando pro Telão!",
+    },
+    {
+      pageNum: 14,
+      badge: "CAPÍTULO 14 · TELÃO GIGANTE",
+      title: "Filmes, YouTube & Transmitir Tela",
+      accent: "#f59e0b",
+      artKind: "cinema-screen",
+      highlights: [
+        { icon: "▶", heading: "YouTube Sincronizado no Telão", desc: "Clique no Telão gigante pra rodar filmes, animes ou lives pra todos juntos!" },
+        { icon: "🖥", heading: "Transmitir Sua Tela (Netflix/PC)!", desc: "Compartilhe qualquer aba com áudio ao vivo pro Telão 3D dos amigos!" },
+        { icon: "💡", heading: "MP4 + Luzes de Cinema Automáticas", desc: "As luzes abaixam quando a sessão começa (ou use Apagar/Acender luzes)!" },
+      ],
+      footerTip: "Marque “Compartilhar áudio da guia” ao transmitir Netflix ou Crunchyroll!",
+    },
+  ],
+  [
+    {
+      pageNum: 15,
+      badge: "CAPÍTULO 15 · NUVEM & CELULAR",
+      title: "Salvo na Conta em Todo Lugar",
+      accent: "#38bdf8",
+      artKind: "cloud",
+      highlights: [
+        { icon: "☁", heading: "Sincronização Automática na Conta", desc: "Quarto, paredes, tapete, armário, pôsteres e figures salvam na nuvem!" },
+        { icon: "🚀", heading: "Qualidade Adaptativa no Celular", desc: "O motor 3D ajusta a qualidade sozinho conforme a potência do aparelho." },
+        { icon: "⛶", heading: "Modo Tela Cheia Completo", desc: "Expanda pro Fullscreen com todos os menus, Chat, Call 3D e Cinema!" },
+      ],
+      footerTip: "O selo “Salvo na conta” confirma que tudo está sincronizado na nuvem!",
+    },
+    {
+      pageNum: 16,
+      badge: "CAPÍTULO 16 · RESUMO DE OURO",
+      title: "Domine Seu Espaço 3D!",
+      accent: "#eab308",
+      artKind: "shortcuts",
+      highlights: [
+        { icon: "🟢", heading: "Brilho Verde = Local Editável!", desc: "Sempre que algo destacar em verde ao passar o mouse, dá pra clicar!" },
+        { icon: "🎯", heading: "Botão “Tutorial” Guiado ao Vivo", desc: "Tour interativo de 16 etapas levando a câmera até cada recurso do quarto!" },
+        { icon: "🎬", heading: "Quarto + Cinema + Voz com Amigos", desc: "Colecione seus 6 nichos, ouça música, converse e veja filmes juntos!" },
+      ],
+      footerTip: "Clique neste Livro Guia na mesa sempre que quiser revisar qualquer dica!",
     },
   ],
 ];
@@ -1376,6 +1436,105 @@ function drawPageIllustration(
     ctx.fillRect(cx + 96, y + 124, 126, 16);
     ctx.fillStyle = "#38bdf8";
     ctx.fillRect(cx + 100, y + 140, 118, 6);
+  } else if (kind === "music-rug") {
+    // Smartphone no dock (Spotify/Deezer) + Tapete fofinho com franjinhas!
+    ctx.fillStyle = "#111827";
+    ctx.beginPath();
+    ctx.roundRect(cx - 210, y + 32, 92, 158, 16);
+    ctx.fill();
+    ctx.strokeStyle = "#1db954";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.fillStyle = "#1db954";
+    ctx.font = "900 34px 'Segoe UI Emoji', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("♫", cx - 164, y + 108);
+    ctx.fillStyle = "#c084fc";
+    ctx.font = "800 18px 'Segoe UI', sans-serif";
+    ctx.fillText("SPOTIFY / DEEZER", cx - 164, y + 158);
+    // Tapete felpudo à direita
+    ctx.fillStyle = "#4c1d95";
+    ctx.beginPath();
+    ctx.roundRect(cx - 48, y + 54, 240, 118, 22);
+    ctx.fill();
+    ctx.strokeStyle = "#e9d5ff";
+    ctx.lineWidth = 4;
+    ctx.setLineDash([8, 6]);
+    ctx.strokeRect(cx - 34, y + 68, 212, 90);
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#fef08a";
+    ctx.font = "800 22px 'Segoe UI', sans-serif";
+    ctx.fillText("TAPETE FOFINHO 3D", cx + 72, y + 120);
+  } else if (kind === "chat-voice") {
+    // Balãozinho de fala + microfone com ondas de proximidade 3D!
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.roundRect(cx - 235, y + 40, 220, 96, 22);
+    ctx.fill();
+    ctx.strokeStyle = "#6366f1";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "800 24px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("Bora pro Cinema?", cx - 125, y + 96);
+    // Microfone + ondas 3D verdes à direita
+    for (let r = 1; r <= 3; r++) {
+      ctx.strokeStyle = `rgba(52, 211, 153, ${0.85 - r * 0.22})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cx + 125, y + 112, 26 + r * 22, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "#10b981";
+    ctx.beginPath();
+    ctx.arc(cx + 125, y + 112, 34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#052013";
+    ctx.font = "900 32px 'Segoe UI Emoji', sans-serif";
+    ctx.fillText("🎙", cx + 125, y + 124);
+  } else if (kind === "cinema-hall") {
+    // Letreiro Neon SALA DE CINEMA + 3 fileiras de poltronas vermelhas!
+    ctx.fillStyle = "#2b0a18";
+    ctx.beginPath();
+    ctx.roundRect(cx - 190, y + 26, 380, 56, 16);
+    ctx.fill();
+    ctx.strokeStyle = "#f43f5e";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "900 26px 'Segoe UI Emoji', 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("🎬 SALA DE CINEMA 3D", cx, y + 62);
+    for (let row = 0; row < 2; row++) {
+      for (let col = 0; col < 6; col++) {
+        ctx.fillStyle = row === 0 ? "#be123c" : "#9f1239";
+        ctx.beginPath();
+        ctx.roundRect(cx - 175 + col * 60, y + 106 + row * 48, 44, 34, 8);
+        ctx.fill();
+      }
+    }
+  } else if (kind === "cinema-screen") {
+    // Telão Gigante iluminado com cortinas vermelhas laterais e botão Play!
+    ctx.fillStyle = "#881337";
+    ctx.fillRect(cx - 260, y + 26, 56, 172);
+    ctx.fillRect(cx + 204, y + 26, 56, 172);
+    const scr = ctx.createLinearGradient(cx - 196, y + 32, cx + 196, y + 190);
+    scr.addColorStop(0, "#1e1b4b");
+    scr.addColorStop(1, "#0f172a");
+    ctx.fillStyle = scr;
+    ctx.fillRect(cx - 196, y + 32, 392, 160);
+    ctx.strokeStyle = "#fbbf24";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(cx - 196, y + 32, 392, 160);
+    ctx.fillStyle = "#f43f5e";
+    ctx.beginPath();
+    ctx.arc(cx, y + 112, 34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "900 30px 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("▶", cx + 3, y + 123);
   } else {
     // Shortcuts / Destaque verde
     ctx.strokeStyle = "#22c55e";
