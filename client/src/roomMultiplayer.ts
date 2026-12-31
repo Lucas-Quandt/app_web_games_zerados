@@ -4,8 +4,13 @@
 // - Campainha ao vivo (ding-dong!) + abertura sincronizada da porta 3D quando o dono deixa entrar!
 
 import type { RealtimeChannel } from "@supabase/supabase-js";
-import type { BedsideMusicState } from "./roomShelfStore";
+import type { BedsideMusicState, RoomState } from "./roomShelfStore";
 import { supabase } from "./supabase";
+
+export interface RoomFullStateSyncPayload {
+  state: RoomState;
+  pendingGift?: { id: string; boxColor: string; ribbonColor: string } | null;
+}
 
 export interface RoomMediaSyncPayload {
   bedsideMusic?: BedsideMusicState | null;
@@ -262,6 +267,8 @@ export class RoomMultiplayerClient {
   private onPlacementsSync?: (patches: CasePlacementPatch[]) => void;
   private onRoomMediaSync?: (payload: RoomMediaSyncPayload, fromUserId: string) => void;
   private onCinemaSync?: (payload: CinemaSyncPayload, fromUserId: string) => void;
+  private onRoomStateSync?: (payload: RoomFullStateSyncPayload, fromUserId: string) => void;
+  private onRoomCloudSaved?: (fromUserId: string) => void;
   private onChatMessage?: (msg: RoomChatMessage) => void;
   private onPeerJoined?: (userId: string) => void;
   private onPeerLeft?: (userId: string) => void;
@@ -286,6 +293,8 @@ export class RoomMultiplayerClient {
       onPlacementsSync?: (patches: CasePlacementPatch[]) => void;
       onRoomMediaSync?: (payload: RoomMediaSyncPayload, fromUserId: string) => void;
       onCinemaSync?: (payload: CinemaSyncPayload, fromUserId: string) => void;
+      onRoomStateSync?: (payload: RoomFullStateSyncPayload, fromUserId: string) => void;
+      onRoomCloudSaved?: (fromUserId: string) => void;
       onChatMessage?: (msg: RoomChatMessage) => void;
       onPeerJoined?: (userId: string) => void;
       onPeerLeft?: (userId: string) => void;
@@ -304,6 +313,8 @@ export class RoomMultiplayerClient {
     this.onPlacementsSync = options?.onPlacementsSync;
     this.onRoomMediaSync = options?.onRoomMediaSync;
     this.onCinemaSync = options?.onCinemaSync;
+    this.onRoomStateSync = options?.onRoomStateSync;
+    this.onRoomCloudSaved = options?.onRoomCloudSaved;
     this.onChatMessage = options?.onChatMessage;
     this.onPeerJoined = options?.onPeerJoined;
     this.onPeerLeft = options?.onPeerLeft;
@@ -378,6 +389,18 @@ export class RoomMultiplayerClient {
         const p = payload as { fromUserId?: string; cinema?: CinemaSyncPayload };
         if (!p.fromUserId || p.fromUserId === this.me.userId || !p.cinema) return;
         this.onCinemaSync?.(p.cinema, p.fromUserId);
+      })
+      .on("broadcast", { event: "room_state_sync" }, ({ payload }) => {
+        if (this.disposed || !payload || typeof payload !== "object") return;
+        const p = payload as { fromUserId?: string; full?: RoomFullStateSyncPayload };
+        if (!p.fromUserId || p.fromUserId === this.me.userId || !p.full?.state) return;
+        this.onRoomStateSync?.(p.full, p.fromUserId);
+      })
+      .on("broadcast", { event: "room_cloud_saved" }, ({ payload }) => {
+        if (this.disposed || !payload || typeof payload !== "object") return;
+        const p = payload as { fromUserId?: string };
+        if (!p.fromUserId || p.fromUserId === this.me.userId) return;
+        this.onRoomCloudSaved?.(p.fromUserId);
       })
       .on("broadcast", { event: "room_chat" }, ({ payload }) => {
         if (this.disposed || !payload || typeof payload !== "object") return;
@@ -729,6 +752,33 @@ export class RoomMultiplayerClient {
       type: "broadcast",
       event: "cinema_sync",
       payload: { fromUserId: this.me.userId, cinema },
+    });
+  }
+
+  /** Sincroniza em tempo real todo o estado do Quarto 3D (móveis, action figures, presentes, pôsteres, adesivos, etc.)! */
+  public broadcastRoomState(full: RoomFullStateSyncPayload): boolean {
+    if (this.disposed || !this.joined) return false;
+    try {
+      const approxBytes = JSON.stringify(full).length;
+      if (approxBytes > 350_000) return false;
+    } catch {
+      return false;
+    }
+    void this.channel.send({
+      type: "broadcast",
+      event: "room_state_sync",
+      payload: { fromUserId: this.me.userId, full },
+    });
+    return true;
+  }
+
+  /** Notifica visitantes de que o quarto foi salvo no Supabase (fallback pra imagens/payloads grandes). */
+  public broadcastRoomCloudSaved() {
+    if (this.disposed || !this.joined) return;
+    void this.channel.send({
+      type: "broadcast",
+      event: "room_cloud_saved",
+      payload: { fromUserId: this.me.userId, at: Date.now() },
     });
   }
 

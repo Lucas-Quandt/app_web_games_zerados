@@ -576,6 +576,36 @@ function RoomShelf3DInner({
   const skipNextCloudSaveRef = useRef(false);
   const cloudDirtyRef = useRef(false);
   const cloudSaveTimerRef = useRef<number | null>(null);
+  const liveStateBroadcastTimerRef = useRef<number | null>(null);
+  const [hostPendingGift, setHostPendingGift] = useState<{
+    id: string;
+    boxColor: string;
+    ribbonColor: string;
+  } | null>(null);
+
+  function getCurrentPendingGift(): {
+    id: string;
+    boxColor: string;
+    ribbonColor: string;
+  } | null {
+    const firstFig = unopenedGiftsRef.current[0] ?? null;
+    if (firstFig) {
+      return {
+        id: `fig:${firstFig.id}`,
+        boxColor: firstFig.boxColor,
+        ribbonColor: firstFig.ribbonColor,
+      };
+    }
+    const firstCloth = unclaimedClothingGiftsRef.current[0] ?? null;
+    if (firstCloth) {
+      return {
+        id: `cloth:${firstCloth.id}`,
+        boxColor: firstCloth.boxColor,
+        ribbonColor: firstCloth.ribbonColor,
+      };
+    }
+    return null;
+  }
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fsLightingOpen, setFsLightingOpen] = useState(false);
@@ -822,6 +852,7 @@ function RoomShelf3DInner({
       await api.saveUserRoom(roomRef.current);
       cloudDirtyRef.current = false;
       setCloudSyncStatus("synced");
+      mpRef.current?.broadcastRoomCloudSaved();
     } catch {
       setCloudSyncStatus("error");
     }
@@ -924,6 +955,27 @@ function RoomShelf3DInner({
     }, 900);
   }, [room, readOnly]);
 
+  // Transmite em tempo real (120ms) qualquer alteração no quarto pro(s) amigo(s) que estão visitando!
+  useEffect(() => {
+    if (readOnly || !cloudHydratedRef.current) return;
+    if (liveStateBroadcastTimerRef.current != null) {
+      window.clearTimeout(liveStateBroadcastTimerRef.current);
+    }
+    liveStateBroadcastTimerRef.current = window.setTimeout(() => {
+      liveStateBroadcastTimerRef.current = null;
+      mpRef.current?.broadcastRoomState({
+        state: roomRef.current,
+        pendingGift: getCurrentPendingGift(),
+      });
+    }, 120);
+    return () => {
+      if (liveStateBroadcastTimerRef.current != null) {
+        window.clearTimeout(liveStateBroadcastTimerRef.current);
+        liveStateBroadcastTimerRef.current = null;
+      }
+    };
+  }, [room, unopenedGifts, unclaimedClothingGifts, readOnly]);
+
   useEffect(() => {
     if (readOnly) return;
     if (games.length === 0) return;
@@ -1011,6 +1063,12 @@ function RoomShelf3DInner({
                 freePos: p.freePos ?? null,
               }));
               mpRef.current?.broadcastPlacementsSnapshot(patches);
+              if (cloudHydratedRef.current) {
+                mpRef.current?.broadcastRoomState({
+                  state: roomRef.current,
+                  pendingGift: getCurrentPendingGift(),
+                });
+              }
               mpRef.current?.setAuthorizedHelperIds(authorizedHelpersRef.current);
               mpRef.current?.broadcastRoomMedia({
                 bedsideMusic: roomRef.current.bedsideMusic ?? null,
@@ -1193,6 +1251,37 @@ function RoomShelf3DInner({
               };
             }),
           }));
+        },
+        onRoomStateSync: (payload, fromUserId) => {
+          if (!readOnly) return;
+          if (roomOwnerUserId && fromUserId !== roomOwnerUserId) return;
+          setRoom(
+            normalizeRoomState(
+              payload.state,
+              gamesRef.current,
+              roomRef.current.mobileQuality,
+            ),
+          );
+          if ("pendingGift" in payload) {
+            setHostPendingGift(payload.pendingGift ?? null);
+          }
+        },
+        onRoomCloudSaved: (fromUserId) => {
+          if (!readOnly) return;
+          if (roomOwnerUserId && fromUserId !== roomOwnerUserId) return;
+          void api
+            .loadUserRoom(roomOwnerUserId ?? undefined)
+            .then((res) => {
+              if (!res.state) return;
+              setRoom(
+                normalizeRoomState(
+                  res.state,
+                  gamesRef.current,
+                  roomRef.current.mobileQuality,
+                ),
+              );
+            })
+            .catch(() => {});
         },
         initialPose: enterViaDoorway
           ? { x: 2.55, y: 1.24, z: 6.92, yaw: 0, pitch: -0.04 }
@@ -2189,10 +2278,10 @@ function RoomShelf3DInner({
     }
   }, [acceptedFriendIdsKey, readOnly, cloudSyncStatus]);
 
-  // Sincroniza caixa de presente 3D atrás da porta (Action Figures E Roupas — somente pro dono!)
+  // Sincroniza caixa de presente 3D atrás da porta (Action Figures E Roupas — visitante vê em tempo real!)
   useEffect(() => {
     if (readOnly) {
-      controllerRef.current?.setPendingGift(null);
+      controllerRef.current?.setPendingGift(hostPendingGift);
       return;
     }
     const firstFig = unopenedGifts[0] ?? null;
@@ -2214,7 +2303,7 @@ function RoomShelf3DInner({
       return;
     }
     controllerRef.current?.setPendingGift(null);
-  }, [unopenedGifts, unclaimedClothingGifts, readOnly]);
+  }, [unopenedGifts, unclaimedClothingGifts, readOnly, hostPendingGift]);
 
   // Sincroniza estantes livres (posição, largura, prateleiras e estilo!)
   useEffect(() => {
