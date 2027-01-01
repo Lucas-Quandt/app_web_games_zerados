@@ -456,6 +456,8 @@ export interface UserProfile {
   hairColor: string;
   savedShirts: SavedShirtItem[];
   savedBottoms: SavedBottomItem[];
+  lastSeenAt?: string | null;
+  lastRoomAt?: string | null;
 }
 
 export interface FriendEntry {
@@ -527,6 +529,8 @@ interface ProfileRow {
   avatar_hair_color?: string | null;
   saved_shirts?: SavedShirtItem[] | null;
   saved_bottoms?: SavedBottomItem[] | null;
+  last_seen_at?: string | null;
+  last_room_at?: string | null;
 }
 
 interface ClothingGiftRow {
@@ -546,7 +550,7 @@ interface ClothingGiftRow {
 }
 
 const PROFILE_SELECT_COLS =
-  "user_id, username, display_name, avatar_blob_key, avatar_color, shirt_color, shirt_design, shirt_custom_blob_key, pants_style, pants_color, pants_design, pants_custom_blob_key, avatar_skin_tone, avatar_gender, avatar_hair_style, avatar_hair_color, saved_shirts, saved_bottoms";
+  "user_id, username, display_name, avatar_blob_key, avatar_color, shirt_color, shirt_design, shirt_custom_blob_key, pants_style, pants_color, pants_design, pants_custom_blob_key, avatar_skin_tone, avatar_gender, avatar_hair_style, avatar_hair_color, saved_shirts, saved_bottoms, last_seen_at, last_room_at";
 
 interface FriendshipRow {
   id: string;
@@ -725,6 +729,8 @@ async function hydrateProfiles(rows: ProfileRow[]): Promise<Map<string, UserProf
       hairColor: r.avatar_hair_color || "#1c1917",
       savedShirts,
       savedBottoms,
+      lastSeenAt: r.last_seen_at ?? null,
+      lastRoomAt: r.last_room_at ?? null,
     });
   }
   return map;
@@ -3020,5 +3026,18 @@ export const supabaseApi = {
       // Usuário já foi removido no Auth; ignora erro local de signOut.
     }
     return { ok: true };
+  },
+
+  /** Atualiza no perfil quando o usuário esteve online pela última vez e quando entrou no próprio Quarto 3D. */
+  async touchMyActivity(opts?: { insideRoom?: boolean }): Promise<void> {
+    const userId = await requireUserId();
+    const nowIso = new Date().toISOString();
+    const patch: { last_seen_at: string; last_room_at?: string } = {
+      last_seen_at: nowIso,
+    };
+    if (opts?.insideRoom) {
+      patch.last_room_at = nowIso;
+    }
+    await supabase.from("profiles").update(patch).eq("user_id", userId);
   },
 };

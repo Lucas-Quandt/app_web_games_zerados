@@ -552,6 +552,37 @@ export function ProfileEditModal({
   );
 }
 
+function formatLastActivityPt(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const diffMs = Date.now() - date.getTime();
+  if (diffMs < 60_000) return "agora mesmo";
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return `há ${mins} min`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `há ${hours}h`;
+  const timeStr = date.toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const now = new Date();
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate()
+  ) {
+    return `ontem às ${timeStr}`;
+  }
+  const dateStr = date.toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+  });
+  return `${dateStr} às ${timeStr}`;
+}
+
 export function FriendsSocialModal({
   myProfile,
   friends,
@@ -850,6 +881,22 @@ export function FriendsSocialModal({
                           <p className="truncate text-xs text-white/60">
                             @{entry.profile.username}
                           </p>
+                          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-white/55">
+                            <span>
+                              {isOnline
+                                ? "🟢 Online agora"
+                                : entry.profile.lastSeenAt
+                                  ? `🕒 Último acesso: ${formatLastActivityPt(entry.profile.lastSeenAt)}`
+                                  : "🕒 Sem acesso recente"}
+                            </span>
+                            <span>
+                              {isInOwnRoom
+                                ? "🚪 No quarto agora"
+                                : entry.profile.lastRoomAt
+                                  ? `🚪 Última vez no quarto: ${formatLastActivityPt(entry.profile.lastRoomAt)}`
+                                  : "🚪 Ainda não entrou no quarto"}
+                            </span>
+                          </div>
                         </div>
                       </div>
                       <button

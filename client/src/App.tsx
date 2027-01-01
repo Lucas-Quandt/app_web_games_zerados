@@ -3009,12 +3009,26 @@ export function App({
     if (!presenceClientRef.current) return;
     if (tab === "quarto" && !isVisiting && insideOwnRoom) {
       presenceClientRef.current.setStatus("in_own_room", myProfile?.userId ?? null);
+      void api.touchMyActivity({ insideRoom: true }).catch(() => {});
     } else if (tab === "quarto" && isVisiting && visitingProfile) {
       presenceClientRef.current.setStatus("visiting_room", visitingProfile.userId);
     } else {
       presenceClientRef.current.setStatus("online", null);
     }
   }, [tab, isVisiting, insideOwnRoom, myProfile?.userId, visitingProfile?.userId]);
+
+  // Registra última vez online e última entrada no próprio quarto a cada 60s enquanto a aba estiver ativa
+  useEffect(() => {
+    if (!myProfile?.userId) return;
+    const ping = () => {
+      if (document.visibilityState === "hidden") return;
+      const inOwnRoom = tab === "quarto" && !isVisiting && insideOwnRoom;
+      void api.touchMyActivity({ insideRoom: inOwnRoom }).catch(() => {});
+    };
+    ping();
+    const timer = window.setInterval(ping, 60_000);
+    return () => window.clearInterval(timer);
+  }, [myProfile?.userId, tab, isVisiting, insideOwnRoom]);
   const [section, setSection] = useState<SectionKey>("zerados");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("recentes");
