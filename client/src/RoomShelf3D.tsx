@@ -4961,7 +4961,8 @@ function RoomShelf3DInner({
   );
 
   return (
-    <div className="pt-3">
+    <div className={isFullscreen ? "h-screen w-screen overflow-hidden bg-[#0c090a]" : "pt-3"}>
+      <div className={isFullscreen ? "hidden" : ""}>
       {/* Cabeçalho */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -5508,6 +5509,7 @@ function RoomShelf3DInner({
           </div>
         </div>
       )}
+      </div>
 
       {/* VIEWPORT 3D THREE.JS (BOXROOM) — suporta Fullscreen completo com todos os menus dentro! */}
       <div
