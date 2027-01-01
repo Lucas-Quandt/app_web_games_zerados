@@ -58,7 +58,6 @@ import {
   Sticker,
   Sun,
   Trash2,
-  Trophy,
   Type,
   UserPlus,
   Users,
@@ -67,8 +66,6 @@ import {
   Wand2,
   X,
   Youtube,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 import { api } from "./api";
 import {
@@ -170,7 +167,6 @@ import {
   type BookcaseStyleKey,
   type BookcaseUnit,
   type DividerStyle,
-  type MobileQualityMode,
   type MovableFurnitureId,
   type MusicProvider,
   type PosterSizeKey,
@@ -730,6 +726,28 @@ function RoomShelf3DInner({
   const [pcYtInteract, setPcYtInteract] = useState(false);
   const pcYoutubeOverlayRef = useRef<HTMLDivElement | null>(null);
   const pcYoutubeIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const pcYtClockRef = useRef<{
+    videoId: string | null;
+    currentTime: number;
+    updatedAt: number;
+    playing: boolean;
+  }>({ videoId: null, currentTime: 0, updatedAt: Date.now(), playing: false });
+  const pcYtSyncTargetRef = useRef<{
+    videoId: string | null;
+    currentTime: number;
+    updatedAt: number;
+    playing: boolean;
+    seq: number;
+  } | null>(null);
+  const [pcYtSyncSeq, setPcYtSyncSeq] = useState(0);
+  const pcYtLastBroadcastSeekAtRef = useRef(0);
+
+  function getLivePcYoutubeTime(): number {
+    const c = pcYtClockRef.current;
+    if (!c.playing) return Math.max(0, c.currentTime);
+    const elapsed = Math.max(0, (Date.now() - c.updatedAt) / 1000);
+    return Math.max(0, c.currentTime + elapsed);
+  }
 
   // Celular 3D em pé no criado-mudo ao lado do abajur (Spotify & Deezer pro dono e pros amigos no quarto!)
   const [phoneDialogOpen, setPhoneDialogOpen] = useState(false);
@@ -1086,6 +1104,8 @@ function RoomShelf3DInner({
                       title: roomRef.current.pcYoutubeTitle ?? null,
                       playing: Boolean(roomRef.current.pcYoutubePlaying),
                       volume: roomRef.current.pcYoutubeVolume ?? 65,
+                      currentTime: getLivePcYoutubeTime(),
+                      updatedAt: Date.now(),
                     }
                   : null,
               });
@@ -1140,6 +1160,31 @@ function RoomShelf3DInner({
         },
         onRoomMediaSync: (media) => {
           if (!readOnly) return;
+          if (media.pcYoutube !== undefined) {
+            const nextVid = media.pcYoutube?.url ? parseYouTubeVideoId(media.pcYoutube.url) : null;
+            if (nextVid) {
+              const baseSec =
+                typeof media.pcYoutube?.currentTime === "number" &&
+                Number.isFinite(media.pcYoutube.currentTime)
+                  ? Math.max(0, media.pcYoutube.currentTime)
+                  : 0;
+              const transitSec =
+                media.pcYoutube?.playing && typeof media.pcYoutube.updatedAt === "number"
+                  ? Math.max(0, Math.min(15, (Date.now() - media.pcYoutube.updatedAt) / 1000))
+                  : 0;
+              const syncedSec = baseSec + transitSec;
+              pcYtSyncTargetRef.current = {
+                videoId: nextVid,
+                currentTime: syncedSec,
+                updatedAt: Date.now(),
+                playing: Boolean(media.pcYoutube?.playing),
+                seq: Date.now(),
+              };
+              setPcYtSyncSeq((s) => s + 1);
+            } else {
+              pcYtSyncTargetRef.current = null;
+            }
+          }
           setRoom((prev) => ({
             ...prev,
             bedsideMusic:
@@ -2169,10 +2214,119 @@ function RoomShelf3DInner({
     const t = window.setTimeout(() => {
       sendYouTubeCommand("setVolume", [room.pcYoutubeVolume ?? 65]);
       sendYouTubeCommand(pcYtMuted ? "mute" : "unMute");
+      if (readOnly) {
+        const target = pcYtSyncTargetRef.current;
+        if (target && target.videoId === activePcYoutubeId) {
+          const elapsed = target.playing
+            ? Math.max(0, (Date.now() - target.updatedAt) / 1000)
+            : 0;
+          const desired = Math.max(0, target.currentTime + elapsed);
+          const localNow = getLivePcYoutubeTime();
+          if (desired > 1 || Math.abs(localNow - desired) > 1.8) {
+            sendYouTubeCommand("seekTo", [Math.floor(desired), true]);
+            pcYtClockRef.current = {
+              videoId: activePcYoutubeId,
+              currentTime: desired,
+              updatedAt: Date.now(),
+              playing: target.playing,
+            };
+          }
+        }
+      }
       sendYouTubeCommand(room.pcYoutubePlaying ? "playVideo" : "pauseVideo");
     }, 350);
     return () => window.clearTimeout(t);
-  }, [activePcYoutubeId, room.pcYoutubeVolume, room.pcYoutubePlaying, pcYtMuted]);
+  }, [activePcYoutubeId, room.pcYoutubeVolume, room.pcYoutubePlaying, pcYtMuted, pcYtSyncSeq, readOnly]);
+
+  // Escuta o segundo exato e play/pause do player oficial do YouTube no PC (sincroniza seek + entrada no meio do vídeo!)
+  useEffect(() => {
+    if (!activePcYoutubeId) {
+      pcYtClockRef.current = {
+        videoId: null,
+        currentTime: 0,
+        updatedAt: Date.now(),
+        playing: false,
+      };
+      return;
+    }
+    const onYtMessage = (event: MessageEvent) => {
+      const iframeWin = pcYoutubeIframeRef.current?.contentWindow;
+      if (!iframeWin || event.source !== iframeWin) return;
+      let data: unknown = event.data;
+      if (typeof data === "string") {
+        try {
+          data = JSON.parse(data);
+        } catch {
+          return;
+        }
+      }
+      if (!data || typeof data !== "object") return;
+      const msg = data as {
+        event?: string;
+        info?: { currentTime?: number; playerState?: number };
+      };
+      if (msg.event !== "infoDelivery" || !msg.info) return;
+
+      const now = Date.now();
+      const prev = pcYtClockRef.current;
+      const sameVid = prev.videoId === activePcYoutubeId;
+      const expected = sameVid
+        ? prev.playing
+          ? prev.currentTime + Math.max(0, (now - prev.updatedAt) / 1000)
+          : prev.currentTime
+        : 0;
+
+      const nextTime =
+        typeof msg.info.currentTime === "number" && Number.isFinite(msg.info.currentTime)
+          ? Math.max(0, msg.info.currentTime)
+          : expected;
+      const stateCode = msg.info.playerState;
+      const nextPlaying =
+        stateCode === 1
+          ? true
+          : stateCode === 2 || stateCode === 0
+            ? false
+            : sameVid
+              ? prev.playing
+              : Boolean(roomRef.current.pcYoutubePlaying);
+
+      const jumped =
+        sameVid &&
+        typeof msg.info.currentTime === "number" &&
+        Math.abs(nextTime - expected) > 2.0;
+      const playToggled =
+        (stateCode === 1 && !roomRef.current.pcYoutubePlaying) ||
+        (stateCode === 2 && Boolean(roomRef.current.pcYoutubePlaying));
+
+      pcYtClockRef.current = {
+        videoId: activePcYoutubeId,
+        currentTime: nextTime,
+        updatedAt: now,
+        playing: nextPlaying,
+      };
+
+      if (!readOnly && roomRef.current.pcYoutubeUrl && (jumped || playToggled)) {
+        if (playToggled) {
+          setRoom((r) => ({ ...r, pcYoutubePlaying: nextPlaying }));
+        }
+        if (now - pcYtLastBroadcastSeekAtRef.current > 450) {
+          pcYtLastBroadcastSeekAtRef.current = now;
+          mpRef.current?.broadcastRoomMedia({
+            pcYoutube: {
+              url: roomRef.current.pcYoutubeUrl,
+              title: roomRef.current.pcYoutubeTitle ?? null,
+              playing: nextPlaying,
+              volume: roomRef.current.pcYoutubeVolume ?? 65,
+              currentTime: nextTime,
+              updatedAt: now,
+            },
+          });
+        }
+      }
+    };
+    window.addEventListener("message", onYtMessage);
+    return () => window.removeEventListener("message", onYtMessage);
+  }, [activePcYoutubeId, readOnly]);
 
   const activeBedsideEmbed = useMemo(() => {
     const bm = room.bedsideMusic;
@@ -2929,8 +3083,21 @@ function RoomShelf3DInner({
       pcYoutubePlaying: true,
       pcYoutubeVolume: vol,
     }));
+    pcYtClockRef.current = {
+      videoId: vid,
+      currentTime: 0,
+      updatedAt: Date.now(),
+      playing: true,
+    };
     mpRef.current?.broadcastRoomMedia({
-      pcYoutube: { url: cleanUrl, title: cleanTitle, playing: true, volume: vol },
+      pcYoutube: {
+        url: cleanUrl,
+        title: cleanTitle,
+        playing: true,
+        volume: vol,
+        currentTime: 0,
+        updatedAt: Date.now(),
+      },
     });
     setPcDialogOpen(false);
     controllerRef.current?.focusPcDesk();
@@ -3654,13 +3821,6 @@ function RoomShelf3DInner({
   useEffect(() => {
     controllerRef.current?.setInspection(inspectingUid);
   }, [inspectingUid]);
-
-  function handleFocusShelf(target: "all" | number, bcOverride?: number) {
-    const bc = bcOverride ?? activeBookcase;
-    setActiveBookcase(bc);
-    setActiveFocus(target);
-    controllerRef.current?.focusShelf(target, bc);
-  }
 
   function handleChangeShelfCount(delta: number) {
     const currBc =
@@ -5019,168 +5179,30 @@ function RoomShelf3DInner({
 
         <div className="flex flex-wrap items-center gap-2">
           {readOnly ? (
-            <>
+            onExitVisit && (
               <button
                 type="button"
-                onClick={onLeaveDoor}
-                className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-2 text-xs font-bold text-[var(--text)] ring-1 ring-[var(--border)] hover:ring-[var(--accent)]"
+                onClick={onExitVisit}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#ffb627] px-3.5 py-2 text-xs font-extrabold text-[#141a38] shadow"
               >
-                <DoorOpen size={14} /> Sair pela porta
+                <ArrowLeft size={14} /> Voltar pro meu perfil
               </button>
-              {onExitVisit && (
-                <button
-                  type="button"
-                  onClick={onExitVisit}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[#ffb627] px-3.5 py-2 text-xs font-extrabold text-[#141a38] shadow"
-                >
-                  <ArrowLeft size={14} /> Voltar pro meu perfil
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleToggleFullscreen()}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)]"
-              >
-                {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                {isFullscreen ? "Sair" : "Tela cheia"}
-              </button>
-            </>
+            )
           ) : (
-            <>
-              {unopenedGifts.length + unclaimedClothingGifts.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    controllerRef.current?.focusDoor();
-                    controllerRef.current?.triggerDoorOpen(16);
-                    setRoomToast("🎁 A porta abriu! Clique na caixa de presente atrás da porta pra abrir!");
-                  }}
-                  className="inline-flex animate-pulse items-center gap-1.5 rounded-full bg-red-600 px-3 py-2 text-xs font-extrabold text-[#fef08a] shadow-lg ring-2 ring-[#fbbf24]"
-                >
-                  <Gift size={14} /> {unopenedGifts.length + unclaimedClothingGifts.length} presente
-                  {unopenedGifts.length + unclaimedClothingGifts.length > 1 ? "s" : ""} na porta!
-                </button>
-              )}
-
-              {onOpenInviteFriends && (
-                <button
-                  type="button"
-                  onClick={onOpenInviteFriends}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-purple-500/20 px-3 py-2 text-xs font-extrabold text-purple-200 ring-1 ring-purple-400/45 transition hover:bg-purple-500/30"
-                >
-                  <UserPlus size={14} /> Convidar amigos
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setGoalsModalOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-400/25 to-orange-500/25 px-3 py-2 text-xs font-extrabold text-[#fde68a] ring-1 ring-amber-400/55 transition hover:from-amber-400/35 hover:to-orange-500/35"
-              >
-                {isUnlimited ? <Crown size={14} /> : <Trophy size={14} />}
-                {isUnlimited ? (
-                  "Criador · ∞ Livre"
-                ) : (
-                  <span className="inline-flex items-center gap-1">
-                    Metas · <CoinIcon size={14} /> {economySummary.coinsBalance}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setWallStyleOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/18 px-3 py-2 text-xs font-extrabold text-sky-200 ring-1 ring-sky-400/40 transition hover:bg-sky-500/28"
-              >
-                <Palette size={14} /> Parede & Chão
-              </button>
-
-              <button
-                type="button"
-                onClick={onLeaveDoor}
-                title="Fechar a porta e sair do quarto"
-                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)]"
-              >
-                <DoorOpen size={14} /> Fechar porta
-              </button>
-
+            unopenedGifts.length + unclaimedClothingGifts.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
-                  handleCloseInspection();
-                  setPendingNew(null);
-                  window.localStorage.removeItem("mjz.room3d.boxroom.v3");
-                  setRoom((prev) => {
-                    const fresh = loadRoomState(games);
-                    return {
-                      ...fresh,
-                      wishlist: prev.wishlist,
-                      led: prev.led,
-                      ledOn: prev.ledOn,
-                      bookcases: prev.bookcases,
-                      bookcaseCount: prev.bookcases.length,
-                      shelfCount: prev.bookcases[0]?.shelfCount ?? prev.shelfCount,
-                      shelfLabels: prev.shelfLabels,
-                      shelfDividers: prev.shelfDividers,
-                      wallPosters: prev.wallPosters,
-                      actionFigures: prev.actionFigures,
-                      roomBrightness: prev.roomBrightness,
-                      ledBrightness: prev.ledBrightness,
-                      pcWallpaperUrl: prev.pcWallpaperUrl,
-                      pcGlowColor: prev.pcGlowColor,
-                      pcShowTaskbar: prev.pcShowTaskbar,
-                      mobileQuality: prev.mobileQuality,
-                      economy: prev.economy,
-                    };
-                  });
-                  setRoomToast("Estante reorganizada sem sobreposições!");
+                  controllerRef.current?.focusDoor();
+                  controllerRef.current?.triggerDoorOpen(16);
+                  setRoomToast("🎁 A porta abriu! Clique na caixa de presente atrás da porta pra abrir!");
                 }}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)]"
+                className="inline-flex animate-pulse items-center gap-1.5 rounded-full bg-red-600 px-3 py-2 text-xs font-extrabold text-[#fef08a] shadow-lg ring-2 ring-[#fbbf24]"
               >
-                <Layers size={14} /> Reorganizar
+                <Gift size={14} /> {unopenedGifts.length + unclaimedClothingGifts.length} presente
+                {unopenedGifts.length + unclaimedClothingGifts.length > 1 ? "s" : ""} na porta!
               </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  handleCloseInspection();
-                  setFigureError(null);
-                  setFigureDialog({ tab: "create" });
-                }}
-                className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-300 ring-1 ring-amber-400/40 transition hover:bg-amber-500/25"
-              >
-                <Sparkles size={14} /> + Action Figure 3D
-              </button>
-
-              <button
-                type="button"
-                onClick={handleStartLiveTour}
-                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-2 text-xs font-extrabold text-emerald-300 ring-1 ring-emerald-400/40 transition hover:bg-emerald-500/25"
-              >
-                <HelpCircle size={14} /> Tutorial Guiado
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleToggleFullscreen()}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-3 py-2 text-xs font-extrabold text-[var(--text)] ring-1 ring-[var(--border)] transition hover:ring-[var(--accent)]"
-              >
-                {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                {isFullscreen ? "Sair" : "Tela cheia"}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  handleCloseInspection();
-                  setDrawerTab("collection");
-                  setDrawerOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-2 text-xs font-extrabold text-[var(--on-accent)] shadow-md sm:text-sm"
-              >
-                <Plus size={15} /> Guardar jogo / Quero zerar
-              </button>
-            </>
+            )
           )}
         </div>
       </div>
@@ -5219,265 +5241,6 @@ function RoomShelf3DInner({
             </span>
           ))}
         </div>
-      )}
-
-      {/* Barra de iluminação LED + expansão de estantes/prateleiras + câmera livre (somente dono!) */}
-      {!readOnly && (
-      <div className="mt-3 space-y-2 rounded-2xl bg-[var(--surface)] px-3.5 py-2.5 ring-1 ring-[var(--border)]/50">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setRoom((r) => ({ ...r, ledOn: !r.ledOn }))}
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold transition ${
-                room.ledOn
-                  ? "bg-white/12 text-[var(--text)] ring-1 ring-white/25"
-                  : "bg-[var(--surface-2)] text-[var(--dim)]"
-              }`}
-            >
-              <Lightbulb size={14} style={{ color: room.ledOn ? ledSpec.color : undefined }} />
-              LED {room.ledOn ? "ligado" : "desligado"}
-            </button>
-            <div className="flex items-center gap-1.5">
-              {ROOM_LEDS.map((led) => (
-                <button
-                  key={led.key}
-                  type="button"
-                  title={`LED: ${led.label}`}
-                  aria-label={`LED ${led.label}`}
-                  onClick={() =>
-                    setRoom((r) => ({ ...r, led: led.key as RoomLedKey, ledOn: true }))
-                  }
-                  className={`h-5 w-5 rounded-full transition ${
-                    room.led === led.key && room.ledOn
-                      ? "scale-115 ring-2 ring-white ring-offset-2 ring-offset-[var(--surface)]"
-                      : "opacity-70 hover:opacity-100"
-                  }`}
-                  style={{
-                    backgroundColor: led.color,
-                    boxShadow:
-                      room.led === led.key && room.ledOn ? `0 0 10px ${led.color}` : undefined,
-                  }}
-                />
-              ))}
-            </div>
-          </div>
-
-          {/* Regulagem de iluminação do quarto + intensidade do LED */}
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-bold text-[var(--text)]">
-              <Sun size={13} className="text-[#ffd166]" />
-              <span className="text-[var(--dim)]">Luz quarto:</span>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={room.roomBrightness}
-                onChange={(e) =>
-                  setRoom((r) => ({ ...r, roomBrightness: Number(e.target.value) }))
-                }
-                className="h-1.5 w-20 cursor-pointer accent-[#ffb627]"
-              />
-              <span className="min-w-[2.1rem] text-right font-extrabold">
-                {room.roomBrightness}%
-              </span>
-            </label>
-
-            <label className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-bold text-[var(--text)]">
-              <Lightbulb size={13} style={{ color: ledSpec.color }} />
-              <span className="text-[var(--dim)]">Brilho LED:</span>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={room.ledBrightness}
-                onChange={(e) =>
-                  setRoom((r) => ({ ...r, ledBrightness: Number(e.target.value), ledOn: true }))
-                }
-                className="h-1.5 w-16 cursor-pointer accent-[#ffb627]"
-              />
-              <span className="min-w-[2.1rem] text-right font-extrabold">
-                {room.ledBrightness}%
-              </span>
-            </label>
-
-            {isTouchMobile && (
-              <label className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-bold text-[var(--text)]">
-                <span className="text-[var(--dim)]">Qualidade:</span>
-                <select
-                  value={room.mobileQuality}
-                  onChange={(e) =>
-                    setRoom((r) => ({
-                      ...r,
-                      mobileQuality: e.target.value as MobileQualityMode,
-                    }))
-                  }
-                  className="bg-transparent text-[11px] font-extrabold text-[#ffd166] outline-none"
-                >
-                  <option value="auto" className="bg-[#15131f] text-white">
-                    Auto ({liveMobileTier === "high" ? "Alto" : liveMobileTier === "low" ? "Leve" : "Médio"})
-                  </option>
-                  <option value="low" className="bg-[#15131f] text-white">
-                    Leve
-                  </option>
-                  <option value="medium" className="bg-[#15131f] text-white">
-                    Médio
-                  </option>
-                  <option value="high" className="bg-[#15131f] text-white">
-                    Alto
-                  </option>
-                </select>
-              </label>
-            )}
-          </div>
-
-          {/* Expansão futura: adicionar/remover prateleiras e estantes no quarto! */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] px-2 py-1 text-xs font-bold text-[var(--text)]">
-              <span className="px-1 text-[11px] text-[var(--dim)]">Prateleiras:</span>
-              <button
-                type="button"
-                title="Remover prateleira"
-                disabled={activeBookcaseObj.shelfCount <= MIN_SHELF_COUNT}
-                onClick={() => handleChangeShelfCount(-1)}
-                className="rounded-full bg-[var(--surface)] p-1 hover:text-[var(--accent)] disabled:opacity-35"
-              >
-                <Minus size={12} />
-              </button>
-              <span className="min-w-[1.2rem] text-center font-extrabold">
-                {activeBookcaseObj.shelfCount}
-              </span>
-              <button
-                type="button"
-                title="Adicionar mais uma prateleira"
-                disabled={activeBookcaseObj.shelfCount >= MAX_SHELF_COUNT}
-                onClick={() => handleChangeShelfCount(1)}
-                className="rounded-full bg-[var(--accent)] p-1 text-[var(--on-accent)] disabled:opacity-35"
-              >
-                <Plus size={12} />
-              </button>
-            </div>
-
-            <div className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] px-2 py-1 text-xs font-bold text-[var(--text)]">
-              <span className="px-1 text-[11px] text-[var(--dim)]">Estantes:</span>
-              <button
-                type="button"
-                title="Remover última estante extra"
-                disabled={room.bookcases.length <= MIN_BOOKCASE_COUNT}
-                onClick={() => handleChangeBookcaseCount(-1)}
-                className="rounded-full bg-[var(--surface)] p-1 hover:text-[var(--accent)] disabled:opacity-35"
-              >
-                <Minus size={12} />
-              </button>
-              <span className="min-w-[1.2rem] text-center font-extrabold">
-                {room.bookcases.length}
-              </span>
-              <button
-                type="button"
-                title="Colocar nova estante em qualquer lugar do quarto (até no meio!)"
-                disabled={room.bookcases.length >= MAX_BOOKCASE_COUNT}
-                onClick={() => handleChangeBookcaseCount(1)}
-                className="rounded-full bg-[var(--accent)] p-1 text-[var(--on-accent)] disabled:opacity-35"
-              >
-                <Plus size={12} />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)]/40 pt-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {room.bookcases.length > 1 &&
-              room.bookcases.map((bc, idx) => (
-                <button
-                  key={`bc-${bc.id}`}
-                  type="button"
-                  onClick={() => handleFocusShelf("all", bc.id)}
-                  className={`rounded-full px-2.5 py-1 text-xs font-extrabold transition ${
-                    activeBookcase === bc.id
-                      ? "bg-white/18 text-[var(--text)] ring-1 ring-[var(--accent)]"
-                      : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
-                  }`}
-                >
-                  Estante {idx + 1}
-                </button>
-              ))}
-
-            <button
-              type="button"
-              onClick={() => handleFocusShelf("all")}
-              className={`rounded-full px-2.5 py-1 text-xs font-bold transition ${
-                activeFocus === "all"
-                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
-              }`}
-            >
-              Estante toda
-            </button>
-            {Array.from({ length: activeBookcaseObj.shelfCount }, (_, idx) => (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => handleFocusShelf(idx)}
-                className={`rounded-full px-2.5 py-1 text-xs font-bold transition ${
-                  activeFocus === idx
-                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                    : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
-                }`}
-              >
-                P{idx + 1}
-              </button>
-            ))}
-            <button
-              type="button"
-              title="Olhar pra mesa do PC gamer e pro Action Figure do Agumon 3D"
-              onClick={() => controllerRef.current?.focusPcDesk()}
-              className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-extrabold text-amber-300 ring-1 ring-amber-400/35 hover:bg-amber-500/25"
-            >
-              <Monitor size={12} /> Ver PC / Agumon
-            </button>
-          </div>
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              title="Subir altura da câmera (tecla E ou Espaço)"
-              aria-label="Subir câmera"
-              onClick={() => controllerRef.current?.moveHeightStep(0.32)}
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-bold text-[var(--text)] hover:ring-1 hover:ring-[var(--accent)]"
-            >
-              <ArrowUp size={13} /> Subir
-            </button>
-            <button
-              type="button"
-              title="Descer altura da câmera (tecla Q ou Shift)"
-              aria-label="Descer câmera"
-              onClick={() => controllerRef.current?.moveHeightStep(-0.32)}
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-bold text-[var(--text)] hover:ring-1 hover:ring-[var(--accent)]"
-            >
-              <ArrowDown size={13} /> Descer
-            </button>
-            <button
-              type="button"
-              title="Andar pra frente"
-              aria-label="Aproximar câmera"
-              onClick={() => controllerRef.current?.zoomStep(-0.45)}
-              className="ml-1 rounded-full bg-[var(--surface-2)] p-1.5 text-[var(--text)] hover:ring-1 hover:ring-[var(--accent)]"
-            >
-              <ZoomIn size={14} />
-            </button>
-            <button
-              type="button"
-              title="Andar pra trás"
-              aria-label="Afastar câmera"
-              onClick={() => controllerRef.current?.zoomStep(0.45)}
-              className="rounded-full bg-[var(--surface-2)] p-1.5 text-[var(--text)] hover:ring-1 hover:ring-[var(--accent)]"
-            >
-              <ZoomOut size={14} />
-            </button>
-          </div>
-        </div>
-      </div>
       )}
 
       {/* Aviso quando o usuário está posicionando um jogo novo na estante */}
@@ -5609,11 +5372,31 @@ function RoomShelf3DInner({
               allowFullScreen
               className="h-full w-full border-0"
               onLoad={() => {
+                try {
+                  pcYoutubeIframeRef.current?.contentWindow?.postMessage(
+                    JSON.stringify({ event: "listening", id: "pc-yt" }),
+                    "*",
+                  );
+                } catch {
+                  // ignora
+                }
                 window.setTimeout(() => {
                   sendYouTubeCommand("setVolume", [room.pcYoutubeVolume ?? 65]);
                   if (pcYtMuted) sendYouTubeCommand("mute");
-                  if (!room.pcYoutubePlaying) sendYouTubeCommand("pauseVideo");
-                }, 400);
+                  const target = pcYtSyncTargetRef.current;
+                  if (readOnly && target && target.videoId === activePcYoutubeId) {
+                    const elapsed = target.playing
+                      ? Math.max(0, (Date.now() - target.updatedAt) / 1000)
+                      : 0;
+                    const desired = Math.max(0, target.currentTime + elapsed);
+                    if (desired > 1) {
+                      sendYouTubeCommand("seekTo", [Math.floor(desired), true]);
+                    }
+                    sendYouTubeCommand(target.playing ? "playVideo" : "pauseVideo");
+                  } else if (!room.pcYoutubePlaying) {
+                    sendYouTubeCommand("pauseVideo");
+                  }
+                }, 450);
               }}
             />
           )}
@@ -5631,6 +5414,13 @@ function RoomShelf3DInner({
               title={room.pcYoutubePlaying ? "Pausar vídeo" : "Tocar vídeo"}
               onClick={() => {
                 const nextPlay = !room.pcYoutubePlaying;
+                const liveSec = getLivePcYoutubeTime();
+                pcYtClockRef.current = {
+                  videoId: activePcYoutubeId,
+                  currentTime: liveSec,
+                  updatedAt: Date.now(),
+                  playing: nextPlay,
+                };
                 sendYouTubeCommand(nextPlay ? "playVideo" : "pauseVideo");
                 setRoom((prev) => ({ ...prev, pcYoutubePlaying: nextPlay }));
                 if (!readOnly) {
@@ -5640,6 +5430,8 @@ function RoomShelf3DInner({
                       title: room.pcYoutubeTitle ?? null,
                       playing: nextPlay,
                       volume: room.pcYoutubeVolume ?? 65,
+                      currentTime: liveSec,
+                      updatedAt: Date.now(),
                     },
                   });
                 }
@@ -5804,9 +5596,9 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* Controles rápidos topo direito (sempre acessíveis, inclusive em Tela Cheia!) */}
+        {/* Controles rápidos topo direito (sempre acessíveis dentro do Quarto 3D!) */}
         {!inspectingItem && !inspectingFigure && !readingBook && (
-          <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
+          <div className="absolute top-3 right-3 z-20 flex max-w-[78%] flex-wrap items-center justify-end gap-1.5">
             {remotePeers.length > 0 && (
               <span className="pointer-events-none inline-flex items-center gap-1 rounded-full bg-purple-600/80 px-2.5 py-1.5 text-[11px] font-extrabold text-white ring-1 ring-purple-300/50 backdrop-blur-sm">
                 <Users size={12} /> {remotePeers.length + 1}
@@ -5882,7 +5674,7 @@ function RoomShelf3DInner({
             <span className="pointer-events-none hidden rounded-full bg-black/60 px-3 py-1.5 text-[11px] font-bold text-white/85 ring-1 ring-white/15 backdrop-blur-sm sm:inline-block">
               {sceneItems.length} {sceneItems.length === 1 ? "jogo" : "jogos"}
             </span>
-            {isFullscreen && !readOnly && (
+            {!readOnly && (
               <>
                 <button
                   type="button"
@@ -5922,7 +5714,7 @@ function RoomShelf3DInner({
                 </button>
                 <button
                   type="button"
-                  title="Ajustar iluminação do quarto"
+                  title="Ajustar luz, LED, estantes e opções do quarto"
                   onClick={() => setFsLightingOpen((v) => !v)}
                   className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1.5 text-[11px] font-bold text-[#ffd166] ring-1 ring-white/20 backdrop-blur-sm hover:bg-black/85"
                 >
@@ -5963,11 +5755,11 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* Painel rápido de iluminação dentro do modo Tela Cheia */}
-        {isFullscreen && fsLightingOpen && !inspectingItem && (
-          <div className="absolute top-13 right-3 z-30 w-64 space-y-2.5 rounded-2xl bg-[#120c09]/92 p-3.5 text-xs text-white shadow-2xl ring-1 ring-white/20 backdrop-blur-md">
+        {/* Painel rápido de iluminação, estantes e atalhos dentro do Quarto 3D */}
+        {!readOnly && fsLightingOpen && !inspectingItem && (
+          <div className="absolute top-13 right-3 z-30 w-68 space-y-2.5 rounded-2xl bg-[#120c09]/92 p-3.5 text-xs text-white shadow-2xl ring-1 ring-white/20 backdrop-blur-md">
             <div className="flex items-center justify-between">
-              <span className="font-extrabold">Iluminação do quarto</span>
+              <span className="font-extrabold">Luz & Quarto</span>
               <button
                 type="button"
                 onClick={() => setFsLightingOpen(false)}
@@ -6030,6 +5822,116 @@ function RoomShelf3DInner({
                     style={{ backgroundColor: led.color }}
                   />
                 ))}
+              </div>
+            </div>
+            <div className="space-y-2 border-t border-white/10 pt-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-white/75">Prateleiras</span>
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={activeBookcaseObj.shelfCount <= MIN_SHELF_COUNT}
+                    onClick={() => handleChangeShelfCount(-1)}
+                    className="rounded-full bg-white/12 p-1 hover:bg-white/20 disabled:opacity-35"
+                  >
+                    <Minus size={11} />
+                  </button>
+                  <span className="min-w-[1.2rem] text-center font-extrabold">
+                    {activeBookcaseObj.shelfCount}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={activeBookcaseObj.shelfCount >= MAX_SHELF_COUNT}
+                    onClick={() => handleChangeShelfCount(1)}
+                    className="rounded-full bg-[#ffb627] p-1 text-[#141a38] disabled:opacity-35"
+                  >
+                    <Plus size={11} />
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-white/75">Estantes no quarto</span>
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={room.bookcases.length <= MIN_BOOKCASE_COUNT}
+                    onClick={() => handleChangeBookcaseCount(-1)}
+                    className="rounded-full bg-white/12 p-1 hover:bg-white/20 disabled:opacity-35"
+                  >
+                    <Minus size={11} />
+                  </button>
+                  <span className="min-w-[1.2rem] text-center font-extrabold">
+                    {room.bookcases.length}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={room.bookcases.length >= MAX_BOOKCASE_COUNT}
+                    onClick={() => handleChangeBookcaseCount(1)}
+                    className="rounded-full bg-[#ffb627] p-1 text-[#141a38] disabled:opacity-35"
+                  >
+                    <Plus size={11} />
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {onOpenInviteFriends && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFsLightingOpen(false);
+                      onOpenInviteFriends();
+                    }}
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-full bg-purple-500/25 px-2.5 py-1.5 text-[10px] font-extrabold text-purple-200 ring-1 ring-purple-400/40 hover:bg-purple-500/35"
+                  >
+                    <UserPlus size={12} /> Convidar
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFsLightingOpen(false);
+                    handleCloseInspection();
+                    setPendingNew(null);
+                    window.localStorage.removeItem("mjz.room3d.boxroom.v3");
+                    setRoom((prev) => {
+                      const fresh = loadRoomState(games);
+                      return {
+                        ...fresh,
+                        wishlist: prev.wishlist,
+                        led: prev.led,
+                        ledOn: prev.ledOn,
+                        bookcases: prev.bookcases,
+                        bookcaseCount: prev.bookcases.length,
+                        shelfCount: prev.bookcases[0]?.shelfCount ?? prev.shelfCount,
+                        shelfLabels: prev.shelfLabels,
+                        shelfDividers: prev.shelfDividers,
+                        wallPosters: prev.wallPosters,
+                        actionFigures: prev.actionFigures,
+                        roomBrightness: prev.roomBrightness,
+                        ledBrightness: prev.ledBrightness,
+                        pcWallpaperUrl: prev.pcWallpaperUrl,
+                        pcGlowColor: prev.pcGlowColor,
+                        pcShowTaskbar: prev.pcShowTaskbar,
+                        mobileQuality: prev.mobileQuality,
+                        economy: prev.economy,
+                      };
+                    });
+                    setRoomToast("Estante reorganizada sem sobreposições!");
+                  }}
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-full bg-white/10 px-2.5 py-1.5 text-[10px] font-bold text-white/85 hover:bg-white/20"
+                >
+                  <Layers size={12} /> Reorganizar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFsLightingOpen(false);
+                    onLeaveDoor();
+                  }}
+                  className="inline-flex items-center justify-center gap-1 rounded-full bg-white/10 px-2.5 py-1.5 text-[10px] font-bold text-white/85 hover:bg-white/20"
+                >
+                  <DoorOpen size={12} /> Porta
+                </button>
               </div>
             </div>
             {isTouchMobile && (

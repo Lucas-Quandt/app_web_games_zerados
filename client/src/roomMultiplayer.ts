@@ -19,6 +19,8 @@ export interface RoomMediaSyncPayload {
     title?: string | null;
     playing: boolean;
     volume: number;
+    currentTime?: number;
+    updatedAt?: number;
   } | null;
 }
 
