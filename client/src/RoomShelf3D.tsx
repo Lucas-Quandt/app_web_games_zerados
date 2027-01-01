@@ -28,6 +28,7 @@ import {
   Globe,
   Hand,
   HelpCircle,
+  Home,
   ImagePlus,
   Layers,
   Lightbulb,
@@ -328,10 +329,13 @@ export interface RoomShelf3DProps {
   onProfileUpdated?: (next: UserProfile) => void;
   onOpenInviteFriends?: () => void;
   onExitVisit?: () => void;
+  fullscreenHostRef?: React.RefObject<HTMLDivElement | null>;
+  autoEnter?: boolean;
+  onGoToMyRoom?: () => void;
 }
 
 export function RoomShelf3D(props: RoomShelf3DProps) {
-  const [entered, setEntered] = useState(false);
+  const [entered, setEntered] = useState(Boolean(props.autoEnter));
   const [enterViaDoorway, setEnterViaDoorway] = useState(false);
 
   useEffect(() => {
@@ -392,6 +396,8 @@ function RoomShelf3DInner({
   onProfileUpdated,
   onOpenInviteFriends,
   onExitVisit,
+  fullscreenHostRef,
+  onGoToMyRoom,
   enterViaDoorway,
   onLeaveDoor,
 }: RoomShelf3DProps & {
@@ -607,7 +613,9 @@ function RoomShelf3DInner({
     return null;
   }
 
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(() =>
+    Boolean(typeof document !== "undefined" && document.fullscreenElement),
+  );
   const [fsLightingOpen, setFsLightingOpen] = useState(false);
   const [isTouchMobile, setIsTouchMobile] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
@@ -2599,7 +2607,7 @@ function RoomShelf3DInner({
   }, []);
 
   async function handleToggleFullscreen() {
-    const el = viewportRef.current;
+    const el = fullscreenHostRef?.current ?? viewportRef.current;
     if (!el) return;
     try {
       if (document.fullscreenElement) {
@@ -5929,6 +5937,17 @@ function RoomShelf3DInner({
                   <Plus size={13} /> Guardar jogo
                 </button>
               </>
+            )}
+            {readOnly && onGoToMyRoom && (
+              <button
+                type="button"
+                title="Ir direto para o meu Quarto 3D sem sair da tela cheia"
+                onClick={onGoToMyRoom}
+                className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-2.5 py-1.5 text-[11px] font-extrabold text-[#141a38] shadow hover:brightness-105"
+              >
+                <Home size={13} />
+                <span>Meu quarto</span>
+              </button>
             )}
             <button
               type="button"

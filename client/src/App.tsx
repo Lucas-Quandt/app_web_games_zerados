@@ -2914,6 +2914,8 @@ export function App({
   const [insideOwnRoom, setInsideOwnRoom] = useState(false);
   const [friendInRoomAlert, setFriendInRoomAlert] = useState<UserProfile | null>(null);
   const presenceClientRef = useRef<GlobalAppPresenceClient | null>(null);
+  const roomFsHostRef = useRef<HTMLDivElement | null>(null);
+  const [autoEnterRoom, setAutoEnterRoom] = useState(false);
   const prevFriendsInRoomRef = useRef<Set<string>>(new Set());
   const friendsListRef = useRef(friendsList);
   friendsListRef.current = friendsList;
@@ -3783,51 +3785,67 @@ export function App({
             />
           )
         ) : tab === "quarto" ? (
-          <RoomShelf3D
-            key={visitingProfile?.userId ?? "my-room"}
-            games={allGames}
-            coverOf={coverSrc}
-            backCoverOf={backCoverSrc}
-            roomOwnerUserId={visitingProfile?.userId ?? myProfile?.userId ?? null}
-            roomOwnerProfile={visitingProfile ?? myProfile}
-            myProfile={myProfile}
-            userEmail={userEmail}
-            readOnly={isVisiting}
-            isFriend={isVisitingFriend}
-            friendRequestPending={isVisitingPending}
-            onSendFriendRequest={
-              visitingProfile
-                ? async () => {
-                    await api.sendFriendRequest(visitingProfile.userId);
-                    void queryClient.invalidateQueries({ queryKey: ["friends"] });
-                    setNotice(`Pedido de amizade enviado para @${visitingProfile.username}!`);
-                  }
-                : undefined
-            }
-            onOwnRoomStatusChange={(entered) => {
-              setInsideOwnRoom(entered);
-              if (entered && !isVisiting) {
-                void api.notifyFriendsEnteredMyRoom();
+          <div ref={roomFsHostRef} className="w-full">
+            <RoomShelf3D
+              key={visitingProfile?.userId ?? "my-room"}
+              games={allGames}
+              coverOf={coverSrc}
+              backCoverOf={backCoverSrc}
+              roomOwnerUserId={visitingProfile?.userId ?? myProfile?.userId ?? null}
+              roomOwnerProfile={visitingProfile ?? myProfile}
+              myProfile={myProfile}
+              userEmail={userEmail}
+              readOnly={isVisiting}
+              isFriend={isVisitingFriend}
+              friendRequestPending={isVisitingPending}
+              fullscreenHostRef={roomFsHostRef}
+              autoEnter={autoEnterRoom}
+              onGoToMyRoom={
+                isVisiting
+                  ? () => {
+                      setAutoEnterRoom(true);
+                      setVisitingProfile(null);
+                    }
+                  : undefined
               }
-            }}
-            friends={friendsList}
-            unopenedGifts={isVisiting ? [] : unopenedGifts}
-            unclaimedClothingGifts={isVisiting ? [] : unclaimedClothingGifts}
-            onGiftsChanged={() => {
-              void queryClient.invalidateQueries({ queryKey: ["unopened-gifts"] });
-            }}
-            onClothingGiftsChanged={() => {
-              void queryClient.invalidateQueries({ queryKey: ["unclaimed-clothing-gifts"] });
-            }}
-            onProfileUpdated={(updated) => {
-              queryClient.setQueryData(["my-profile"], updated);
-            }}
-            onOpenInviteFriends={() => {
-              setFriendsModalTab("friends");
-              setFriendsModalOpen(true);
-            }}
-            onExitVisit={exitVisiting}
-          />
+              onSendFriendRequest={
+                visitingProfile
+                  ? async () => {
+                      await api.sendFriendRequest(visitingProfile.userId);
+                      void queryClient.invalidateQueries({ queryKey: ["friends"] });
+                      setNotice(`Pedido de amizade enviado para @${visitingProfile.username}!`);
+                    }
+                  : undefined
+              }
+              onOwnRoomStatusChange={(entered) => {
+                setInsideOwnRoom(entered);
+                if (!entered) setAutoEnterRoom(false);
+                if (entered && !isVisiting) {
+                  void api.notifyFriendsEnteredMyRoom();
+                }
+              }}
+              friends={friendsList}
+              unopenedGifts={isVisiting ? [] : unopenedGifts}
+              unclaimedClothingGifts={isVisiting ? [] : unclaimedClothingGifts}
+              onGiftsChanged={() => {
+                void queryClient.invalidateQueries({ queryKey: ["unopened-gifts"] });
+              }}
+              onClothingGiftsChanged={() => {
+                void queryClient.invalidateQueries({ queryKey: ["unclaimed-clothing-gifts"] });
+              }}
+              onProfileUpdated={(updated) => {
+                queryClient.setQueryData(["my-profile"], updated);
+              }}
+              onOpenInviteFriends={() => {
+                setFriendsModalTab("friends");
+                setFriendsModalOpen(true);
+              }}
+              onExitVisit={() => {
+                setAutoEnterRoom(false);
+                exitVisiting();
+              }}
+            />
+          </div>
         ) : (
           <>
         {/* Busca, ordenação e filtros */}
