@@ -750,8 +750,8 @@ export interface ActionFigureItem {
 export function createDefaultAgumonFigure(): ActionFigureItem {
   return {
     id: "fig-agumon-default",
-    name: "Action Figure",
-    plaqueText: "ACTION FIGURE",
+    name: "Criador de Action Figure",
+    plaqueText: "CRIADOR DE ACTION FIGURE",
     preset: "agumon",
     imageUrl: null,
     baseColor: "#141720",
@@ -1106,9 +1106,25 @@ export function normalizeRoomState(
     const bcMap = new Map(bookcases.map((b) => [b.id, b]));
     const fallbackBcId = bookcases[0]?.id ?? 0;
 
-    const actionFigures: ActionFigureItem[] = Array.isArray(parsed.actionFigures)
-      ? parsed.actionFigures
-      : [createDefaultAgumonFigure()];
+    const rawActionFigures: ActionFigureItem[] = Array.isArray(parsed.actionFigures)
+      ? parsed.actionFigures.map((fig) =>
+          fig.preset === "agumon" || fig.id === "fig-agumon-default"
+            ? {
+                ...fig,
+                preset: "agumon" as const,
+                name: "Criador de Action Figure",
+                plaqueText: "CRIADOR DE ACTION FIGURE",
+              }
+            : fig,
+        )
+      : [];
+    // Garante sempre a presença do Criador de Action Figure fixo (inclusive restaurando contas onde foi removido em testes!)
+    const hasCreatorFigure = rawActionFigures.some(
+      (f) => f.preset === "agumon" || f.id === "fig-agumon-default",
+    );
+    const actionFigures: ActionFigureItem[] = hasCreatorFigure
+      ? rawActionFigures
+      : [createDefaultAgumonFigure(), ...rawActionFigures];
 
     const defFurn = createDefaultFurnitureLayout();
     const rawFurn = parsed.furniture as Partial<RoomFurnitureLayout> | undefined;

@@ -576,6 +576,25 @@ function RoomShelf3DInner({
     [games, coverOf, backCoverOf],
   );
 
+  const clearBedroomPerWallStyles = (
+    perWall: RoomState["perWallStyles"],
+  ): RoomState["perWallStyles"] => {
+    if (!perWall) return undefined;
+    const next: NonNullable<RoomState["perWallStyles"]> = {};
+    for (const [k, v] of Object.entries(perWall) as Array<
+      [RoomWallId, NonNullable<RoomState["perWallStyles"]>[RoomWallId]]
+    >) {
+      if (k.startsWith("corridor-") && v) {
+        next[k] = v;
+      }
+    }
+    return Object.keys(next).length > 0 ? next : undefined;
+  };
+
+  const isCreatorActionFigure = (
+    fig: ActionFigureItem | null | undefined,
+  ): boolean => Boolean(fig && (fig.preset === "agumon" || fig.id === "fig-agumon-default"));
+
   function handleBuyShopItem(item: ShopItemKey) {
     if (readOnly || isUnlimited) return;
     const res = purchaseShopItem(normalizeRoomEconomy(roomRef.current.economy), item);
@@ -3503,6 +3522,15 @@ function RoomShelf3DInner({
     try {
       const res = await fileToArtJpeg(file, 1440);
       setPosterImageUrl(res.previewUrl);
+      if (posterDialog?.editingPosterId) {
+        const pid = posterDialog.editingPosterId;
+        setRoom((prev) => ({
+          ...prev,
+          wallPosters: prev.wallPosters.map((p) =>
+            p.id === pid ? { ...p, imageUrl: res.previewUrl } : p,
+          ),
+        }));
+      }
       setPosterError(null);
     } catch {
       setPosterError("Não consegui ler essa imagem.");
@@ -5521,14 +5549,14 @@ function RoomShelf3DInner({
           ...prev,
           roomWallStyle: "custom",
           roomWallCustomUrl: hdUrl,
-          perWallStyles: undefined,
+          perWallStyles: clearBedroomPerWallStyles(prev.perWallStyles),
           economy: nextEcon,
         };
       });
       setRoomToast(
         singleWall
           ? `Papel de parede HD aplicado só em “${WALL_NAMES[singleWall]}”!`
-          : "Papel de parede tratado em HD pela IA e aplicado em todas as paredes!",
+          : "Papel de parede tratado em HD pela IA e aplicado nas paredes do quarto!",
       );
     } catch {
       const singleWall =
@@ -5552,7 +5580,7 @@ function RoomShelf3DInner({
           ...prev,
           roomWallStyle: "custom",
           roomWallCustomUrl: clean,
-          perWallStyles: undefined,
+          perWallStyles: clearBedroomPerWallStyles(prev.perWallStyles),
           economy: nextEcon,
         };
       });
@@ -5599,14 +5627,14 @@ function RoomShelf3DInner({
           ...prev,
           roomWallStyle: "custom",
           roomWallCustomUrl: hdUrl,
-          perWallStyles: undefined,
+          perWallStyles: clearBedroomPerWallStyles(prev.perWallStyles),
           economy: nextEcon,
         };
       });
       setRoomToast(
         singleWall
           ? `Foto aplicada em HD só em “${WALL_NAMES[singleWall]}”!`
-          : "Foto tratada em HD e aplicada em todas as paredes do quarto!",
+          : "Foto tratada em HD e aplicada nas paredes do quarto!",
       );
     } catch {
       setRoomToast("Não consegui ler essa imagem pra parede.");
@@ -7385,8 +7413,8 @@ function RoomShelf3DInner({
                 </div>
               ) : (
               <>
-              {/* Escopo: Só esta parede OU Todas as paredes do quarto */}
-              {wallStyleTargetWall && wallStyleTargetWall !== "door" && (
+              {/* Escopo: Só esta parede OU Todas as paredes do quarto (não altera o corredor!) */}
+              {wallStyleTargetWall && wallStyleTargetWall !== "door" && !wallStyleTargetWall.startsWith("corridor-") && (
                 <div className="grid grid-cols-2 gap-1 rounded-2xl bg-black/30 p-1 ring-1 ring-white/10">
                   <button
                     type="button"
@@ -7408,7 +7436,7 @@ function RoomShelf3DInner({
                         : "text-white/70 hover:text-white"
                     }`}
                   >
-                    🏠 Todas as paredes
+                    🏠 Todas do quarto
                   </button>
                 </div>
               )}
@@ -7512,14 +7540,14 @@ function RoomShelf3DInner({
                             return {
                               ...prev,
                               roomWallStyle: ws.key,
-                              perWallStyles: undefined,
+                              perWallStyles: clearBedroomPerWallStyles(prev.perWallStyles),
                               economy: nextEcon,
                             };
                           });
                           setRoomToast(
                             singleWall
                               ? `Papel de parede “${ws.label}” aplicado só em ${WALL_NAMES[singleWall]}!`
-                              : `Papel de parede “${ws.label}” aplicado em todas as paredes!`,
+                              : `Papel de parede “${ws.label}” aplicado nas paredes do quarto!`,
                           );
                         }}
                         className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
@@ -7580,7 +7608,7 @@ function RoomShelf3DInner({
                                     ...prev,
                                     roomWallStyle: "solid-color",
                                     roomWallColor: c.hex,
-                                    perWallStyles: undefined,
+                                    perWallStyles: clearBedroomPerWallStyles(prev.perWallStyles),
                                   },
                             );
                           }}
@@ -7628,7 +7656,7 @@ function RoomShelf3DInner({
                                   ...prev,
                                   roomWallStyle: "solid-color",
                                   roomWallColor: hex,
-                                  perWallStyles: undefined,
+                                  perWallStyles: clearBedroomPerWallStyles(prev.perWallStyles),
                                 },
                           );
                         }}
@@ -9389,11 +9417,13 @@ function RoomShelf3DInner({
                 </span>
                 <div className="min-w-0">
                   <p className="font-[family-name:var(--font-display)] truncate text-sm font-extrabold">
-                    {inspectingFigure.name}
+                    {isCreatorActionFigure(inspectingFigure)
+                      ? "Criador de Action Figure"
+                      : inspectingFigure.name}
                   </p>
                   <p className="truncate text-[11px] text-white/70">
-                    {inspectingFigure.preset === "agumon"
-                      ? "Arrasta pra girar 360° · Exemplo: clique em + Criar Action Figure pra criar o personagem que quiser!"
+                    {isCreatorActionFigure(inspectingFigure)
+                      ? "Arrasta pra girar 360° · Clique em + Criar outro Action Figure pra fazer o personagem que quiser!"
                       : "Arrasta pra girar 360° e inspecionar todos os detalhes no pedestal"}
                   </p>
                 </div>
@@ -9460,11 +9490,12 @@ function RoomShelf3DInner({
                     <Move size={13} /> Colocar em outro lugar
                   </button>
                 )}
-                {!readOnly && (
+                {!readOnly && !isCreatorActionFigure(inspectingFigure) && (
                   <button
                     type="button"
                     onClick={() => {
                       const fig = inspectingFigure;
+                      if (isCreatorActionFigure(fig)) return;
                       setInspectingFigureId(null);
                       setGiftRecipientId(friends[0]?.profile.userId ?? "");
                       setGiftErr(null);
@@ -9519,6 +9550,12 @@ function RoomShelf3DInner({
                 <button
                   type="button"
                   onClick={() => {
+                    if (isCreatorActionFigure(inspectingFigure)) {
+                      setRoomToast(
+                        "Esse action figure nao pode ser exclui-do, pois você precisa dele para fazer outros action figures",
+                      );
+                      return;
+                    }
                     const id = inspectingFigure.id;
                     const name = inspectingFigure.name;
                     setInspectingFigureId(null);
@@ -11181,14 +11218,20 @@ function RoomShelf3DInner({
           );
         })()}
 
-        {/* MODAL INTERATIVO DA PAREDE OU ATRÁS DA PORTA: Buscar / Google / Criar pôster com IA */}
+        {/* PAINEL INTERATIVO DA PAREDE OU ATRÁS DA PORTA (SEM FUNDO EMBAÇADO ao editar pra ver mudar em tempo real!) */}
         {posterDialog && (
           <div
-            className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
-            onClick={() => setPosterDialog(null)}
+            className={
+              posterDialog.editingPosterId
+                ? "pointer-events-none absolute inset-0 z-40 flex items-center justify-end p-3"
+                : "absolute inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
+            }
+            onClick={() => {
+              if (!posterDialog.editingPosterId) setPosterDialog(null);
+            }}
           >
             <div
-              className="max-h-[90%] w-full max-w-md space-y-3 overflow-y-auto rounded-3xl bg-[#15131f] p-4 text-white shadow-2xl ring-1 ring-white/15"
+              className="pointer-events-auto max-h-[92%] w-full max-w-md space-y-3 overflow-y-auto rounded-3xl bg-[#15131f]/95 p-4 text-white shadow-2xl ring-1 ring-white/20"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between">
@@ -11446,7 +11489,18 @@ function RoomShelf3DInner({
                           <button
                             key={r.url}
                             type="button"
-                            onClick={() => setPosterImageUrl(r.url)}
+                            onClick={() => {
+                              setPosterImageUrl(r.url);
+                              if (posterDialog?.editingPosterId) {
+                                const pid = posterDialog.editingPosterId;
+                                setRoom((prev) => ({
+                                  ...prev,
+                                  wallPosters: prev.wallPosters.map((p) =>
+                                    p.id === pid ? { ...p, imageUrl: r.url } : p,
+                                  ),
+                                }));
+                              }
+                            }}
                             className={`aspect-[3/4] overflow-hidden rounded-lg bg-black/40 ring-2 transition ${
                               posterImageUrl === r.url
                                 ? "ring-[#ffb627]"
@@ -11658,8 +11712,20 @@ function RoomShelf3DInner({
                         key={st.key}
                         type="button"
                         onClick={() => {
+                          const framedVal = st.key !== "poster-sheet" && st.key !== "frameless";
                           setPosterStyle(st.key);
-                          setPosterFramed(st.key !== "poster-sheet" && st.key !== "frameless");
+                          setPosterFramed(framedVal);
+                          if (posterDialog?.editingPosterId) {
+                            const pid = posterDialog.editingPosterId;
+                            setRoom((prev) => ({
+                              ...prev,
+                              wallPosters: prev.wallPosters.map((p) =>
+                                p.id === pid
+                                  ? { ...p, posterStyle: st.key, framed: framedVal }
+                                  : p,
+                              ),
+                            }));
+                          }
                         }}
                         className={`flex items-center gap-1.5 rounded-xl px-2 py-1.5 text-left text-[10.5px] font-extrabold transition ${
                           active
@@ -11680,7 +11746,19 @@ function RoomShelf3DInner({
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setPosterLit((v) => !v)}
+                    onClick={() => {
+                      const nextLit = !posterLit;
+                      setPosterLit(nextLit);
+                      if (posterDialog?.editingPosterId) {
+                        const pid = posterDialog.editingPosterId;
+                        setRoom((prev) => ({
+                          ...prev,
+                          wallPosters: prev.wallPosters.map((p) =>
+                            p.id === pid ? { ...p, lit: nextLit } : p,
+                          ),
+                        }));
+                      }
+                    }}
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold ${
                       posterLit
                         ? "bg-[#ffb627]/25 text-[#ffd166] ring-1 ring-[#ffb627]/50"
@@ -11697,7 +11775,18 @@ function RoomShelf3DInner({
                           key={led.key}
                           type="button"
                           title={`Cor da luz: ${led.label}`}
-                          onClick={() => setPosterLightColor(led.color)}
+                          onClick={() => {
+                            setPosterLightColor(led.color);
+                            if (posterDialog?.editingPosterId) {
+                              const pid = posterDialog.editingPosterId;
+                              setRoom((prev) => ({
+                                ...prev,
+                                wallPosters: prev.wallPosters.map((p) =>
+                                  p.id === pid ? { ...p, lightColor: led.color } : p,
+                                ),
+                              }));
+                            }
+                          }}
                           className={`h-4 w-4 rounded-full ${
                             posterLightColor === led.color ? "scale-115 ring-2 ring-white" : "opacity-70"
                           }`}
@@ -11835,10 +11924,10 @@ function RoomShelf3DInner({
               {selectedFigure?.preset === "agumon" && (
                 <div className="rounded-2xl bg-rose-500/15 p-3 text-xs leading-relaxed text-rose-100 ring-1 ring-rose-400/40">
                   <p className="font-extrabold text-rose-300">
-                    ❗ Action Figure Fixo (Criador de Action Figures)
+                    ❗ Criador de Action Figure (Fixo do Quarto)
                   </p>
                   <p className="mt-1 text-[11px] text-white/85">
-                    Este Action Figure fixo pode ser movido pra qualquer lugar do quarto, e clicando nele você pode <b>criar o Action Figure 3D do personagem que quiser</b>!
+                    O <b>Criador de Action Figure</b> não pode ser excluído nem dado de presente — ele serve justamente para você <b>criar o Action Figure 3D do personagem que quiser</b> e pode ser movido livremente pelo quarto!
                   </p>
                 </div>
               )}

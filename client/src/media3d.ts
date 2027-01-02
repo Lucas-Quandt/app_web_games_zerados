@@ -2569,6 +2569,7 @@ export function buildThreePhysicalMediaGroup(opts: {
   const backCanvas = document.createElement("canvas");
   drawBackDetailCanvas(backCanvas, opts.format, shellParams.color);
   const backTex = new THREE.CanvasTexture(backCanvas);
+  backTex.colorSpace = THREE.SRGBColorSpace;
   backTex.anisotropy = opts.maxAniso ?? 4;
   backTex.needsUpdate = true;
   disposables.push(backTex);
@@ -2580,6 +2581,7 @@ export function buildThreePhysicalMediaGroup(opts: {
     const frontCanvas = document.createElement("canvas");
     drawFrontLabelCanvas(frontCanvas, opts.format, opts.title, null, Boolean(opts.labelFullBleed));
     const cTex = new THREE.CanvasTexture(frontCanvas);
+    cTex.colorSpace = THREE.SRGBColorSpace;
     cTex.anisotropy = opts.maxAniso ?? 4;
     cTex.needsUpdate = true;
     disposables.push(cTex);
@@ -2641,7 +2643,10 @@ export function buildThreePhysicalMediaGroup(opts: {
     return geo;
   };
 
-  const group = new THREE.Group();
+  // Grupo externo mantém scale = 1 para que animações externas (ex.: slot.group.scale.setScalar(1))
+  // NUNCA sobrescrevam a escala física correta em metros do disco/cartucho!
+  const outerGroup = new THREE.Group();
+  const innerGroup = new THREE.Group();
   const box = new THREE.Box3();
 
   if (opaque.length >= FLOATS_PER_VERT * 3) {
@@ -2656,7 +2661,7 @@ export function buildThreePhysicalMediaGroup(opts: {
       side: THREE.DoubleSide,
     });
     const mesh = new THREE.Mesh(geo, mat);
-    group.add(mesh);
+    innerGroup.add(mesh);
     disposables.push(geo, mat);
     if (geo.boundingBox) box.union(geo.boundingBox);
   }
@@ -2676,7 +2681,7 @@ export function buildThreePhysicalMediaGroup(opts: {
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.renderOrder = 2;
-    group.add(mesh);
+    innerGroup.add(mesh);
     disposables.push(geo, mat);
     if (geo.boundingBox) box.union(geo.boundingBox);
   }
@@ -2685,7 +2690,8 @@ export function buildThreePhysicalMediaGroup(opts: {
   box.getSize(size);
   const maxXY = Math.max(0.01, size.x, size.y);
   const sc = opts.targetMaxDim / maxXY;
-  group.scale.setScalar(sc);
+  innerGroup.scale.setScalar(sc);
+  outerGroup.add(innerGroup);
 
-  return { group, disposables };
+  return { group: outerGroup, disposables };
 }
