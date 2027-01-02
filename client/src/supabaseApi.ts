@@ -796,7 +796,33 @@ async function hydrateProfiles(rows: ProfileRow[]): Promise<Map<string, UserProf
 }
 
 const STORAGE_BUCKET = "game-art";
-const SIGNED_URL_TTL_SECONDS = 3600;
+const STORAGE_CACHE_CONTROL = "31536000"; // 1 ano (arquivos com hash/timestamp são imutáveis!)
+
+// CDNs oficiais verificadas com Access-Control-Allow-Origin: * (funcionam direto no 2D e 3D sem gastar Egress nem Storage!)
+const DIRECT_CORS_ART_HOSTS = new Set([
+  "image.tmdb.org",
+  "cdn.cloudflare.steamstatic.com",
+  "shared.fastly.steamstatic.com",
+  "shared.akamai.steamstatic.com",
+  "media.rawg.io",
+  "images.igdb.com",
+  "upload.wikimedia.org",
+]);
+
+function isDirectExternalArtUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  try {
+    const u = new URL(url.trim());
+    if (u.protocol !== "https:") return false;
+    return DIRECT_CORS_ART_HOSTS.has(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function isExternalHttpUrl(value: string | null | undefined): boolean {
+  return typeof value === "string" && /^https?:\/\//i.test(value.trim());
+}
 
 const BUILTIN_ART_TITLES: Record<string, string[]> = {
   ff1: ["Final Fantasy 1", "Final Fantasy I", "Final Fantasy"],
@@ -901,6 +927,11 @@ function clean(value: string | null): string | null {
 }
 
 async function requireUserId(): Promise<string> {
+  // Lê sessão em memória primeiro (0 chamadas de rede; evita milhares de GET /auth/v1/user!)
+  const { data: sessionData } = await supabase.auth.getSession();
+  if (sessionData.session?.user?.id) {
+    return sessionData.session.user.id;
+  }
   const { data, error } = await supabase.auth.getUser();
   if (error || !data.user) {
     throw new Error("Tua sessão expirou. Entra novamente pra continuar.");
@@ -941,6 +972,78 @@ function decodeBase64Image(
   }
 }
 
+type StorageImagePreset = "cover" | "backdrop" | "room" | "sticker" | "avatar";
+
+const IMAGE_PRESET_CONFIG: Record<StorageImagePreset, { maxDim: number; quality: number }> = {
+  cover: { maxDim: 1000, quality: 0.86 },
+  backdrop: { maxDim: 1600, quality: 0.86 },
+  room: { maxDim: 1600, quality: 0.86 },
+  sticker: { maxDim: 1024, quality: 0.88 },
+  avatar: { maxDim: 512, quality: 0.86 },
+};
+
+/** Converte e redimensiona imagens no navegador pra WebP nítido de alta qualidade (preservando transparência e GIFs!) */
+async function optimizeImageForStorage(
+  decoded: { bytes: Uint8Array; contentType: string; ext: string },
+  preset: StorageImagePreset,
+): Promise<{ bytes: Uint8Array; contentType: string; ext: string }> {
+  // Mantém GIFs animados intactos e evita retrabalho em WebPs já super leves
+  if (decoded.contentType === "image/gif") return decoded;
+  if (decoded.contentType === "image/webp" && decoded.bytes.byteLength <= 90_000) {
+    return decoded;
+  }
+  if (typeof document === "undefined" || typeof URL === "undefined") {
+    return decoded;
+  }
+
+  const { maxDim, quality } = IMAGE_PRESET_CONFIG[preset];
+  const blobUrl = URL.createObjectURL(
+    new Blob([decoded.bytes.buffer.slice(decoded.bytes.byteOffset, decoded.bytes.byteOffset + decoded.bytes.byteLength) as ArrayBuffer], {
+      type: decoded.contentType,
+    }),
+  );
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("decode failed"));
+      el.src = blobUrl;
+    });
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    if (srcW < 2 || srcH < 2) return decoded;
+
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const dstW = Math.max(1, Math.round(srcW * scale));
+    const dstH = Math.max(1, Math.round(srcH * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return decoded;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, dstW, dstH);
+
+    const webpBlob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), "image/webp", quality),
+    );
+    if (!webpBlob || webpBlob.type !== "image/webp") return decoded;
+
+    const outBytes = new Uint8Array(await webpBlob.arrayBuffer());
+    // Só substitui se realmente reduziu o tamanho (ou se precisou redimensionar uma imagem gigante)
+    if (outBytes.byteLength > 0 && (outBytes.byteLength < decoded.bytes.byteLength || scale < 0.95)) {
+      return { bytes: outBytes, contentType: "image/webp", ext: "webp" };
+    }
+    return decoded;
+  } catch {
+    return decoded;
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
+
 async function uploadArtToStorage(
   userId: string,
   gameId: number,
@@ -954,21 +1057,28 @@ async function uploadArtToStorage(
 
   // Se for uma chave já salva no próprio bucket desse usuário (reaproveitamento)
   const cleanPreview = previewKey?.trim();
-  if (cleanPreview && cleanPreview.startsWith(`${userId}/`)) {
+  if (cleanPreview && (cleanPreview.startsWith(`${userId}/`) || isDirectExternalArtUrl(cleanPreview))) {
     return { key: cleanPreview, error: null };
+  }
+
+  // Se veio de uma CDN oficial com CORS aberto (TMDB, Steam, RAWG, IGDB, Wikimedia) e não é upload local,
+  // salva direto o link externo no banco -> ZERO gasto de Storage e ZERO Egress no Supabase!
+  const cleanUrl = url?.trim();
+  if (!imageData && cleanUrl && isDirectExternalArtUrl(cleanUrl)) {
+    return { key: cleanUrl, error: null };
   }
 
   let decoded = imageData ? decodeBase64Image(imageData) : null;
 
   // Se o navegador não conseguiu ler os bytes (CORS), pede pra Edge Function baixar.
-  if (!decoded && url) {
+  if (!decoded && cleanUrl) {
     const { data, error } = await supabase.functions.invoke<{
       base64?: string;
       contentType?: string;
       ext?: string;
       error?: string;
     }>("game-art-search", {
-      body: { op: "fetch_image", url },
+      body: { op: "fetch_image", url: cleanUrl },
     });
     if (!error && data?.base64) {
       decoded = decodeBase64Image(data.base64);
@@ -979,11 +1089,17 @@ async function uploadArtToStorage(
     return { key: null, error: `Não consegui baixar/guardar essa ${label}.` };
   }
 
-  const path = `${userId}/${gameId}-${kind}-${Date.now()}.${decoded.ext}`;
+  const optimized = await optimizeImageForStorage(
+    decoded,
+    kind === "backdrop" ? "backdrop" : "cover",
+  );
+
+  const path = `${userId}/${gameId}-${kind}-${Date.now()}.${optimized.ext}`;
   const { error: uploadError } = await supabase.storage
     .from(STORAGE_BUCKET)
-    .upload(path, decoded.bytes, {
-      contentType: decoded.contentType,
+    .upload(path, optimized.bytes, {
+      contentType: optimized.contentType,
+      cacheControl: STORAGE_CACHE_CONTROL,
       upsert: true,
     });
 
@@ -1063,15 +1179,17 @@ async function findKnownArt(
 }
 
 async function signStorageKeys(keys: string[]): Promise<Map<string, string>> {
+  // Bucket público com Cache-Control longo -> URL fixa e imutável (0 chamadas de rede + cache real no navegador e CDN!)
   const unique = [...new Set(keys.filter(Boolean))];
   const map = new Map<string, string>();
-  if (unique.length === 0) return map;
-  const { data } = await supabase.storage
-    .from(STORAGE_BUCKET)
-    .createSignedUrls(unique, SIGNED_URL_TTL_SECONDS);
-  for (const item of data ?? []) {
-    if (item.path && item.signedUrl) {
-      map.set(item.path, item.signedUrl);
+  for (const key of unique) {
+    if (isExternalHttpUrl(key) || key.startsWith("data:")) {
+      map.set(key, key);
+      continue;
+    }
+    const { data } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(key);
+    if (data?.publicUrl) {
+      map.set(key, data.publicUrl);
     }
   }
   return map;
@@ -1098,7 +1216,7 @@ function extractStorageKeyFromUrl(url: string): string | null {
   }
   const cached = signedRoomUrlToKey.get(url);
   if (cached) return cached;
-  const match = url.match(/\/storage\/v1\/object\/sign\/game-art\/([^?]+)/);
+  const match = url.match(/\/storage\/v1\/object\/(?:public|sign)\/game-art\/([^?]+)/);
   if (match?.[1]) {
     try {
       return decodeURIComponent(match[1]);
@@ -1112,6 +1230,7 @@ function extractStorageKeyFromUrl(url: string): string | null {
 async function prepareRoomAssetForCloud(
   userId: string,
   value: string | null | undefined,
+  preset: StorageImagePreset = "room",
 ): Promise<string | null> {
   if (!value) return null;
   const trimmed = value.trim();
@@ -1125,12 +1244,14 @@ async function prepareRoomAssetForCloud(
   if (trimmed.startsWith("data:image/")) {
     const decoded = decodeBase64Image(trimmed);
     if (!decoded) return null;
-    const path = `${userId}/room/${fastBytesHash(decoded.bytes)}.${decoded.ext}`;
+    const optimized = await optimizeImageForStorage(decoded, preset);
+    const path = `${userId}/room/${fastBytesHash(optimized.bytes)}.${optimized.ext}`;
     if (!uploadedRoomKeys.has(path)) {
       const { error } = await supabase.storage
         .from(STORAGE_BUCKET)
-        .upload(path, decoded.bytes, {
-          contentType: decoded.contentType,
+        .upload(path, optimized.bytes, {
+          contentType: optimized.contentType,
+          cacheControl: STORAGE_CACHE_CONTROL,
           upsert: true,
         });
       if (!error) {
@@ -1150,40 +1271,65 @@ async function dehydrateRoomForCloud(
   userId: string,
   state: RoomState,
 ): Promise<Record<string, unknown>> {
-  const pcWallpaperUrl = await prepareRoomAssetForCloud(userId, state.pcWallpaperUrl);
-  const roomWallCustomUrl = await prepareRoomAssetForCloud(userId, state.roomWallCustomUrl);
-  const rugImageUrl = await prepareRoomAssetForCloud(userId, state.rugImageUrl ?? null);
+  const pcWallpaperUrl = await prepareRoomAssetForCloud(userId, state.pcWallpaperUrl, "room");
+  const roomWallCustomUrl = await prepareRoomAssetForCloud(userId, state.roomWallCustomUrl, "room");
+  const roomFloorCustomUrl = await prepareRoomAssetForCloud(userId, state.roomFloorCustomUrl ?? null, "room");
+  const corridorFloorCustomUrl = await prepareRoomAssetForCloud(userId, state.corridorFloorCustomUrl ?? null, "room");
+  const cinemaFloorCustomUrl = await prepareRoomAssetForCloud(userId, state.cinemaFloorCustomUrl ?? null, "room");
+  const rugImageUrl = await prepareRoomAssetForCloud(userId, state.rugImageUrl ?? null, "room");
+  const bedBlanketImageUrl = await prepareRoomAssetForCloud(
+    userId,
+    state.bedBlanketImageUrl ?? null,
+    "room",
+  );
+
+  let perWallStyles: RoomState["perWallStyles"] = state.perWallStyles;
+  if (state.perWallStyles && typeof state.perWallStyles === "object") {
+    const entries = await Promise.all(
+      Object.entries(state.perWallStyles).map(async ([k, ov]) => {
+        if (!ov) return [k, ov] as const;
+        return [
+          k,
+          {
+            ...ov,
+            customUrl: await prepareRoomAssetForCloud(userId, ov.customUrl ?? null, "room"),
+          },
+        ] as const;
+      }),
+    );
+    perWallStyles = Object.fromEntries(entries) as RoomState["perWallStyles"];
+  }
 
   const wallPosters = await Promise.all(
     state.wallPosters.map(async (p) => ({
       ...p,
-      imageUrl: await prepareRoomAssetForCloud(userId, p.imageUrl),
+      imageUrl: await prepareRoomAssetForCloud(userId, p.imageUrl, "room"),
     })),
   );
 
   const shelfStickers = await Promise.all(
     (state.shelfStickers ?? []).map(async (s) => ({
       ...s,
-      imageUrl: await prepareRoomAssetForCloud(userId, s.imageUrl),
+      imageUrl: await prepareRoomAssetForCloud(userId, s.imageUrl, "sticker"),
     })),
   );
 
   const actionFigures = await Promise.all(
     state.actionFigures.map(async (f) => ({
       ...f,
-      imageUrl: await prepareRoomAssetForCloud(userId, f.imageUrl),
+      imageUrl: await prepareRoomAssetForCloud(userId, f.imageUrl, "sticker"),
     })),
   );
 
   const wishlist = await Promise.all(
     state.wishlist.map(async (w) => ({
       ...w,
-      coverUrl: await prepareRoomAssetForCloud(userId, w.coverUrl),
-      backCoverUrl: await prepareRoomAssetForCloud(userId, w.backCoverUrl),
+      coverUrl: await prepareRoomAssetForCloud(userId, w.coverUrl, "cover"),
+      backCoverUrl: await prepareRoomAssetForCloud(userId, w.backCoverUrl, "cover"),
       discArtUrls: w.discArtUrls?.length
         ? (
             await Promise.all(
-              w.discArtUrls.map((u) => prepareRoomAssetForCloud(userId, u)),
+              w.discArtUrls.map((u) => prepareRoomAssetForCloud(userId, u, "cover")),
             )
           ).filter((u): u is string => Boolean(u))
         : undefined,
@@ -1194,7 +1340,12 @@ async function dehydrateRoomForCloud(
     ...state,
     pcWallpaperUrl,
     roomWallCustomUrl,
+    perWallStyles,
+    roomFloorCustomUrl,
+    corridorFloorCustomUrl,
+    cinemaFloorCustomUrl,
     rugImageUrl,
+    bedBlanketImageUrl,
     wallPosters,
     shelfStickers,
     actionFigures,
@@ -1214,7 +1365,14 @@ async function hydrateRoomFromCloud(
 
   collect(rawState.pcWallpaperUrl);
   collect(rawState.roomWallCustomUrl);
+  collect(rawState.roomFloorCustomUrl);
+  collect(rawState.corridorFloorCustomUrl);
+  collect(rawState.cinemaFloorCustomUrl);
   collect(rawState.rugImageUrl);
+  collect(rawState.bedBlanketImageUrl);
+  if (rawState.perWallStyles && typeof rawState.perWallStyles === "object") {
+    for (const ov of Object.values(rawState.perWallStyles)) collect(ov?.customUrl);
+  }
   for (const p of rawState.wallPosters ?? []) collect(p.imageUrl);
   for (const s of rawState.shelfStickers ?? []) collect(s.imageUrl);
   for (const f of rawState.actionFigures ?? []) collect(f.imageUrl);
@@ -1239,11 +1397,26 @@ async function hydrateRoomFromCloud(
     return val;
   };
 
+  const hydratedPerWallStyles =
+    rawState.perWallStyles && typeof rawState.perWallStyles === "object"
+      ? (Object.fromEntries(
+          Object.entries(rawState.perWallStyles).map(([k, ov]) => [
+            k,
+            ov ? { ...ov, customUrl: resolveUrl(ov.customUrl) } : ov,
+          ]),
+        ) as RoomState["perWallStyles"])
+      : rawState.perWallStyles;
+
   return {
     ...rawState,
     pcWallpaperUrl: resolveUrl(rawState.pcWallpaperUrl),
     roomWallCustomUrl: resolveUrl(rawState.roomWallCustomUrl),
+    perWallStyles: hydratedPerWallStyles,
+    roomFloorCustomUrl: resolveUrl(rawState.roomFloorCustomUrl),
+    corridorFloorCustomUrl: resolveUrl(rawState.corridorFloorCustomUrl),
+    cinemaFloorCustomUrl: resolveUrl(rawState.cinemaFloorCustomUrl),
     rugImageUrl: resolveUrl(rawState.rugImageUrl),
+    bedBlanketImageUrl: resolveUrl(rawState.bedBlanketImageUrl),
     wallPosters: (rawState.wallPosters ?? []).map((p) => ({
       ...p,
       imageUrl: resolveUrl(p.imageUrl),
@@ -1968,7 +2141,7 @@ export const supabaseApi = {
         if (r.cover_back_blob_key) inUse.add(r.cover_back_blob_key);
         if (r.backdrop_blob_key) inUse.add(r.backdrop_blob_key);
       }
-      const orphan = [...new Set(keys)].filter((k) => !inUse.has(k));
+      const orphan = [...new Set(keys)].filter((k) => !inUse.has(k) && !isExternalHttpUrl(k));
       if (orphan.length > 0) {
         await supabase.storage.from(STORAGE_BUCKET).remove(orphan);
       }
@@ -2120,11 +2293,13 @@ export const supabaseApi = {
     } else if (args.avatarImageData) {
       const decoded = decodeBase64Image(args.avatarImageData);
       if (!decoded) throw new Error("Imagem de avatar inválida.");
-      const storagePath = `${userId}/avatar/profile-${Date.now().toString(36)}.${decoded.ext}`;
+      const optimized = await optimizeImageForStorage(decoded, "avatar");
+      const storagePath = `${userId}/avatar/profile-${Date.now().toString(36)}.${optimized.ext}`;
       const { error: upErr } = await supabase.storage
         .from(STORAGE_BUCKET)
-        .upload(storagePath, decoded.bytes, {
-          contentType: decoded.contentType,
+        .upload(storagePath, optimized.bytes, {
+          contentType: optimized.contentType,
+          cacheControl: STORAGE_CACHE_CONTROL,
           upsert: true,
         });
       if (upErr) throw new Error(`Falha ao enviar foto do perfil: ${upErr.message}`);
@@ -2250,11 +2425,13 @@ export const supabaseApi = {
         }
       }
       if (decoded) {
-        const storagePath = `${userId}/avatar/shirt-${fastBytesHash(decoded.bytes)}.${decoded.ext}`;
+        const optimized = await optimizeImageForStorage(decoded, "sticker");
+        const storagePath = `${userId}/avatar/shirt-${fastBytesHash(optimized.bytes)}.${optimized.ext}`;
         const { error: upErr } = await supabase.storage
           .from(STORAGE_BUCKET)
-          .upload(storagePath, decoded.bytes, {
-            contentType: decoded.contentType,
+          .upload(storagePath, optimized.bytes, {
+            contentType: optimized.contentType,
+            cacheControl: STORAGE_CACHE_CONTROL,
             upsert: true,
           });
         if (upErr) throw new Error(`Falha ao salvar estampa da camisa: ${upErr.message}`);
@@ -2386,11 +2563,13 @@ export const supabaseApi = {
         if (!fErr && fData?.base64) decoded = decodeBase64Image(fData.base64);
       }
       if (decoded) {
-        const storagePath = `${userId}/avatar/bottom-${fastBytesHash(decoded.bytes)}.${decoded.ext}`;
+        const optimized = await optimizeImageForStorage(decoded, "sticker");
+        const storagePath = `${userId}/avatar/bottom-${fastBytesHash(optimized.bytes)}.${optimized.ext}`;
         const { error: upErr } = await supabase.storage
           .from(STORAGE_BUCKET)
-          .upload(storagePath, decoded.bytes, {
-            contentType: decoded.contentType,
+          .upload(storagePath, optimized.bytes, {
+            contentType: optimized.contentType,
+            cacheControl: STORAGE_CACHE_CONTROL,
             upsert: true,
           });
         if (upErr) throw new Error(`Falha ao salvar estampa da peça: ${upErr.message}`);
@@ -2477,11 +2656,13 @@ export const supabaseApi = {
         if (!decoded) {
           throw new Error("Não consegui carregar essa imagem da estampa. Escolha outra imagem ou foto!");
         }
-        const storagePath = `${userId}/avatar/cloth-gift-${fastBytesHash(decoded.bytes)}.${decoded.ext}`;
+        const optimized = await optimizeImageForStorage(decoded, "sticker");
+        const storagePath = `${userId}/avatar/cloth-gift-${fastBytesHash(optimized.bytes)}.${optimized.ext}`;
         const { error: upErr } = await supabase.storage
           .from(STORAGE_BUCKET)
-          .upload(storagePath, decoded.bytes, {
-            contentType: decoded.contentType,
+          .upload(storagePath, optimized.bytes, {
+            contentType: optimized.contentType,
+            cacheControl: STORAGE_CACHE_CONTROL,
             upsert: true,
           });
         if (upErr) throw new Error(`Falha ao enviar estampa do presente: ${upErr.message}`);
@@ -2929,11 +3110,13 @@ export const supabaseApi = {
       } else if (rawImg.startsWith("data:image/")) {
         const decoded = decodeBase64Image(rawImg);
         if (decoded) {
-          const path = `${userId}/gift/${fastBytesHash(decoded.bytes)}.${decoded.ext}`;
+          const optimized = await optimizeImageForStorage(decoded, "sticker");
+          const path = `${userId}/gift/${fastBytesHash(optimized.bytes)}.${optimized.ext}`;
           const { error: upErr } = await supabase.storage
             .from(STORAGE_BUCKET)
-            .upload(path, decoded.bytes, {
-              contentType: decoded.contentType,
+            .upload(path, optimized.bytes, {
+              contentType: optimized.contentType,
+              cacheControl: STORAGE_CACHE_CONTROL,
               upsert: true,
             });
           if (!upErr) {

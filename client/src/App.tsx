@@ -2885,21 +2885,21 @@ export function App({
   const invitesQuery = useQuery({
     queryKey: ["room-invites"],
     queryFn: () => api.listIncomingRoomInvites(),
-    refetchInterval: 25000,
+    refetchInterval: 120_000,
   });
   const incomingInvites = invitesQuery.data ?? [];
 
   const giftsQuery = useQuery({
     queryKey: ["unopened-gifts"],
     queryFn: () => api.listUnopenedGifts(),
-    refetchInterval: 25000,
+    refetchInterval: 120_000,
   });
   const unopenedGifts = giftsQuery.data ?? [];
 
   const clothingGiftsQuery = useQuery({
     queryKey: ["unclaimed-clothing-gifts"],
     queryFn: () => api.listUnclaimedClothingGifts(),
-    refetchInterval: 25000,
+    refetchInterval: 120_000,
   });
   const unclaimedClothingGifts = clothingGiftsQuery.data ?? [];
 
