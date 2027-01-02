@@ -148,6 +148,7 @@ import {
   normalizeRoomState,
   parseDeezerEmbedUrl,
   parseSpotifyEmbedUrl,
+  parseYouTubeMusicEmbedUrl,
   parseYouTubeVideoId,
   POSE_LABELS,
   POSTER_SIZES,
@@ -208,12 +209,21 @@ interface PendingNewItem {
 }
 
 interface ShelfDialogState {
-  tab: "label" | "divider" | "stickers";
+  tab: "label" | "divider";
   bookcase: number;
   shelf: number;
+  wallShelfId?: string | null;
   x: number;
   editingLabelId?: string;
   editingDividerId?: string;
+}
+
+interface WallRadialMenuState {
+  wall: RoomWallId;
+  u: number;
+  y: number;
+  screenX: number;
+  screenY: number;
 }
 
 interface BookcaseDialogState {
@@ -490,7 +500,13 @@ function RoomShelf3DInner({
   const [wallShelfLit, setWallShelfLit] = useState(true);
   const [editingWallShelfId, setEditingWallShelfId] = useState<string | null>(null);
 
-  const [stickerFace, setStickerFace] = useState<ShelfSticker["face"]>("left");
+  // Adesivos 3D (criados pelo menu circular da parede e carregados na mão pra colar onde quiser!)
+  const [stickerCreatorOpen, setStickerCreatorOpen] = useState(false);
+  const [pendingSticker, setPendingSticker] = useState<ShelfSticker | null>(null);
+  const pendingStickerRef = useRef<ShelfSticker | null>(null);
+  pendingStickerRef.current = pendingSticker;
+  const [wallRadialMenu, setWallRadialMenu] = useState<WallRadialMenuState | null>(null);
+  const [defaultFigureDeleteWarn, setDefaultFigureDeleteWarn] = useState(false);
   const [stickerPreset, setStickerPreset] = useState<string>(STICKER_PRESETS[0]!.key);
   const [stickerLabel, setStickerLabel] = useState<string>("");
   const [stickerSize, setStickerSize] = useState<number>(0.18);
@@ -771,6 +787,38 @@ function RoomShelf3DInner({
   const [phoneTitleInput, setPhoneTitleInput] = useState("");
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [phoneDockExpanded, setPhoneDockExpanded] = useState(false);
+  const [phoneYtMuted, setPhoneYtMuted] = useState(false);
+  const phoneYtIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const phoneYtClockRef = useRef<{
+    url: string | null;
+    currentTime: number;
+    updatedAt: number;
+    playing: boolean;
+  }>({ url: null, currentTime: 0, updatedAt: Date.now(), playing: false });
+  const phoneYtSyncTargetRef = useRef<{
+    url: string | null;
+    currentTime: number;
+    updatedAt: number;
+    playing: boolean;
+  } | null>(null);
+  const [phoneYtSyncSeq, setPhoneYtSyncSeq] = useState(0);
+  const phoneYtLastSeekBroadcastAtRef = useRef(0);
+
+  function getLivePhoneYtTime(): number {
+    const c = phoneYtClockRef.current;
+    if (!c.playing) return Math.max(0, c.currentTime);
+    return Math.max(0, c.currentTime + Math.max(0, (Date.now() - c.updatedAt) / 1000));
+  }
+
+  function sendPhoneYtCommand(func: string, args: unknown[] = []) {
+    const win = phoneYtIframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(JSON.stringify({ event: "command", func, args }), "*");
+    } catch {
+      // ignora
+    }
+  }
 
   // Personalização do Tapete Fofinho 3D (padrões, cores ou foto do Google mantendo textura peluda!)
   const [rugStyleOpen, setRugStyleOpen] = useState(false);
@@ -1112,7 +1160,16 @@ function RoomShelf3DInner({
               }
               mpRef.current?.setAuthorizedHelperIds(authorizedHelpersRef.current);
               mpRef.current?.broadcastRoomMedia({
-                bedsideMusic: roomRef.current.bedsideMusic ?? null,
+                bedsideMusic: roomRef.current.bedsideMusic
+                  ? {
+                      ...roomRef.current.bedsideMusic,
+                      currentTime:
+                        roomRef.current.bedsideMusic.provider === "ytmusic"
+                          ? getLivePhoneYtTime()
+                          : roomRef.current.bedsideMusic.currentTime,
+                      updatedAt: Date.now(),
+                    }
+                  : null,
                 pcYoutube: roomRef.current.pcYoutubeUrl
                   ? {
                       url: roomRef.current.pcYoutubeUrl,
@@ -1200,6 +1257,28 @@ function RoomShelf3DInner({
               pcYtSyncTargetRef.current = null;
             }
           }
+          if (media.bedsideMusic !== undefined) {
+            if (media.bedsideMusic?.provider === "ytmusic" && media.bedsideMusic.url) {
+              const baseSec =
+                typeof media.bedsideMusic.currentTime === "number" &&
+                Number.isFinite(media.bedsideMusic.currentTime)
+                  ? Math.max(0, media.bedsideMusic.currentTime)
+                  : 0;
+              const transitSec =
+                media.bedsideMusic.playing && typeof media.bedsideMusic.updatedAt === "number"
+                  ? Math.max(0, Math.min(15, (Date.now() - media.bedsideMusic.updatedAt) / 1000))
+                  : 0;
+              phoneYtSyncTargetRef.current = {
+                url: media.bedsideMusic.url,
+                currentTime: baseSec + transitSec,
+                updatedAt: Date.now(),
+                playing: Boolean(media.bedsideMusic.playing),
+              };
+              setPhoneYtSyncSeq((s) => s + 1);
+            } else {
+              phoneYtSyncTargetRef.current = null;
+            }
+          }
           setRoom((prev) => ({
             ...prev,
             bedsideMusic:
@@ -1221,8 +1300,14 @@ function RoomShelf3DInner({
           }));
           if (media.bedsideMusic?.playing) {
             setPhoneDockExpanded(true);
+            const provName =
+              media.bedsideMusic.provider === "spotify"
+                ? "Spotify"
+                : media.bedsideMusic.provider === "ytmusic"
+                  ? "YouTube Music"
+                  : "Deezer";
             setRoomToast(
-              `🎵 Música no celular (${media.bedsideMusic.provider === "spotify" ? "Spotify" : "Deezer"}): ${media.bedsideMusic.title || "Clique no player abaixo pra ouvir junto!"}`,
+              `🎵 Música no celular (${provName}): ${media.bedsideMusic.title || "Tocando sincronizado no quarto!"}`,
             );
           }
         },
@@ -1848,6 +1933,7 @@ function RoomShelf3DInner({
           if (!found) return;
           setHoverInfo(null);
           setPosterDialog(null);
+          setWallRadialMenu(null);
           setLabelTextInput(found.text);
           setLabelStyleInput(found.style);
           setLabelAlign("click");
@@ -1855,20 +1941,40 @@ function RoomShelf3DInner({
             tab: "label",
             bookcase: found.bookcase,
             shelf: found.shelf,
+            wallShelfId: found.wallShelfId ?? null,
             x: found.x,
             editingLabelId: found.id,
           });
+        },
+        onLabelMove: (labelId, next) => {
+          setRoom((prev) => ({
+            ...prev,
+            shelfLabels: prev.shelfLabels.map((l) =>
+              l.id === labelId
+                ? {
+                    ...l,
+                    bookcase: next.bookcase,
+                    shelf: next.shelf,
+                    x: next.x,
+                    wallShelfId: next.wallShelfId ?? null,
+                  }
+                : l,
+            ),
+          }));
+          setRoomToast("Plaquinha reposicionada!");
         },
         onDividerClick: (dividerId) => {
           const found = roomRef.current.shelfDividers.find((d) => d.id === dividerId);
           if (!found) return;
           setHoverInfo(null);
           setPosterDialog(null);
+          setWallRadialMenu(null);
           setDividerStyleInput(found.style);
           setShelfDialog({
             tab: "divider",
             bookcase: found.bookcase,
             shelf: found.shelf,
+            wallShelfId: found.wallShelfId ?? null,
             x: found.x,
             editingDividerId: found.id,
           });
@@ -1882,26 +1988,46 @@ function RoomShelf3DInner({
           }));
           setRoomToast("Divisória reposicionada na prateleira!");
         },
-        onWallClick: ({ wall, u, y }) => {
+        onFloorClick: () => {
+          setHoverInfo(null);
+          setWallRadialMenu(null);
+          setShelfDialog(null);
+          setBookcaseDialog(null);
+          setLightSwitchOpen(false);
+          setPosterDialog(null);
+          setFigureDialog(null);
+          setWallPanelTarget("floor");
+          setWallStyleOpen(true);
+        },
+        onWallClick: ({ wall, u, y, screenX, screenY }) => {
           setHoverInfo(null);
           setShelfDialog(null);
+          setBookcaseDialog(null);
+          setLightSwitchOpen(false);
           setFigureDialog(null);
-          setPosterMode("search");
-          setPosterQuery("");
-          setPosterAiPrompt("");
-          setPosterAiEngine(null);
-          setPosterImageUrl("");
-          setPosterSize(wall === "door" ? "small" : "medium");
-          setPosterCustomW(null);
-          setPosterCustomH(null);
-          setPosterFramed(true);
-          setPosterLit(true);
-          setPosterLightColor(
-            ROOM_LEDS.find((l) => l.key === roomRef.current.led)?.color ?? "#ffb627",
-          );
-          setPosterResults([]);
-          setPosterError(null);
-          setPosterDialog({ wall, u, y });
+          setPosterDialog(null);
+          setWallStyleOpen(false);
+          setWallRadialMenu({ wall, u, y, screenX, screenY });
+        },
+        onPlaceStickerAt: ({ freePos, freeNormal }) => {
+          const st = pendingStickerRef.current;
+          if (!st) return;
+          const placed: ShelfSticker = {
+            ...st,
+            freePos,
+            freeNormal,
+            wall: null,
+          };
+          setRoom((prev) => {
+            const econ = normalizeRoomEconomy(prev.economy);
+            return {
+              ...prev,
+              shelfStickers: [...prev.shelfStickers, placed],
+              economy: isUnlimited ? econ : { ...econ, stickersUsed: econ.stickersUsed + 1 },
+            };
+          });
+          setPendingSticker(null);
+          setRoomToast(`🏷️ Adesivo “${placed.label}” colado! Você pode arrastá-lo depois quando quiser.`);
         },
         onPosterClick: (posterId) => {
           const found = roomRef.current.wallPosters.find((p) => p.id === posterId);
@@ -2366,8 +2492,144 @@ function RoomShelf3DInner({
     const bm = room.bedsideMusic;
     if (!bm?.url) return null;
     if (bm.provider === "spotify") return parseSpotifyEmbedUrl(bm.url);
+    if (bm.provider === "ytmusic") return parseYouTubeMusicEmbedUrl(bm.url);
     return parseDeezerEmbedUrl(bm.url);
   }, [room.bedsideMusic]);
+
+  // Sincroniza play/pause/volume/segundo exato do YouTube Music no celular pra todos no quarto ouvirem juntos!
+  useEffect(() => {
+    const bm = room.bedsideMusic;
+    if (!bm || bm.provider !== "ytmusic" || !activeBedsideEmbed) return;
+    const t = window.setTimeout(() => {
+      sendPhoneYtCommand("setVolume", [bm.volume ?? 75]);
+      sendPhoneYtCommand(phoneYtMuted ? "mute" : "unMute");
+      if (readOnly) {
+        const target = phoneYtSyncTargetRef.current;
+        if (target && target.url === bm.url) {
+          const elapsed = target.playing
+            ? Math.max(0, (Date.now() - target.updatedAt) / 1000)
+            : 0;
+          const desired = Math.max(0, target.currentTime + elapsed);
+          const localNow = getLivePhoneYtTime();
+          if (desired > 1 || Math.abs(localNow - desired) > 1.8) {
+            sendPhoneYtCommand("seekTo", [Math.floor(desired), true]);
+            phoneYtClockRef.current = {
+              url: bm.url,
+              currentTime: desired,
+              updatedAt: Date.now(),
+              playing: target.playing,
+            };
+          }
+        }
+      }
+      sendPhoneYtCommand(bm.playing ? "playVideo" : "pauseVideo");
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [
+    room.bedsideMusic?.provider,
+    room.bedsideMusic?.url,
+    room.bedsideMusic?.playing,
+    room.bedsideMusic?.volume,
+    activeBedsideEmbed,
+    phoneYtMuted,
+    phoneYtSyncSeq,
+    readOnly,
+  ]);
+
+  // Escuta o segundo exato e play/pause do YouTube Music no celular (broadcast pro quarto!)
+  useEffect(() => {
+    const bm = room.bedsideMusic;
+    if (!bm || bm.provider !== "ytmusic" || !bm.url) {
+      phoneYtClockRef.current = { url: null, currentTime: 0, updatedAt: Date.now(), playing: false };
+      return;
+    }
+    const activeUrl = bm.url;
+    const onPhoneYtMsg = (event: MessageEvent) => {
+      const iframeWin = phoneYtIframeRef.current?.contentWindow;
+      if (!iframeWin || event.source !== iframeWin) return;
+      let data: unknown = event.data;
+      if (typeof data === "string") {
+        try {
+          data = JSON.parse(data);
+        } catch {
+          return;
+        }
+      }
+      if (!data || typeof data !== "object") return;
+      const msg = data as {
+        event?: string;
+        info?: { currentTime?: number; playerState?: number };
+      };
+      if (msg.event !== "infoDelivery" || !msg.info) return;
+
+      const now = Date.now();
+      const prev = phoneYtClockRef.current;
+      const sameUrl = prev.url === activeUrl;
+      const expected = sameUrl
+        ? prev.playing
+          ? prev.currentTime + Math.max(0, (now - prev.updatedAt) / 1000)
+          : prev.currentTime
+        : 0;
+      const nextTime =
+        typeof msg.info.currentTime === "number" && Number.isFinite(msg.info.currentTime)
+          ? Math.max(0, msg.info.currentTime)
+          : expected;
+      const stCode = msg.info.playerState;
+      const curPlaying = Boolean(roomRef.current.bedsideMusic?.playing);
+      const nextPlaying =
+        stCode === 1 ? true : stCode === 2 || stCode === 0 ? false : sameUrl ? prev.playing : curPlaying;
+
+      const jumped =
+        sameUrl &&
+        typeof msg.info.currentTime === "number" &&
+        Math.abs(nextTime - expected) > 2.0;
+      const playToggled =
+        (stCode === 1 && !curPlaying) || (stCode === 2 && curPlaying);
+
+      phoneYtClockRef.current = {
+        url: activeUrl,
+        currentTime: nextTime,
+        updatedAt: now,
+        playing: nextPlaying,
+      };
+
+      if (!readOnly && roomRef.current.bedsideMusic && (jumped || playToggled)) {
+        const nextMusic: BedsideMusicState = {
+          ...roomRef.current.bedsideMusic,
+          playing: nextPlaying,
+          currentTime: nextTime,
+          updatedAt: now,
+        };
+        if (playToggled) {
+          setRoom((r) => ({ ...r, bedsideMusic: nextMusic }));
+        }
+        if (now - phoneYtLastSeekBroadcastAtRef.current > 450) {
+          phoneYtLastSeekBroadcastAtRef.current = now;
+          mpRef.current?.broadcastRoomMedia({ bedsideMusic: nextMusic });
+        }
+      }
+    };
+    window.addEventListener("message", onPhoneYtMsg);
+    return () => window.removeEventListener("message", onPhoneYtMsg);
+  }, [room.bedsideMusic?.provider, room.bedsideMusic?.url, readOnly]);
+
+  // Sincroniza quadro fantasma na parede (só aparece quando escolhe Quadro no menu circular!)
+  useEffect(() => {
+    if (posterDialog && !posterDialog.editingPosterId) {
+      controllerRef.current?.setWallPosterGhost({
+        wall: posterDialog.wall,
+        u: posterDialog.u,
+        y: posterDialog.y,
+      });
+    } else {
+      controllerRef.current?.setWallPosterGhost(null);
+    }
+  }, [posterDialog]);
+
+  // Sincroniza adesivo recém-criado sendo carregado na mão!
+  useEffect(() => {
+    controllerRef.current?.setPendingSticker(pendingSticker);
+  }, [pendingSticker]);
 
   const activeCinemaYoutubeId = useMemo(
     () =>
@@ -2911,13 +3173,18 @@ function RoomShelf3DInner({
     if (!shelfDialog) return;
     const text = labelTextInput.trim();
     if (!text) return;
+    const isWallShelf = Boolean(shelfDialog.wallShelfId);
+    const wsObj = isWallShelf
+      ? room.wallShelves.find((s) => s.id === shelfDialog.wallShelfId)
+      : null;
+    const maxEdge = wsObj ? Math.max(0.12, wsObj.width / 2 - 0.16) : 1.02;
     const resolvedX =
       labelAlign === "left"
-        ? -1.02
+        ? -maxEdge
         : labelAlign === "center"
           ? 0
           : labelAlign === "right"
-            ? 1.02
+            ? maxEdge
             : shelfDialog.x;
 
     if (shelfDialog.editingLabelId) {
@@ -2934,12 +3201,17 @@ function RoomShelf3DInner({
         id: createUid("lbl"),
         bookcase: shelfDialog.bookcase,
         shelf: shelfDialog.shelf,
+        wallShelfId: shelfDialog.wallShelfId ?? null,
         x: resolvedX,
         text,
         style: labelStyleInput,
       };
       setRoom((prev) => ({ ...prev, shelfLabels: [...prev.shelfLabels, created] }));
-      setRoomToast(`Plaquinha “${text}” colocada na P${shelfDialog.shelf + 1}!`);
+      setRoomToast(
+        isWallShelf
+          ? `Plaquinha “${text}” colocada na prateleira avulsa! Arraste pra ajustar.`
+          : `Plaquinha “${text}” colocada na P${shelfDialog.shelf + 1}! Arraste pra mover de lado ou de prateleira.`,
+      );
     }
     setShelfDialog(null);
   }
@@ -2971,11 +3243,12 @@ function RoomShelf3DInner({
         id: createUid("div"),
         bookcase: shelfDialog.bookcase,
         shelf: shelfDialog.shelf,
+        wallShelfId: shelfDialog.wallShelfId ?? null,
         x: shelfDialog.x,
         style: dividerStyleInput,
       };
       setRoom((prev) => ({ ...prev, shelfDividers: [...prev.shelfDividers, created] }));
-      setRoomToast("Divisória colocada! Arraste ela pra ajustar a largura.");
+      setRoomToast("Divisória colocada! Arraste ela pra ajustar a posição.");
     }
     setShelfDialog(null);
   }
@@ -3171,32 +3444,58 @@ function RoomShelf3DInner({
     }
     const prov = providerOverride ?? phoneProviderTab;
     const raw = (urlOverride ?? phoneLinkInput).trim();
-    const parsed = prov === "spotify" ? parseSpotifyEmbedUrl(raw) : parseDeezerEmbedUrl(raw);
+    const parsed =
+      prov === "spotify"
+        ? parseSpotifyEmbedUrl(raw)
+        : prov === "ytmusic"
+          ? parseYouTubeMusicEmbedUrl(raw)
+          : parseDeezerEmbedUrl(raw);
     if (!parsed) {
       setPhoneError(
         prov === "spotify"
           ? "Cola um link do Spotify (música, álbum ou playlist: https://open.spotify.com/track/... ou /playlist/...)"
-          : "Cola um link do Deezer (música, álbum ou playlist: https://www.deezer.com/br/track/... ou /playlist/...)",
+          : prov === "ytmusic"
+            ? "Cola um link do YouTube Music (ex.: https://music.youtube.com/watch?v=... ou /playlist?list=...)"
+            : "Cola um link do Deezer (música, álbum ou playlist: https://www.deezer.com/br/track/... ou /playlist/...)",
       );
       return;
     }
+    const now = Date.now();
     const nextMusic: BedsideMusicState = {
       provider: prov,
       url: raw,
       title:
         (titleOverride ?? phoneTitleInput).trim() ||
-        (prov === "spotify" ? "Tocando no Spotify" : "Tocando no Deezer"),
+        (prov === "spotify"
+          ? "Tocando no Spotify"
+          : prov === "ytmusic"
+            ? "Tocando no YouTube Music"
+            : "Tocando no Deezer"),
       playing: true,
       volume: room.bedsideMusic?.volume ?? 75,
+      currentTime: 0,
+      updatedAt: now,
     };
+    if (prov === "ytmusic") {
+      setPhoneYtMuted(false);
+      phoneYtClockRef.current = {
+        url: raw,
+        currentTime: 0,
+        updatedAt: now,
+        playing: true,
+      };
+    }
     setPhoneError(null);
     setPhoneLinkInput(raw);
     setPhoneTitleInput(nextMusic.title);
     setPhoneDockExpanded(true);
+    setPhoneDialogOpen(false);
     setRoom((prev) => ({ ...prev, bedsideMusic: nextMusic }));
     mpRef.current?.broadcastRoomMedia({ bedsideMusic: nextMusic });
     setRoomToast(
-      `📱 ${prov === "spotify" ? "Spotify" : "Deezer"} conectado no celular! Seus amigos no quarto também podem ouvir junto!`,
+      `📱 ${
+        prov === "spotify" ? "Spotify" : prov === "ytmusic" ? "YouTube Music" : "Deezer"
+      } tocando no celular! Todo mundo no quarto ouve junto!`,
     );
   }
 
@@ -5101,7 +5400,6 @@ function RoomShelf3DInner({
   }
 
   function handleAddShelfSticker() {
-    if (!shelfDialog) return;
     if (!isUnlimited && economySummary.stickersRemaining <= 0) {
       setRoomToast(
         `Seus adesivos grátis acabaram! Compre +3 Adesivos por ${ECONOMY_PRICES.stickersPack3} moedinhas!`,
@@ -5111,27 +5409,23 @@ function RoomShelf3DInner({
     const presetObj = STICKER_PRESETS.find((p) => p.key === stickerPreset) ?? STICKER_PRESETS[0]!;
     const created: ShelfSticker = {
       id: createUid("stk"),
-      bookcase: shelfDialog.bookcase,
-      face: stickerFace,
-      u: (Math.random() - 0.5) * 0.45,
-      y: Math.max(0.35, Math.min(2.0, 0.55 + shelfDialog.shelf * 0.35)),
+      bookcase: 0,
+      face: "front",
+      u: 0,
+      y: 1.2,
       size: stickerSize,
-      rotZ: (Math.random() - 0.5) * 0.24,
+      rotZ: 0,
       label: stickerLabel.trim() || presetObj.label,
       preset: stickerImageUrl ? null : stickerPreset,
       imageUrl: stickerImageUrl,
     };
-    setRoom((prev) => {
-      const econ = normalizeRoomEconomy(prev.economy);
-      return {
-        ...prev,
-        shelfStickers: [...prev.shelfStickers, created],
-        economy: isUnlimited ? econ : { ...econ, stickersUsed: econ.stickersUsed + 1 },
-      };
-    });
+    setPendingSticker(created);
+    setStickerCreatorOpen(false);
     setStickerImageUrl(null);
     setStickerLabel("");
-    setRoomToast(`Adesivo “${created.label}” colado! Arraste ele pra qualquer superfície do quarto.`);
+    setRoomToast(
+      `🏷️ Adesivo “${created.label}” na sua mão! Ande pelo quarto e clique onde quiser pra colar!`,
+    );
   }
   const shelfDialogBookcase = useMemo(
     () =>
@@ -5534,13 +5828,17 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* DOCK PERSISTENTE DO CELULAR DO CRIADO-MUDO (Spotify / Deezer tocando enquanto você anda no quarto e pros amigos!) */}
+        {/* DOCK PERSISTENTE DO CELULAR DO CRIADO-MUDO (Spotify / Deezer / YouTube Music sincronizado pra todos!) */}
         {room.bedsideMusic && activeBedsideEmbed && (
           <div
-            className={`absolute bottom-3 left-3 z-25 overflow-hidden rounded-2xl bg-[#110e1a]/94 text-white shadow-2xl ring-1 backdrop-blur-md transition-all ${
+            className={`absolute left-3 z-25 overflow-hidden rounded-2xl bg-[#110e1a]/94 text-white shadow-2xl ring-1 backdrop-blur-md transition-all ${
+              isTouchMobile ? "bottom-48" : "bottom-14"
+            } ${
               room.bedsideMusic.provider === "spotify"
                 ? "ring-[#1db954]/55"
-                : "ring-purple-400/55"
+                : room.bedsideMusic.provider === "ytmusic"
+                  ? "ring-rose-500/60"
+                  : "ring-purple-400/55"
             } ${phoneDockExpanded ? "w-[320px] max-w-[88vw]" : "w-auto"}`}
           >
             <div className="flex items-center justify-between gap-2 px-3 py-2 text-[11px]">
@@ -5554,15 +5852,67 @@ function RoomShelf3DInner({
                   className={
                     room.bedsideMusic.provider === "spotify"
                       ? "shrink-0 text-[#1db954]"
-                      : "shrink-0 text-purple-400"
+                      : room.bedsideMusic.provider === "ytmusic"
+                        ? "shrink-0 text-rose-500"
+                        : "shrink-0 text-purple-400"
                   }
                 />
                 <span className="truncate font-extrabold">
-                  {room.bedsideMusic.provider === "spotify" ? "Spotify" : "Deezer"} ·{" "}
-                  {room.bedsideMusic.title || "Celular do quarto"}
+                  {room.bedsideMusic.provider === "spotify"
+                    ? "Spotify"
+                    : room.bedsideMusic.provider === "ytmusic"
+                      ? "YT Music"
+                      : "Deezer"}{" "}
+                  · {room.bedsideMusic.title || "Celular do quarto"}
                 </span>
               </button>
               <div className="flex shrink-0 items-center gap-1">
+                {room.bedsideMusic.provider === "ytmusic" && (
+                  <>
+                    <button
+                      type="button"
+                      title={room.bedsideMusic.playing ? "Pausar" : "Tocar"}
+                      onClick={() => {
+                        const bm = room.bedsideMusic;
+                        if (!bm) return;
+                        const nextPlay = !bm.playing;
+                        const liveSec = getLivePhoneYtTime();
+                        phoneYtClockRef.current = {
+                          url: bm.url,
+                          currentTime: liveSec,
+                          updatedAt: Date.now(),
+                          playing: nextPlay,
+                        };
+                        sendPhoneYtCommand(nextPlay ? "playVideo" : "pauseVideo");
+                        const nextMusic: BedsideMusicState = {
+                          ...bm,
+                          playing: nextPlay,
+                          currentTime: liveSec,
+                          updatedAt: Date.now(),
+                        };
+                        setRoom((prev) => ({ ...prev, bedsideMusic: nextMusic }));
+                        if (!readOnly) {
+                          mpRef.current?.broadcastRoomMedia({ bedsideMusic: nextMusic });
+                        }
+                      }}
+                      className="rounded-full bg-rose-500 p-1 text-white hover:bg-rose-400"
+                    >
+                      {room.bedsideMusic.playing ? <Pause size={11} /> : <Play size={11} />}
+                    </button>
+                    <button
+                      type="button"
+                      title={phoneYtMuted ? "Ativar som" : "Silenciar"}
+                      onClick={() => {
+                        const nm = !phoneYtMuted;
+                        setPhoneYtMuted(nm);
+                        sendPhoneYtCommand(nm ? "mute" : "unMute");
+                      }}
+                      className="rounded-full bg-white/10 p-1 text-white/85 hover:bg-white/20"
+                    >
+                      {phoneYtMuted ? <VolumeX size={11} /> : <Volume2 size={11} />}
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => setPhoneDockExpanded((v) => !v)}
@@ -5573,7 +5923,7 @@ function RoomShelf3DInner({
                 <button
                   type="button"
                   onClick={() => {
-                    setPhoneProviderTab(room.bedsideMusic?.provider ?? "spotify");
+                    setPhoneProviderTab(room.bedsideMusic?.provider ?? "ytmusic");
                     setPhoneLinkInput(room.bedsideMusic?.url ?? "");
                     setPhoneTitleInput(room.bedsideMusic?.title ?? "");
                     setPhoneDialogOpen(true);
@@ -5596,13 +5946,51 @@ function RoomShelf3DInner({
             </div>
             <div className={phoneDockExpanded ? "block px-2 pb-2" : "h-0 overflow-hidden opacity-0"}>
               <iframe
+                ref={room.bedsideMusic.provider === "ytmusic" ? phoneYtIframeRef : undefined}
                 key={activeBedsideEmbed.embedUrl}
                 src={activeBedsideEmbed.embedUrl}
                 title="Celular do Quarto - Música"
                 allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-                loading="lazy"
+                loading={room.bedsideMusic.provider === "ytmusic" ? "eager" : "lazy"}
                 className="w-full rounded-xl border-0"
-                style={{ height: room.bedsideMusic.provider === "spotify" ? 152 : 168 }}
+                style={{
+                  height:
+                    room.bedsideMusic.provider === "spotify"
+                      ? 152
+                      : room.bedsideMusic.provider === "ytmusic"
+                        ? 176
+                        : 168,
+                }}
+                onLoad={() => {
+                  if (room.bedsideMusic?.provider !== "ytmusic") return;
+                  try {
+                    phoneYtIframeRef.current?.contentWindow?.postMessage(
+                      JSON.stringify({ event: "listening", id: "phone-yt" }),
+                      "*",
+                    );
+                  } catch {
+                    // ignora
+                  }
+                  window.setTimeout(() => {
+                    const bm = roomRef.current.bedsideMusic;
+                    if (!bm || bm.provider !== "ytmusic") return;
+                    sendPhoneYtCommand("setVolume", [bm.volume ?? 75]);
+                    if (phoneYtMuted) sendPhoneYtCommand("mute");
+                    const target = phoneYtSyncTargetRef.current;
+                    if (readOnly && target && target.url === bm.url) {
+                      const elapsed = target.playing
+                        ? Math.max(0, (Date.now() - target.updatedAt) / 1000)
+                        : 0;
+                      const desired = Math.max(0, target.currentTime + elapsed);
+                      if (desired > 1) {
+                        sendPhoneYtCommand("seekTo", [Math.floor(desired), true]);
+                      }
+                      sendPhoneYtCommand(target.playing ? "playVideo" : "pauseVideo");
+                    } else if (!bm.playing) {
+                      sendPhoneYtCommand("pauseVideo");
+                    }
+                  }, 450);
+                }}
               />
             </div>
           </div>
@@ -5650,30 +6038,11 @@ function RoomShelf3DInner({
                 )}
                 <button
                   type="button"
-                  title="Criar novo Action Figure 3D"
-                  onClick={() => {
-                    setFigureError(null);
-                    setFigureDialog({ tab: "create" });
-                  }}
-                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/25 px-2.5 py-1.5 text-[11px] font-bold text-amber-200 ring-1 ring-amber-400/40 backdrop-blur-sm hover:bg-amber-500/35"
-                >
-                  <Sparkles size={13} /> Figure 3D
-                </button>
-                <button
-                  type="button"
                   title="Iniciar tour guiado ao vivo mostrando onde clicar!"
                   onClick={handleStartLiveTour}
                   className="inline-flex items-center gap-1 rounded-full bg-emerald-500/25 px-2.5 py-1.5 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/40 backdrop-blur-sm hover:bg-emerald-500/35"
                 >
                   <HelpCircle size={13} /> Tutorial
-                </button>
-                <button
-                  type="button"
-                  title="Mudar papel de parede, cor das paredes ou chão do quarto"
-                  onClick={() => setWallStyleOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-full bg-sky-500/25 px-2.5 py-1.5 text-[11px] font-bold text-sky-200 ring-1 ring-sky-400/40 backdrop-blur-sm hover:bg-sky-500/35"
-                >
-                  <Palette size={13} /> Parede/Chão
                 </button>
                 <button
                   type="button"
@@ -5910,17 +6279,135 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* PAINEL LATERAL DE PAREDES & CHÃO DO QUARTO (SEM FUNDO EMBAÇADO pra ver a mudança ao vivo!) */}
+        {/* MENU CIRCULAR DE 3 BOTÕES AO CLICAR NA PAREDE: Quadro · Murinho (Parede) · Adesivo */}
+        {!readOnly && wallRadialMenu && !inspectingItem && !inspectingFigure && !readingBook && (() => {
+          const rectW = viewportRef.current?.clientWidth || 900;
+          const rectH = viewportRef.current?.clientHeight || 600;
+          const cx = Math.max(96, Math.min(rectW - 96, wallRadialMenu.screenX));
+          const cy = Math.max(96, Math.min(rectH - 96, wallRadialMenu.screenY));
+          return (
+            <div
+              className="absolute inset-0 z-35"
+              onClick={() => setWallRadialMenu(null)}
+            >
+              <div
+                className="absolute -translate-x-1/2 -translate-y-1/2"
+                style={{ left: cx, top: cy }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {/* Aro circular translúcido */}
+                <div className="relative h-40 w-40 rounded-full bg-[#12101e]/72 shadow-2xl ring-2 ring-white/20 backdrop-blur-md">
+                  {/* Botão central de fechar */}
+                  <button
+                    type="button"
+                    title="Fechar"
+                    onClick={() => setWallRadialMenu(null)}
+                    className="absolute top-1/2 left-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-white/12 text-white/80 ring-1 ring-white/25 transition hover:bg-white/25 hover:text-white"
+                  >
+                    <X size={15} />
+                  </button>
+
+                  {/* 1. QUADRO / PÔSTER (topo) */}
+                  <button
+                    type="button"
+                    title="Colocar Quadro / Pôster nesta parede"
+                    onClick={() => {
+                      const hit = wallRadialMenu;
+                      setWallRadialMenu(null);
+                      setPosterMode("search");
+                      setPosterQuery("");
+                      setPosterAiPrompt("");
+                      setPosterAiEngine(null);
+                      setPosterImageUrl("");
+                      setPosterSize(hit.wall === "door" ? "small" : "medium");
+                      setPosterCustomW(null);
+                      setPosterCustomH(null);
+                      setPosterFramed(true);
+                      setPosterLit(true);
+                      setPosterLightColor(
+                        ROOM_LEDS.find((l) => l.key === roomRef.current.led)?.color ?? "#ffb627",
+                      );
+                      setPosterResults([]);
+                      setPosterError(null);
+                      setPosterDialog({ wall: hit.wall, u: hit.u, y: hit.y });
+                    }}
+                    className="absolute top-2 left-1/2 flex h-14 w-14 -translate-x-1/2 flex-col items-center justify-center gap-0.5 rounded-full bg-emerald-500/90 text-[#071a11] shadow-lg ring-2 ring-emerald-200/80 transition hover:scale-108 hover:bg-emerald-400"
+                  >
+                    <Frame size={18} />
+                    <span className="text-[9px] font-black leading-none">Quadro</span>
+                  </button>
+
+                  {/* 2. MURINHO / PAREDE (inferior esquerdo) */}
+                  <button
+                    type="button"
+                    title="Editar Parede (cor, papel de parede ou imagem)"
+                    onClick={() => {
+                      setWallRadialMenu(null);
+                      setWallPanelTarget("walls");
+                      setWallStyleOpen(true);
+                    }}
+                    className="absolute bottom-3 left-3 flex h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-full bg-sky-500/90 text-[#061321] shadow-lg ring-2 ring-sky-200/80 transition hover:scale-108 hover:bg-sky-400"
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="3" y="4" width="18" height="16" rx="2" />
+                      <line x1="3" y1="10" x2="21" y2="10" />
+                      <line x1="3" y1="15" x2="21" y2="15" />
+                      <line x1="9" y1="4" x2="9" y2="10" />
+                      <line x1="15" y1="10" x2="15" y2="15" />
+                      <line x1="9" y1="15" x2="9" y2="20" />
+                    </svg>
+                    <span className="text-[9px] font-black leading-none">Parede</span>
+                  </button>
+
+                  {/* 3. ADESIVO (inferior direito) */}
+                  <button
+                    type="button"
+                    title="Criar Adesivo e carregar na mão pra colar onde quiser!"
+                    onClick={() => {
+                      setWallRadialMenu(null);
+                      setStickerCreatorOpen(true);
+                    }}
+                    className="absolute right-3 bottom-3 flex h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-full bg-pink-500/90 text-white shadow-lg ring-2 ring-pink-200/80 transition hover:scale-108 hover:bg-pink-400"
+                  >
+                    <Sticker size={18} />
+                    <span className="text-[9px] font-black leading-none">Adesivo</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* AVISO AO CARREGAR ADESIVO NOVO NA MÃO */}
+        {!readOnly && pendingSticker && (
+          <div className="absolute bottom-14 left-1/2 z-35 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-full bg-pink-500/92 px-4 py-2 text-xs font-extrabold text-white shadow-2xl ring-2 ring-pink-200/80 backdrop-blur-md">
+            <Sticker size={15} />
+            <span>
+              Adesivo “{pendingSticker.label}” na mão · Clique em qualquer parede, estante, porta ou móvel pra colar!
+            </span>
+            <button
+              type="button"
+              onClick={() => setPendingSticker(null)}
+              className="rounded-full bg-black/35 px-2.5 py-0.5 text-[11px] font-bold hover:bg-black/55"
+            >
+              Cancelar
+            </button>
+          </div>
+        )}
+
+        {/* PAINEL LATERAL EXCLUSIVO DE PAREDE OU EXCLUSIVO DE CHÃO (SEM FUNDO EMBAÇADO pra ver ao vivo!) */}
         {!readOnly && wallStyleOpen && (
           <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-end p-3">
             <div className="pointer-events-auto max-h-[92%] w-full max-w-sm space-y-3 overflow-y-auto rounded-3xl bg-[#15131f]/95 p-4 text-white shadow-2xl ring-1 ring-sky-400/45">
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="font-[family-name:var(--font-display)] text-sm font-extrabold text-sky-300">
-                    Paredes & Chão do Quarto
+                    {wallPanelTarget === "floor" ? "🪵 Chão do Quarto" : "🧱 Paredes do Quarto"}
                   </h3>
                   <p className="text-[10.5px] text-white/60">
-                    Muda ao vivo no quarto! Chão e cor lisa da parede são 100% livres.
+                    {wallPanelTarget === "floor"
+                      ? "Escolha um piso pronto, cor lisa ou imagem pro chão (100% livre!)."
+                      : "Troque a cor lisa, papel de parede ou imagem das paredes ao vivo!"}
                   </p>
                 </div>
                 <button
@@ -5929,32 +6416,6 @@ function RoomShelf3DInner({
                   className="rounded-full bg-white/10 p-1 text-white/75 hover:text-white"
                 >
                   <X size={15} />
-                </button>
-              </div>
-
-              {/* Seletor principal: Paredes vs Chão (100% livre!) */}
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setWallPanelTarget("walls")}
-                  className={`rounded-xl py-2 text-xs font-extrabold transition ${
-                    wallPanelTarget === "walls"
-                      ? "bg-sky-400 text-[#0c1424] shadow"
-                      : "bg-white/10 text-white/75 hover:bg-white/15"
-                  }`}
-                >
-                  🧱 Paredes
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setWallPanelTarget("floor")}
-                  className={`rounded-xl py-2 text-xs font-extrabold transition ${
-                    wallPanelTarget === "floor"
-                      ? "bg-amber-400 text-[#141a38] shadow"
-                      : "bg-white/10 text-white/75 hover:bg-white/15"
-                  }`}
-                >
-                  🪵 Chão (Livre!)
                 </button>
               </div>
 
@@ -6796,6 +7257,46 @@ function RoomShelf3DInner({
                   ))}
                 </div>
 
+                {/* Plaquinha e Divisória direto na Prateleira Avulsa! */}
+                <div className="grid grid-cols-2 gap-1.5 border-t border-white/10 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingWallShelfId(null);
+                      setLabelTextInput("");
+                      setLabelStyleInput("gold");
+                      setLabelAlign("center");
+                      setShelfDialog({
+                        tab: "label",
+                        bookcase: 0,
+                        shelf: 0,
+                        wallShelfId: target.id,
+                        x: 0,
+                      });
+                    }}
+                    className="inline-flex items-center justify-center gap-1 rounded-xl bg-[#ffb627]/20 py-2 text-[11px] font-extrabold text-[#fde68a] ring-1 ring-[#ffb627]/45 hover:bg-[#ffb627]/30"
+                  >
+                    <Type size={12} /> + Plaquinha
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingWallShelfId(null);
+                      setDividerStyleInput("wood");
+                      setShelfDialog({
+                        tab: "divider",
+                        bookcase: 0,
+                        shelf: 0,
+                        wallShelfId: target.id,
+                        x: 0,
+                      });
+                    }}
+                    className="inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-500/20 py-2 text-[11px] font-extrabold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/30"
+                  >
+                    <Columns2 size={12} /> + Divisória
+                  </button>
+                </div>
+
                 <div className="flex items-center justify-between pt-1">
                   <button
                     type="button"
@@ -6817,6 +7318,8 @@ function RoomShelf3DInner({
                       setRoom((prev) => ({
                         ...prev,
                         wallShelves: prev.wallShelves.filter((s) => s.id !== target.id),
+                        shelfLabels: prev.shelfLabels.filter((l) => l.wallShelfId !== target.id),
+                        shelfDividers: prev.shelfDividers.filter((d) => d.wallShelfId !== target.id),
                       }));
                       setEditingWallShelfId(null);
                       setRoomToast("Prateleira avulsa removida.");
@@ -8907,14 +9410,10 @@ function RoomShelf3DInner({
           );
         })()}
 
-        {/* MODAL INTERATIVO DA PRATELEIRA: Escrever · Divisória · Adesivos */}
+        {/* MODAL INTERATIVO DA PRATELEIRA: Escrever · Divisória */}
         {shelfDialog && shelfDialogBookcase && (
           <div
-            className={`absolute inset-0 z-40 flex p-3 ${
-              shelfDialog.tab === "stickers"
-                ? "pointer-events-none items-center justify-end bg-transparent"
-                : "items-center justify-center bg-black/45"
-            }`}
+            className="absolute inset-0 z-40 flex items-center justify-center bg-black/45 p-3"
             onClick={() => setShelfDialog(null)}
           >
             <div
@@ -8924,11 +9423,12 @@ function RoomShelf3DInner({
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="font-[family-name:var(--font-display)] text-base font-extrabold">
-                    {getBookcaseLabel(shelfDialog.bookcase, room.bookcases)} · Prateleira P
-                    {shelfDialog.shelf + 1}
+                    {shelfDialog.wallShelfId
+                      ? "Prateleira Avulsa"
+                      : `${getBookcaseLabel(shelfDialog.bookcase, room.bookcases)} · Prateleira P${shelfDialog.shelf + 1}`}
                   </h3>
                   <p className="text-[11px] text-white/60">
-                    Escreva plaquinha, ponha divisória ou cole adesivos nesta prateleira!
+                    Escreva uma plaquinha (arrastável depois!) ou coloque uma divisória 3D.
                   </p>
                 </div>
                 <button
@@ -8941,7 +9441,7 @@ function RoomShelf3DInner({
               </div>
 
               {!shelfDialog.editingLabelId && !shelfDialog.editingDividerId && (
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
                     onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "label" } : null))}
@@ -8963,17 +9463,6 @@ function RoomShelf3DInner({
                     }`}
                   >
                     <Columns2 size={13} /> Divisória
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "stickers" } : null))}
-                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-extrabold transition ${
-                      shelfDialog.tab === "stickers"
-                        ? "bg-pink-400 text-[#1b0b18]"
-                        : "bg-pink-500/15 text-pink-200 ring-1 ring-pink-400/35 hover:bg-pink-500/25"
-                    }`}
-                  >
-                    <Sticker size={13} /> Adesivos
                   </button>
                 </div>
               )}
@@ -9121,195 +9610,193 @@ function RoomShelf3DInner({
                   </div>
                 </div>
               ) : null}
+            </div>
+          </div>
+        )}
 
-              {shelfDialog.tab === "stickers" && (
-                <div className="space-y-3">
-                  {!isUnlimited && (
-                    <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-500/12 px-2.5 py-1.5 text-[10.5px] ring-1 ring-amber-400/35">
-                      <span className="inline-flex items-center gap-1 font-bold text-amber-100">
-                        {economySummary.stickersRemaining > 0 ? (
-                          <>✨ Adesivos disponíveis: {economySummary.stickersRemaining}</>
-                        ) : (
-                          <>
-                            🔒 Sem adesivos livres (Saldo: <CoinIcon size={12} /> {economySummary.coinsBalance})
-                          </>
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleBuyShopItem("stickersPack3")}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#ffb627] px-2 py-0.5 text-[10px] font-extrabold text-[#141a38]"
-                      >
-                        +3 (<CoinIcon size={11} /> {ECONOMY_PRICES.stickersPack3})
-                      </button>
-                    </div>
-                  )}
-                  <div>
-                    <p className="mb-1.5 text-[11px] font-bold text-white/75">
-                      Onde colar na estante:
-                    </p>
-                    <div className="grid grid-cols-4 gap-1">
-                      {(
-                        [
-                          ["left", "Lat. Esq."],
-                          ["right", "Lat. Dir."],
-                          ["back", "Fundo"],
-                          ["front", "Frente"],
-                        ] as const
-                      ).map(([k, lbl]) => (
-                        <button
-                          key={k}
-                          type="button"
-                          onClick={() => setStickerFace(k)}
-                          className={`rounded-lg py-1.5 text-[10.5px] font-bold ${
-                            stickerFace === k
-                              ? "bg-pink-400 text-[#1b0b18]"
-                              : "bg-white/10 text-white/80"
-                          }`}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <p className="mb-1.5 text-[11px] font-bold text-white/75">
-                      Adesivos prontos:
-                    </p>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {STICKER_PRESETS.map((p) => (
-                        <button
-                          key={p.key}
-                          type="button"
-                          onClick={() => {
-                            setStickerPreset(p.key);
-                            setStickerImageUrl(null);
-                          }}
-                          className={`flex flex-col items-center rounded-xl py-1.5 text-center transition ${
-                            !stickerImageUrl && stickerPreset === p.key
-                              ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
-                              : "bg-white/8 text-white/80 hover:bg-white/15"
-                          }`}
-                        >
-                          <span className="text-lg">{p.emoji}</span>
-                          <span className="text-[9px] font-extrabold">{p.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Buscar adesivo no Google! */}
-                  <div className="space-y-1.5 rounded-xl bg-white/6 p-2">
-                    <p className="text-[10.5px] font-bold text-sky-300">
-                      🌐 Criar adesivo buscando no Google:
-                    </p>
-                    <div className="flex gap-1.5">
-                      <input
-                        type="text"
-                        value={stickerGoogleQuery}
-                        onChange={(e) => setStickerGoogleQuery(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") void handleSearchStickerGoogle();
-                        }}
-                        placeholder="Ex.: Triforce, Pikachu, Resident Evil..."
-                        className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/35 px-2.5 py-1.5 text-[11px] text-white outline-none focus:border-sky-400"
-                      />
-                      <button
-                        type="button"
-                        disabled={stickerGoogleLoading}
-                        onClick={() => void handleSearchStickerGoogle()}
-                        className="shrink-0 rounded-lg bg-sky-400 px-2.5 py-1.5 text-[11px] font-extrabold text-[#0c1a24] disabled:opacity-50"
-                      >
-                        {stickerGoogleLoading ? "..." : "Google"}
-                      </button>
-                    </div>
-                    {stickerGoogleResults.length > 0 && (
-                      <div className="grid max-h-28 grid-cols-4 gap-1 overflow-y-auto pt-1">
-                        {stickerGoogleResults.map((r) => (
-                          <button
-                            key={r.url}
-                            type="button"
-                            onClick={() => void handlePickStickerGoogleUrl(r.url, r.label)}
-                            className="aspect-square overflow-hidden rounded-lg bg-black/40 p-0.5 ring-1 ring-white/15 hover:ring-pink-400"
-                          >
-                            <img
-                              src={r.url}
-                              alt={r.label}
-                              className="h-full w-full object-contain"
-                              referrerPolicy="no-referrer"
-                            />
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => stickerFileRef.current?.click()}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/12 py-2 text-[11px] font-bold text-white hover:bg-white/20"
-                    >
-                      <ImagePlus size={13} /> {stickerImageUrl ? "Trocar foto" : "Criar adesivo com foto"}
-                    </button>
-                    <input
-                      ref={stickerFileRef}
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        void handleStickerPhotoUpload(e.target.files?.[0] ?? null);
-                        e.target.value = "";
-                      }}
-                    />
-                  </div>
-                  <p className="text-[10px] text-white/55">
-                    Depois de colar, você pode <b>arrastar o adesivo pra QUALQUER superfície do quarto</b> (fundo interno da estante, encima das prateleiras, guarda-roupas, mesa do PC, cadeira, cama ou paredes — exceto caixinhas de jogos)!
+        {/* MODAL DEDICADO DE CRIAR ADESIVO (aberto pelo menu circular da parede -> aparece na mão pra colar onde quiser!) */}
+        {!readOnly && stickerCreatorOpen && (
+          <div
+            className="absolute inset-0 z-40 flex items-center justify-center bg-black/55 p-3 backdrop-blur-xs"
+            onClick={() => setStickerCreatorOpen(false)}
+          >
+            <div
+              className="max-h-[90%] w-full max-w-sm space-y-3 overflow-y-auto rounded-3xl bg-[#15131f]/95 p-4 text-white shadow-2xl ring-1 ring-pink-400/45"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-base font-extrabold text-pink-300">
+                    <Sticker size={16} /> Criar Adesivo
+                  </h3>
+                  <p className="text-[11px] text-white/60">
+                    O adesivo vai pra sua mão pra você andar e colar em qualquer lugar do quarto!
                   </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStickerCreatorOpen(false)}
+                  className="rounded-full bg-white/10 p-1.5 text-white/70 hover:text-white"
+                >
+                  <X size={16} />
+                </button>
+              </div>
 
-                  <input
-                    type="text"
-                    maxLength={14}
-                    value={stickerLabel}
-                    onChange={(e) => setStickerLabel(e.target.value)}
-                    placeholder="Texto do adesivo (opcional)"
-                    className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-1.5 text-xs text-white outline-none focus:border-pink-400"
-                  />
-
-                  <label className="block text-[11px] font-bold text-white/75">
-                    Tamanho: {Math.round(stickerSize * 100)} cm
-                    <input
-                      type="range"
-                      min={0.11}
-                      max={0.32}
-                      step={0.01}
-                      value={stickerSize}
-                      onChange={(e) => setStickerSize(Number(e.target.value))}
-                      className="mt-1 h-1.5 w-full cursor-pointer accent-pink-400"
-                    />
-                  </label>
-
-                  {!isUnlimited && economySummary.stickersRemaining <= 0 ? (
+              <div className="space-y-3">
+                {!isUnlimited && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-500/12 px-2.5 py-1.5 text-[10.5px] ring-1 ring-amber-400/35">
+                    <span className="inline-flex items-center gap-1 font-bold text-amber-100">
+                      {economySummary.stickersRemaining > 0 ? (
+                        <>✨ Adesivos disponíveis: {economySummary.stickersRemaining}</>
+                      ) : (
+                        <>
+                          🔒 Sem adesivos livres (Saldo: <CoinIcon size={12} /> {economySummary.coinsBalance})
+                        </>
+                      )}
+                    </span>
                     <button
                       type="button"
-                      disabled={economySummary.coinsBalance < ECONOMY_PRICES.stickersPack3}
                       onClick={() => handleBuyShopItem("stickersPack3")}
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ffb627] py-2.5 text-xs font-extrabold text-[#141a38] disabled:opacity-45"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#ffb627] px-2 py-0.5 text-[10px] font-extrabold text-[#141a38]"
                     >
-                      <Lock size={14} /> Comprar +3 Adesivos (<CoinIcon size={13} /> {ECONOMY_PRICES.stickersPack3})
+                      +3 (<CoinIcon size={11} /> {ECONOMY_PRICES.stickersPack3})
                     </button>
-                  ) : (
+                  </div>
+                )}
+
+                <div>
+                  <p className="mb-1.5 text-[11px] font-bold text-white/75">
+                    Adesivos prontos:
+                  </p>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {STICKER_PRESETS.map((p) => (
+                      <button
+                        key={p.key}
+                        type="button"
+                        onClick={() => {
+                          setStickerPreset(p.key);
+                          setStickerImageUrl(null);
+                        }}
+                        className={`flex flex-col items-center rounded-xl py-1.5 text-center transition ${
+                          !stickerImageUrl && stickerPreset === p.key
+                            ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                            : "bg-white/8 text-white/80 hover:bg-white/15"
+                        }`}
+                      >
+                        <span className="text-lg">{p.emoji}</span>
+                        <span className="text-[9px] font-extrabold">{p.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Buscar adesivo no Google! */}
+                <div className="space-y-1.5 rounded-xl bg-white/6 p-2">
+                  <p className="text-[10.5px] font-bold text-sky-300">
+                    🌐 Criar adesivo buscando no Google:
+                  </p>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={stickerGoogleQuery}
+                      onChange={(e) => setStickerGoogleQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void handleSearchStickerGoogle();
+                      }}
+                      placeholder="Ex.: Triforce, Pikachu, Resident Evil..."
+                      className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/35 px-2.5 py-1.5 text-[11px] text-white outline-none focus:border-sky-400"
+                    />
                     <button
                       type="button"
-                      onClick={handleAddShelfSticker}
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-pink-400 py-2.5 text-xs font-extrabold text-[#1b0b18]"
+                      disabled={stickerGoogleLoading}
+                      onClick={() => void handleSearchStickerGoogle()}
+                      className="shrink-0 rounded-lg bg-sky-400 px-2.5 py-1.5 text-[11px] font-extrabold text-[#0c1a24] disabled:opacity-50"
                     >
-                      <Sticker size={14} /> Colar adesivo na estante!
+                      {stickerGoogleLoading ? "..." : "Google"}
                     </button>
+                  </div>
+                  {stickerGoogleResults.length > 0 && (
+                    <div className="grid max-h-28 grid-cols-4 gap-1 overflow-y-auto pt-1">
+                      {stickerGoogleResults.map((r) => (
+                        <button
+                          key={r.url}
+                          type="button"
+                          onClick={() => void handlePickStickerGoogleUrl(r.url, r.label)}
+                          className="aspect-square overflow-hidden rounded-lg bg-black/40 p-0.5 ring-1 ring-white/15 hover:ring-pink-400"
+                        >
+                          <img
+                            src={r.url}
+                            alt={r.label}
+                            className="h-full w-full object-contain"
+                            referrerPolicy="no-referrer"
+                          />
+                        </button>
+                      ))}
+                    </div>
                   )}
                 </div>
-              )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => stickerFileRef.current?.click()}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/12 py-2 text-[11px] font-bold text-white hover:bg-white/20"
+                  >
+                    <ImagePlus size={13} /> {stickerImageUrl ? "Trocar foto" : "Criar adesivo com foto"}
+                  </button>
+                  <input
+                    ref={stickerFileRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleStickerPhotoUpload(e.target.files?.[0] ?? null);
+                      e.target.value = "";
+                    }}
+                  />
+                </div>
+
+                <input
+                  type="text"
+                  maxLength={14}
+                  value={stickerLabel}
+                  onChange={(e) => setStickerLabel(e.target.value)}
+                  placeholder="Texto do adesivo (opcional)"
+                  className="w-full rounded-xl border border-white/15 bg-black/35 px-3 py-1.5 text-xs text-white outline-none focus:border-pink-400"
+                />
+
+                <label className="block text-[11px] font-bold text-white/75">
+                  Tamanho: {Math.round(stickerSize * 100)} cm
+                  <input
+                    type="range"
+                    min={0.11}
+                    max={0.32}
+                    step={0.01}
+                    value={stickerSize}
+                    onChange={(e) => setStickerSize(Number(e.target.value))}
+                    className="mt-1 h-1.5 w-full cursor-pointer accent-pink-400"
+                  />
+                </label>
+
+                {!isUnlimited && economySummary.stickersRemaining <= 0 ? (
+                  <button
+                    type="button"
+                    disabled={economySummary.coinsBalance < ECONOMY_PRICES.stickersPack3}
+                    onClick={() => handleBuyShopItem("stickersPack3")}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#ffb627] py-2.5 text-xs font-extrabold text-[#141a38] disabled:opacity-45"
+                  >
+                    <Lock size={14} /> Comprar +3 Adesivos (<CoinIcon size={13} /> {ECONOMY_PRICES.stickersPack3})
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleAddShelfSticker}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-pink-400 py-2.5 text-xs font-extrabold text-[#1b0b18]"
+                  >
+                    <Sticker size={14} /> Pegar adesivo na mão pra colar!
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -10373,11 +10860,14 @@ function RoomShelf3DInner({
           />
         )}
 
-        {/* MODAL INTERATIVO DE ACTION FIGURES 3D (Agumon na mesa do PC + criar qualquer personagem!) */}
+        {/* MODAL INTERATIVO DE ACTION FIGURE (clicar no Action Figure principal abre este menu pra editar ou criar outros!) */}
         {figureDialog && (
           <div
             className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
-            onClick={() => setFigureDialog(null)}
+            onClick={() => {
+              setDefaultFigureDeleteWarn(false);
+              setFigureDialog(null);
+            }}
           >
             <div
               className="max-h-[90%] w-full max-w-md space-y-3 overflow-y-auto rounded-3xl bg-[#15131f] p-4 text-white shadow-2xl ring-1 ring-amber-400/35"
@@ -10387,15 +10877,18 @@ function RoomShelf3DInner({
                 <div>
                   <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-base font-extrabold text-amber-300">
                     <Sparkles size={16} />
-                    Action Figures 3D do Quarto
+                    Action Figure
                   </h3>
                   <p className="text-[11px] text-white/65">
-                    Crie qualquer Action Figure 3D com a IA e coloque onde quiser no quarto!
+                    Crie qualquer Action Figure e coloque onde quiser no quarto!
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setFigureDialog(null)}
+                  onClick={() => {
+                    setDefaultFigureDeleteWarn(false);
+                    setFigureDialog(null);
+                  }}
                   className="rounded-full bg-white/10 p-1.5 text-white/70 hover:text-white"
                 >
                   <X size={16} />
@@ -10521,16 +11014,35 @@ function RoomShelf3DInner({
                     </button>
                   </div>
 
+                  {defaultFigureDeleteWarn &&
+                    (selectedFigure.preset === "agumon" ||
+                      selectedFigure.id === "fig-agumon-default") && (
+                      <div className="rounded-2xl bg-rose-500/20 p-3 text-xs font-bold text-rose-200 ring-1 ring-rose-400/50">
+                        ⚠️ Esse action figure nao pode ser exclui-do, pois você precisa dele para fazer outros action figures
+                      </div>
+                    )}
+
                   <div className="flex items-center justify-between border-t border-white/10 pt-2">
                     <button
                       type="button"
                       onClick={() => {
+                        if (
+                          selectedFigure.preset === "agumon" ||
+                          selectedFigure.id === "fig-agumon-default"
+                        ) {
+                          setDefaultFigureDeleteWarn(true);
+                          setRoomToast(
+                            "Esse action figure nao pode ser exclui-do, pois você precisa dele para fazer outros action figures",
+                          );
+                          return;
+                        }
                         setRoom((prev) => ({
                           ...prev,
                           actionFigures: prev.actionFigures.filter(
                             (f) => f.id !== selectedFigure.id,
                           ),
                         }));
+                        setDefaultFigureDeleteWarn(false);
                         setFigureDialog(null);
                         setRoomToast(`Action Figure “${selectedFigure.name}” removido do quarto.`);
                       }}
@@ -10874,15 +11386,15 @@ function RoomShelf3DInner({
                 </button>
               </div>
 
-              {/* Abas: Papel de Parede vs YouTube ao vivo no Monitor */}
-              <div className="grid grid-cols-2 gap-1.5">
+              {/* Abas: Papel de Parede · YouTube no Monitor · Metas & Loja */}
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
                     setPcTab("wallpaper");
                     setPcError(null);
                   }}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                  className={`inline-flex items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-extrabold transition ${
                     pcTab === "wallpaper"
                       ? "bg-[#38bdf8] text-[#0b1326]"
                       : "bg-white/10 text-white/80 hover:bg-white/15"
@@ -10896,13 +11408,24 @@ function RoomShelf3DInner({
                     setPcTab("youtube");
                     setPcError(null);
                   }}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold transition ${
+                  className={`inline-flex items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-extrabold transition ${
                     pcTab === "youtube"
                       ? "bg-rose-500 text-white"
                       : "bg-rose-500/18 text-rose-200 ring-1 ring-rose-400/35 hover:bg-rose-500/28"
                   }`}
                 >
-                  <Youtube size={14} /> YouTube no Monitor
+                  <Youtube size={13} /> YouTube
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPcDialogOpen(false);
+                    setGoalsModalOpen(true);
+                  }}
+                  className="inline-flex items-center justify-center gap-1 rounded-xl bg-amber-400/22 py-2 text-[11px] font-extrabold text-[#fde68a] ring-1 ring-amber-400/50 transition hover:bg-amber-400/32"
+                >
+                  {isUnlimited ? <Crown size={13} /> : <CoinIcon size={13} />}
+                  Metas & Loja
                 </button>
               </div>
 
@@ -11213,8 +11736,8 @@ function RoomShelf3DInner({
                   </h3>
                   <p className="text-[11px] text-white/60">
                     {readOnly
-                      ? "Ouça no Spotify ou Deezer o que está tocando no quarto!"
-                      : "Conecte sua conta Spotify ou Deezer pra ouvir no quarto com seus amigos!"}
+                      ? "Ouça no Spotify, Deezer ou YouTube Music o que está tocando no quarto!"
+                      : "Coloque músicas do Spotify, Deezer ou YouTube Music pra ouvir junto com seus amigos!"}
                   </p>
                 </div>
                 <button
@@ -11274,15 +11797,29 @@ function RoomShelf3DInner({
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {/* Seletor Spotify vs Deezer */}
-                  <div className="grid grid-cols-2 gap-1.5">
+                  {/* Seletor Spotify vs Deezer vs YouTube Music */}
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPhoneProviderTab("ytmusic");
+                        setPhoneError(null);
+                      }}
+                      className={`rounded-xl py-2 text-[11px] font-extrabold transition ${
+                        phoneProviderTab === "ytmusic"
+                          ? "bg-rose-600 text-white shadow"
+                          : "bg-white/10 text-white/80 hover:bg-white/15"
+                      }`}
+                    >
+                      ▶ YT Music
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
                         setPhoneProviderTab("spotify");
                         setPhoneError(null);
                       }}
-                      className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                      className={`rounded-xl py-2 text-[11px] font-extrabold transition ${
                         phoneProviderTab === "spotify"
                           ? "bg-[#1db954] text-[#04170a] shadow"
                           : "bg-white/10 text-white/80 hover:bg-white/15"
@@ -11296,7 +11833,7 @@ function RoomShelf3DInner({
                         setPhoneProviderTab("deezer");
                         setPhoneError(null);
                       }}
-                      className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                      className={`rounded-xl py-2 text-[11px] font-extrabold transition ${
                         phoneProviderTab === "deezer"
                           ? "bg-purple-500 text-white shadow"
                           : "bg-white/10 text-white/80 hover:bg-white/15"
@@ -11309,25 +11846,40 @@ function RoomShelf3DInner({
                   <div className="space-y-2 rounded-2xl bg-white/6 p-3">
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-[11px] font-bold text-white/80">
-                        1. Abra sua conta {phoneProviderTab === "spotify" ? "Spotify" : "Deezer"} e copie o link da música ou playlist:
+                        1. Abra sua conta{" "}
+                        {phoneProviderTab === "spotify"
+                          ? "Spotify"
+                          : phoneProviderTab === "ytmusic"
+                            ? "YouTube Music"
+                            : "Deezer"}{" "}
+                        e copie o link da música ou playlist:
                       </p>
                     </div>
                     <a
                       href={
                         phoneProviderTab === "spotify"
                           ? "https://open.spotify.com/"
-                          : "https://www.deezer.com/"
+                          : phoneProviderTab === "ytmusic"
+                            ? "https://music.youtube.com/"
+                            : "https://www.deezer.com/"
                       }
                       target="_blank"
                       rel="noopener noreferrer"
                       className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-extrabold ${
                         phoneProviderTab === "spotify"
                           ? "bg-[#1db954]/20 text-[#86efac] ring-1 ring-[#1db954]/50 hover:bg-[#1db954]/30"
-                          : "bg-purple-500/20 text-purple-200 ring-1 ring-purple-400/50 hover:bg-purple-500/30"
+                          : phoneProviderTab === "ytmusic"
+                            ? "bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/50 hover:bg-rose-500/30"
+                            : "bg-purple-500/20 text-purple-200 ring-1 ring-purple-400/50 hover:bg-purple-500/30"
                       }`}
                     >
                       <ExternalLink size={13} />
-                      Abrir minha conta {phoneProviderTab === "spotify" ? "Spotify" : "Deezer"}
+                      Abrir{" "}
+                      {phoneProviderTab === "spotify"
+                        ? "Spotify"
+                        : phoneProviderTab === "ytmusic"
+                          ? "YouTube Music"
+                          : "Deezer"}
                     </a>
 
                     <p className="pt-1 text-[11px] font-bold text-white/80">
@@ -11343,7 +11895,9 @@ function RoomShelf3DInner({
                       placeholder={
                         phoneProviderTab === "spotify"
                           ? "https://open.spotify.com/playlist/... ou /track/..."
-                          : "https://www.deezer.com/br/playlist/... ou /track/..."
+                          : phoneProviderTab === "ytmusic"
+                            ? "https://music.youtube.com/watch?v=... ou /playlist?list=..."
+                            : "https://www.deezer.com/br/playlist/... ou /track/..."
                       }
                       className="w-full rounded-xl border border-white/15 bg-black/45 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
                     />
@@ -11359,7 +11913,13 @@ function RoomShelf3DInner({
                   {/* Playlists prontas pra testar na hora */}
                   <div className="space-y-1.5">
                     <p className="text-[10.5px] font-bold text-white/60">
-                      Ou teste agora com 1 clique ({phoneProviderTab === "spotify" ? "Spotify" : "Deezer"}):
+                      Ou teste agora com 1 clique (
+                      {phoneProviderTab === "spotify"
+                        ? "Spotify"
+                        : phoneProviderTab === "ytmusic"
+                          ? "YouTube Music"
+                          : "Deezer"}
+                      ):
                     </p>
                     <div className="grid grid-cols-1 gap-1.5">
                       {(phoneProviderTab === "spotify"
@@ -11373,16 +11933,27 @@ function RoomShelf3DInner({
                               url: "https://open.spotify.com/playlist/37i9dQZF1DWTyiBJ6yEqeu",
                             },
                           ]
-                        : [
-                            {
-                              title: "Lo-Fi Chill Beats (Deezer)",
-                              url: "https://www.deezer.com/br/playlist/6546848244",
-                            },
-                            {
-                              title: "Gaming Hits (Deezer)",
-                              url: "https://www.deezer.com/br/playlist/1111142221",
-                            },
-                          ]
+                        : phoneProviderTab === "ytmusic"
+                          ? [
+                              {
+                                title: "Lofi Girl · Beats to Relax/Play (YT Music)",
+                                url: "https://music.youtube.com/watch?v=jfKfPfyJRdk",
+                              },
+                              {
+                                title: "Synthwave Radio · Gamer Chill (YT Music)",
+                                url: "https://music.youtube.com/watch?v=4xDzrJKXOOY",
+                              },
+                            ]
+                          : [
+                              {
+                                title: "Lo-Fi Chill Beats (Deezer)",
+                                url: "https://www.deezer.com/br/playlist/6546848244",
+                              },
+                              {
+                                title: "Gaming Hits (Deezer)",
+                                url: "https://www.deezer.com/br/playlist/1111142221",
+                              },
+                            ]
                       ).map((pl) => (
                         <button
                           key={pl.url}

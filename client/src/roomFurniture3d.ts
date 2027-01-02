@@ -3450,6 +3450,7 @@ export function buildBedsidePhone3D(maxAniso = 4): BedsidePhone3DHandle {
     const H = screenCanvas.height;
     const isSpotify = music?.provider === "spotify";
     const isDeezer = music?.provider === "deezer";
+    const isYtMusic = music?.provider === "ytmusic";
     const playing = Boolean(music?.playing);
 
     const g = ctx.createLinearGradient(0, 0, 0, H);
@@ -3460,6 +3461,10 @@ export function buildBedsidePhone3D(maxAniso = 4): BedsidePhone3DHandle {
     } else if (isDeezer) {
       g.addColorStop(0, "#2d124a");
       g.addColorStop(0.55, "#19102e");
+      g.addColorStop(1, "#090b14");
+    } else if (isYtMusic) {
+      g.addColorStop(0, "#420b14");
+      g.addColorStop(0.55, "#240a12");
       g.addColorStop(1, "#090b14");
     } else {
       g.addColorStop(0, "#141d38");
@@ -3485,7 +3490,7 @@ export function buildBedsidePhone3D(maxAniso = 4): BedsidePhone3DHandle {
     ctx.fillText(`${hh}:${mm}`, W / 2, 92);
 
     // Badge do app de música
-    const accent = isSpotify ? "#1db954" : isDeezer ? "#a855f7" : "#38bdf8";
+    const accent = isSpotify ? "#1db954" : isDeezer ? "#a855f7" : isYtMusic ? "#ff0033" : "#38bdf8";
     ctx.fillStyle = accent;
     ctx.beginPath();
     ctx.roundRect(38, 128, W - 76, 36, 18);
@@ -3493,7 +3498,7 @@ export function buildBedsidePhone3D(maxAniso = 4): BedsidePhone3DHandle {
     ctx.fillStyle = isSpotify ? "#04160b" : "#ffffff";
     ctx.font = "900 18px 'Segoe UI', system-ui, sans-serif";
     ctx.fillText(
-      isSpotify ? "● SPOTIFY" : isDeezer ? "● DEEZER" : "♫ SPOTIFY / DEEZER",
+      isSpotify ? "● SPOTIFY" : isDeezer ? "● DEEZER" : isYtMusic ? "● YT MUSIC" : "♫ MÚSICA",
       W / 2,
       152,
     );

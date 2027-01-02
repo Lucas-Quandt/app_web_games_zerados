@@ -449,6 +449,8 @@ export interface ShelfLabel {
   id: string;
   bookcase: number;
   shelf: number;
+  /** Quando preenchido, a plaquinha está presa na frente dessa prateleira avulsa de parede! */
+  wallShelfId?: string | null;
   /** Posição horizontal local na frente da tábua. */
   x: number;
   text: string;
@@ -461,6 +463,8 @@ export interface ShelfDivider {
   id: string;
   bookcase: number;
   shelf: number;
+  /** Quando preenchido, a divisória está em cima dessa prateleira avulsa de parede! */
+  wallShelfId?: string | null;
   /** Posição horizontal local na tábua. */
   x: number;
   style: DividerStyle;
@@ -528,7 +532,7 @@ export function getPosterDimensions(poster: Pick<WallPoster, "size" | "wall" | "
   return { w: rawW, h: rawH, doorFit: 1 };
 }
 
-export type MusicProvider = "spotify" | "deezer";
+export type MusicProvider = "spotify" | "deezer" | "ytmusic";
 
 export interface BedsideMusicState {
   provider: MusicProvider;
@@ -536,6 +540,56 @@ export interface BedsideMusicState {
   title: string;
   playing: boolean;
   volume: number;
+  currentTime?: number;
+  updatedAt?: number;
+}
+
+export function parseYouTubeMusicEmbedUrl(
+  input: string,
+): { embedUrl: string; kind: "video" | "playlist"; id: string; videoId?: string; playlistId?: string } | null {
+  const raw = input.trim();
+  if (!raw) return null;
+  try {
+    const u = new URL(raw.startsWith("http") ? raw : `https://${raw}`);
+    const host = u.hostname.replace(/^www\./, "").toLowerCase();
+    const isYtHost =
+      host === "music.youtube.com" ||
+      host === "youtube.com" ||
+      host === "m.youtube.com" ||
+      host === "youtu.be";
+    if (!isYtHost && !/^[a-zA-Z0-9_-]{11}$/.test(raw)) return null;
+    const listId = u.searchParams.get("list");
+    const vid = parseYouTubeVideoId(raw);
+    if (vid) {
+      const listParam = listId && /^[a-zA-Z0-9_-]{10,}$/.test(listId) ? `&list=${encodeURIComponent(listId)}` : "";
+      return {
+        kind: "video",
+        id: vid,
+        videoId: vid,
+        playlistId: listId ?? undefined,
+        embedUrl: `https://www.youtube.com/embed/${vid}?autoplay=1&enablejsapi=1&rel=0&modestbranding=1&playsinline=1${listParam}`,
+      };
+    }
+    if (listId && /^[a-zA-Z0-9_-]{10,}$/.test(listId)) {
+      return {
+        kind: "playlist",
+        id: listId,
+        playlistId: listId,
+        embedUrl: `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(listId)}&autoplay=1&enablejsapi=1&rel=0&modestbranding=1&playsinline=1`,
+      };
+    }
+  } catch {
+    const vid = parseYouTubeVideoId(raw);
+    if (vid) {
+      return {
+        kind: "video",
+        id: vid,
+        videoId: vid,
+        embedUrl: `https://www.youtube.com/embed/${vid}?autoplay=1&enablejsapi=1&rel=0&modestbranding=1&playsinline=1`,
+      };
+    }
+  }
+  return null;
 }
 
 export function parseYouTubeVideoId(input: string): string | null {
@@ -1164,7 +1218,9 @@ export function normalizeRoomState(
           : 65,
       bedsideMusic:
         parsed.bedsideMusic &&
-        (parsed.bedsideMusic.provider === "spotify" || parsed.bedsideMusic.provider === "deezer") &&
+        (parsed.bedsideMusic.provider === "spotify" ||
+          parsed.bedsideMusic.provider === "deezer" ||
+          parsed.bedsideMusic.provider === "ytmusic") &&
         typeof parsed.bedsideMusic.url === "string" &&
         parsed.bedsideMusic.url.trim()
           ? {
@@ -1176,6 +1232,14 @@ export function normalizeRoomState(
                 typeof parsed.bedsideMusic.volume === "number"
                   ? Math.max(0, Math.min(100, Math.round(parsed.bedsideMusic.volume)))
                   : 70,
+              currentTime:
+                typeof parsed.bedsideMusic.currentTime === "number"
+                  ? Math.max(0, parsed.bedsideMusic.currentTime)
+                  : undefined,
+              updatedAt:
+                typeof parsed.bedsideMusic.updatedAt === "number"
+                  ? parsed.bedsideMusic.updatedAt
+                  : undefined,
             }
           : null,
       mobileQuality: localMobileQuality ?? parsedQuality,
