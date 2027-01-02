@@ -890,10 +890,23 @@ function RoomShelf3DInner({
   const [windowSearching, setWindowSearching] = useState(false);
   const [windowSearchError, setWindowSearchError] = useState<string | null>(null);
   const [visitorWindowOpenOverride, setVisitorWindowOpenOverride] = useState<boolean | null>(null);
+  const [windowLookMode, setWindowLookMode] = useState(false);
+  const [windowHeadingOffset, setWindowHeadingOffset] = useState(0);
+  const [windowPitchOffset, setWindowPitchOffset] = useState(0);
+  const [windowDragDelta, setWindowDragDelta] = useState<{ dh: number; dp: number } | null>(null);
+  const windowDragStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const effectiveWindowOpen = readOnly
     ? (visitorWindowOpenOverride ?? Boolean(room.windowOpen))
     : Boolean(room.windowOpen);
+
+  const effectiveWindowView: RoomWindowView | null = room.windowView
+    ? {
+        ...room.windowView,
+        heading: ((Math.round(room.windowView.heading + windowHeadingOffset) % 360) + 360) % 360,
+        pitch: Math.max(-30, Math.min(30, Math.round((room.windowView.pitch || 0) + windowPitchOffset))),
+      }
+    : null;
 
   function buildStreetViewEmbedUrl(view: RoomWindowView): string {
     const lat = Number(view.lat.toFixed(6));
@@ -2224,6 +2237,7 @@ function RoomShelf3DInner({
           setPeepholeOpen(active);
           if (active) {
             setWindowMenuPos(null);
+            setWindowLookMode(false);
           }
         },
         onWindowClick: ({ screenX, screenY }) => {
@@ -6416,7 +6430,7 @@ function RoomShelf3DInner({
           )}
         </div>
 
-        {/* PROJEÇÃO 3D REAL DO STREET VIEW DENTRO DO VÃO DA JANELA DO QUARTO (olhando da sua casa pra rua!) */}
+        {/* PROJEÇÃO 3D REAL DO STREET VIEW DENTRO DO VÃO DA JANELA DO QUARTO (olhando da sua casa pra rua + portinhas abrindo PRA FORA!) */}
         <div
           ref={windowStreetViewOverlayRef}
           style={{
@@ -6435,12 +6449,12 @@ function RoomShelf3DInner({
             backgroundColor: "#14203c",
           }}
         >
-          {room.windowView && (
+          {effectiveWindowView && (
             <>
               <iframe
-                key={`${room.windowView.lat},${room.windowView.lng},${room.windowView.heading},${room.windowView.pitch}`}
-                src={buildStreetViewEmbedUrl(room.windowView)}
-                title={`Vista da janela: ${room.windowView.displayName || room.windowView.address}`}
+                key={`${effectiveWindowView.lat},${effectiveWindowView.lng},${effectiveWindowView.heading},${effectiveWindowView.pitch}`}
+                src={buildStreetViewEmbedUrl(effectiveWindowView)}
+                title={`Vista da janela: ${effectiveWindowView.displayName || effectiveWindowView.address}`}
                 loading="lazy"
                 referrerPolicy="no-referrer-when-downgrade"
                 className="pointer-events-none h-full w-full border-0 transition-all duration-500"
@@ -6451,24 +6465,43 @@ function RoomShelf3DInner({
                     : "brightness(0.62) saturate(0.8) blur(1.2px)",
                 }}
               />
-              {/* Folhas de vidro + travessas quando a janela está fechada (deslizam pra fora ao abrir a janela!) */}
+              {/* Portinhas articuladas 3D da janela abrindo PRA FORA (visíveis nas laterais emoldurando a rua!) */}
               <div
                 aria-hidden
-                className="pointer-events-none absolute inset-y-0 left-0 w-1/2 border-r-[8px] border-[#3d2415] bg-sky-200/12 transition-transform duration-500 ease-out"
-                style={{
-                  transform: effectiveWindowOpen ? "translateX(-105%)" : "translateX(0%)",
-                }}
+                className="pointer-events-none absolute inset-0"
+                style={{ perspective: "920px", transformStyle: "preserve-3d" }}
               >
-                <div className="absolute inset-x-0 top-1/2 h-2 -translate-y-1/2 bg-[#3d2415]/90" />
-              </div>
-              <div
-                aria-hidden
-                className="pointer-events-none absolute inset-y-0 right-0 w-1/2 border-l-[8px] border-[#3d2415] bg-sky-200/12 transition-transform duration-500 ease-out"
-                style={{
-                  transform: effectiveWindowOpen ? "translateX(105%)" : "translateX(0%)",
-                }}
-              >
-                <div className="absolute inset-x-0 top-1/2 h-2 -translate-y-1/2 bg-[#3d2415]/90" />
+                {/* Portinha ESQUERDA abrindo pra fora (rotateY positivo = afasta pra rua!) */}
+                <div
+                  className="absolute inset-y-0 left-0 w-1/2 border-[15px] border-[#3d2314] bg-sky-200/14 shadow-[inset_0_0_24px_rgba(0,0,0,0.45),8px_0_24px_rgba(0,0,0,0.45)] transition-transform duration-700 ease-out"
+                  style={{
+                    transformOrigin: "left center",
+                    transform: effectiveWindowOpen ? "rotateY(72deg)" : "rotateY(0deg)",
+                  }}
+                >
+                  {/* Travessa horizontal central de madeira */}
+                  <div className="absolute inset-x-0 top-1/2 h-3.5 -translate-y-1/2 bg-[#3d2314] shadow" />
+                  {/* Reflexo sutil no vidro */}
+                  <div className="absolute inset-0 bg-gradient-to-br from-white/18 via-transparent to-sky-900/20" />
+                  {/* Puxador dourado */}
+                  <div className="absolute top-[52%] right-2 h-11 w-2.5 rounded-full bg-gradient-to-b from-[#f6d57a] to-[#a67c2e] shadow" />
+                </div>
+
+                {/* Portinha DIREITA abrindo pra fora (rotateY negativo = afasta pra rua!) */}
+                <div
+                  className="absolute inset-y-0 right-0 w-1/2 border-[15px] border-[#3d2314] bg-sky-200/14 shadow-[inset_0_0_24px_rgba(0,0,0,0.45),-8px_0_24px_rgba(0,0,0,0.45)] transition-transform duration-700 ease-out"
+                  style={{
+                    transformOrigin: "right center",
+                    transform: effectiveWindowOpen ? "rotateY(-72deg)" : "rotateY(0deg)",
+                  }}
+                >
+                  {/* Travessa horizontal central de madeira */}
+                  <div className="absolute inset-x-0 top-1/2 h-3.5 -translate-y-1/2 bg-[#3d2314] shadow" />
+                  {/* Reflexo sutil no vidro */}
+                  <div className="absolute inset-0 bg-gradient-to-bl from-white/18 via-transparent to-sky-900/20" />
+                  {/* Puxador dourado */}
+                  <div className="absolute top-[52%] left-2 h-11 w-2.5 rounded-full bg-gradient-to-b from-[#f6d57a] to-[#a67c2e] shadow" />
+                </div>
               </div>
             </>
           )}
@@ -12625,6 +12658,7 @@ function RoomShelf3DInner({
                   } else {
                     setRoom((prev) => ({ ...prev, windowOpen: nextOpen }));
                   }
+                  if (!nextOpen) setWindowLookMode(false);
                   setWindowMenuPos(null);
                   setRoomToast(
                     nextOpen
@@ -12639,6 +12673,27 @@ function RoomShelf3DInner({
                 {effectiveWindowOpen ? "🪟 Fechar janela" : "🪟 Abrir janela"}
               </button>
 
+              {room.windowView && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!effectiveWindowOpen) {
+                      if (readOnly) {
+                        setVisitorWindowOpenOverride(true);
+                      } else {
+                        setRoom((prev) => ({ ...prev, windowOpen: true }));
+                      }
+                    }
+                    setWindowMenuPos(null);
+                    setWindowLookMode(true);
+                    controllerRef.current?.focusWindowView();
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500/20 px-3 py-2 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/45 transition hover:bg-emerald-500/35"
+                >
+                  <Eye size={14} /> Olhar e girar vista
+                </button>
+              )}
+
               {!readOnly && (
                 <button
                   type="button"
@@ -12647,6 +12702,7 @@ function RoomShelf3DInner({
                     setWindowDraftView(room.windowView ?? null);
                     setWindowSearchError(null);
                     setWindowMenuPos(null);
+                    setWindowLookMode(false);
                     setWindowEditorOpen(true);
                   }}
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#ffb627] px-3 py-2 text-xs font-extrabold text-[#141a38] shadow transition hover:brightness-105"
@@ -12660,6 +12716,147 @@ function RoomShelf3DInner({
                   📍 {room.windowView.address || room.windowView.displayName}
                 </p>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* MODO OLHAR PELA JANELA: arraste ou use os botões pra girar a vista de um lado pro outro (100% travado na janela, sem andar no Street View!) */}
+        {windowLookMode && effectiveWindowView && !windowEditorOpen && !peepholeOpen && (
+          <div className="pointer-events-none absolute inset-0 z-40">
+            {/* Área central invisível para arrastar e girar a vista sem sair da janela */}
+            <div
+              className="pointer-events-auto absolute inset-x-[14%] top-16 bottom-32 cursor-grab active:cursor-grabbing"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                windowDragStartRef.current = { x: e.clientX, y: e.clientY };
+                setWindowDragDelta({ dh: 0, dp: 0 });
+              }}
+              onPointerMove={(e) => {
+                if (!windowDragStartRef.current) return;
+                const dx = e.clientX - windowDragStartRef.current.x;
+                const dy = e.clientY - windowDragStartRef.current.y;
+                const dh = Math.round(-dx * 0.28);
+                const dp = Math.round(dy * 0.14);
+                setWindowDragDelta({ dh, dp });
+              }}
+              onPointerUp={(e) => {
+                if (!windowDragStartRef.current) return;
+                const dx = e.clientX - windowDragStartRef.current.x;
+                const dy = e.clientY - windowDragStartRef.current.y;
+                windowDragStartRef.current = null;
+                setWindowDragDelta(null);
+                if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
+                  const dh = Math.round(-dx * 0.28);
+                  const dp = Math.round(dy * 0.14);
+                  setWindowHeadingOffset((prev) => Math.max(-85, Math.min(85, prev + dh)));
+                  setWindowPitchOffset((prev) => Math.max(-20, Math.min(20, prev + dp)));
+                }
+              }}
+            >
+              {windowDragDelta && (Math.abs(windowDragDelta.dh) > 3 || Math.abs(windowDragDelta.dp) > 3) && (
+                <div className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/85 px-4 py-2 text-xs font-extrabold text-amber-300 shadow-2xl ring-1 ring-amber-400/50">
+                  🧭 Girando vista:{" "}
+                  {((Math.round(effectiveWindowView.heading + windowDragDelta.dh) % 360) + 360) % 360}°
+                </div>
+              )}
+            </div>
+
+            {/* Aviso superior discreto */}
+            <div className="pointer-events-auto absolute top-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/85 px-4 py-1.5 text-[11px] font-extrabold text-amber-200 shadow-2xl ring-1 ring-amber-400/45 backdrop-blur-md">
+              <span>🔒 Preso na sua janela (sem andar na rua) · Arraste ou use os botões pra olhar pros lados!</span>
+            </div>
+
+            {/* Barra inferior de giro livre da vista (esquerda / direita / cima / baixo / salvar / sair) */}
+            <div className="pointer-events-auto absolute bottom-5 left-1/2 flex w-[min(94%,580px)] -translate-x-1/2 flex-col gap-2 rounded-3xl border border-amber-300/35 bg-[#101422]/92 px-4 py-3 text-white shadow-2xl backdrop-blur-md">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setWindowHeadingOffset((v) => Math.max(-85, v - 22))}
+                    className="rounded-xl bg-white/12 px-2.5 py-1.5 text-xs font-extrabold hover:bg-white/22"
+                  >
+                    ◀ Esquerda
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWindowHeadingOffset(0);
+                      setWindowPitchOffset(0);
+                    }}
+                    className="rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-bold text-amber-200 hover:bg-white/20"
+                  >
+                    ↺ Frente
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWindowHeadingOffset((v) => Math.min(85, v + 22))}
+                    className="rounded-xl bg-white/12 px-2.5 py-1.5 text-xs font-extrabold hover:bg-white/22"
+                  >
+                    Direita ▶
+                  </button>
+                  <button
+                    type="button"
+                    title="Olhar mais pra cima"
+                    onClick={() => setWindowPitchOffset((v) => Math.min(20, v + 8))}
+                    className="rounded-xl bg-white/10 px-2 py-1.5 text-xs font-bold hover:bg-white/20"
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    title="Olhar mais pra baixo"
+                    onClick={() => setWindowPitchOffset((v) => Math.max(-20, v - 8))}
+                    className="rounded-xl bg-white/10 px-2 py-1.5 text-xs font-bold hover:bg-white/20"
+                  >
+                    ▼
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {!readOnly && (windowHeadingOffset !== 0 || windowPitchOffset !== 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!effectiveWindowView) return;
+                        setRoom((prev) => ({
+                          ...prev,
+                          windowView: effectiveWindowView,
+                        }));
+                        setWindowHeadingOffset(0);
+                        setWindowPitchOffset(0);
+                        setRoomToast("🧭 Novo ângulo da janela salvo!");
+                      }}
+                      className="rounded-xl bg-emerald-400 px-3 py-1.5 text-xs font-extrabold text-[#0b1713] shadow hover:brightness-105"
+                    >
+                      💾 Salvar ângulo
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setWindowLookMode(false)}
+                    className="inline-flex items-center gap-1 rounded-xl bg-white px-3 py-1.5 text-xs font-extrabold text-[#141a38] shadow hover:bg-amber-200"
+                  >
+                    <X size={13} /> Voltar pro quarto
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 text-[10.5px] font-bold text-white/70">
+                <span>◀ -85°</span>
+                <input
+                  type="range"
+                  min={-85}
+                  max={85}
+                  value={windowHeadingOffset}
+                  onChange={(e) => setWindowHeadingOffset(Number(e.target.value))}
+                  className="flex-1 accent-amber-400"
+                />
+                <span>+85° ▶</span>
+                <span className="rounded-md bg-black/50 px-1.5 py-0.5 font-mono text-amber-300">
+                  {effectiveWindowView.heading}°
+                </span>
+              </div>
             </div>
           </div>
         )}
@@ -12728,8 +12925,8 @@ function RoomShelf3DInner({
                       src={buildStreetViewEmbedUrl(windowDraftView)}
                       title="Prévia da vista da janela no Street View"
                       referrerPolicy="no-referrer-when-downgrade"
-                      className="h-full w-full border-0"
-                      style={{ transform: "scale(1.14)" }}
+                      className="pointer-events-none h-full w-full border-0"
+                      style={{ transform: "scale(1.16)" }}
                     />
                     <div className="pointer-events-none absolute right-2 bottom-2 rounded-full bg-black/75 px-2.5 py-1 text-[10px] font-bold text-amber-200">
                       🧭 {windowDraftView.heading}° · Olhando pra rua
@@ -12832,13 +13029,15 @@ function RoomShelf3DInner({
                     disabled={!windowDraftView}
                     onClick={() => {
                       if (!windowDraftView) return;
+                      setWindowHeadingOffset(0);
+                      setWindowPitchOffset(0);
                       setRoom((prev) => ({
                         ...prev,
                         windowView: windowDraftView,
                         windowOpen: true,
                       }));
                       setWindowEditorOpen(false);
-                      setRoomToast("🪟 Vista da rua salva e janela aberta!");
+                      setRoomToast("🪟 Vista da rua salva e janela aberta! Clique na janela pra girar a vista quando quiser!");
                     }}
                     className="rounded-xl bg-emerald-400 px-4 py-2 text-xs font-extrabold text-[#0b1713] shadow hover:brightness-105 disabled:opacity-45"
                   >

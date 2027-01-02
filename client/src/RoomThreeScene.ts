@@ -2985,14 +2985,28 @@ export class RoomThreeController {
     this.scene.add(frontWallTop);
     this.wallMeshes.push({ wall: "front", mesh: frontWallTop });
 
-    // Parede esquerda
-    const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(roomD, wallH), sideWallMat);
-    leftWall.rotation.y = Math.PI / 2;
-    leftWall.position.set(-ROOM_HALF_W, wallCenterY, roomCenterZ);
-    leftWall.receiveShadow = true;
-    leftWall.userData.roomWall = "left" satisfies RoomWallId;
-    this.scene.add(leftWall);
-    this.wallMeshes.push({ wall: "left", mesh: leftWall });
+    // Parede esquerda (com vão real recortado na Janela 3D em Z=2.85, Y=1.62 pra as portinhas abrirem pra FORA!)
+    const winHoleZ0 = 2.85 - 0.77;
+    const winHoleZ1 = 2.85 + 0.77;
+    const winHoleY0 = 1.62 - 0.6;
+    const winHoleY1 = 1.62 + 0.6;
+    const addLeftWallSeg = (segW: number, segH: number, cy: number, cz: number) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(segW, segH), sideWallMat);
+      m.rotation.y = Math.PI / 2;
+      m.position.set(-ROOM_HALF_W, cy, cz);
+      m.receiveShadow = true;
+      m.userData.roomWall = "left" satisfies RoomWallId;
+      this.scene.add(m);
+      this.wallMeshes.push({ wall: "left", mesh: m });
+    };
+    const lwBackLen = Math.max(0.2, winHoleZ0 - ROOM_BACK_Z);
+    addLeftWallSeg(lwBackLen, wallH, wallCenterY, ROOM_BACK_Z + lwBackLen / 2);
+    const lwFrontLen = Math.max(0.2, ROOM_FRONT_Z - winHoleZ1);
+    addLeftWallSeg(lwFrontLen, wallH, wallCenterY, winHoleZ1 + lwFrontLen / 2);
+    const lwBotH = Math.max(0.1, winHoleY0 - FLOOR_Y);
+    addLeftWallSeg(winHoleZ1 - winHoleZ0, lwBotH, FLOOR_Y + lwBotH / 2, 2.85);
+    const lwTopH = Math.max(0.1, ROOM_CEIL_Y - winHoleY1);
+    addLeftWallSeg(winHoleZ1 - winHoleZ0, lwTopH, winHoleY1 + lwTopH / 2, 2.85);
 
     // Parede direita
     const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(roomD, wallH), sideWallMat);
@@ -3120,16 +3134,26 @@ export class RoomThreeController {
       winGroup.add(wfSide);
     }
 
-    // Fundo da janela (céu noturno quando sem Street View; referência 3D pra projeção da rua!)
+    // Recuo externo noturno atrás da janela (permite que as portinhas abram pra FORA visivelmente!)
+    const nightBoxDepth = 0.92;
+    const nightSkyMat = new THREE.MeshBasicMaterial({ color: 0x0e1936, side: THREE.BackSide });
+    const nightBox = new THREE.Mesh(
+      new THREE.BoxGeometry(winInnerW + 0.16, winInnerH + 0.16, nightBoxDepth),
+      nightSkyMat,
+    );
+    nightBox.position.set(0, 0, -nightBoxDepth / 2 - 0.02);
+    winGroup.add(nightBox);
+
+    // Plano invisível no vão exato da janela (referência 3D pra projeção do Street View!)
     const winBack = new THREE.Mesh(
       new THREE.PlaneGeometry(winInnerW, winInnerH),
-      new THREE.MeshBasicMaterial({ color: 0x182548 }),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
     );
     winBack.position.z = 0.012;
     winGroup.add(winBack);
     this.windowBackMesh = winBack;
 
-    // Duas folhas articuladas da janela (abrem pra dentro do quarto quando você clica em "Abrir janela"!)
+    // Duas folhas articuladas da janela (abrem pra FORA do quarto em direção à rua!)
     const sashW = winInnerW / 2;
     const sashGlassMat = new THREE.MeshStandardMaterial({
       color: 0x8bb6ff,
@@ -3147,7 +3171,7 @@ export class RoomThreeController {
 
     const buildWindowSash = (side: -1 | 1): THREE.Group => {
       const piv = new THREE.Group();
-      piv.position.set(side * (winInnerW / 2), 0, 0.045);
+      piv.position.set(side * (winInnerW / 2), 0, -0.01);
       const dir = side < 0 ? 1 : -1;
       const cx = dir * (sashW / 2);
 
@@ -6580,6 +6604,10 @@ export class RoomThreeController {
 
   public setWindowStreetViewActive(active: boolean) {
     this.windowStreetViewActive = active;
+    // Quando o Street View 3D está ativo, as portinhas 3D sincronizadas aparecem no próprio overlay da janela
+    // (evitando duplicação ou sobreposição atrás do iframe)
+    if (this.windowLeftPivot) this.windowLeftPivot.visible = !active;
+    if (this.windowRightPivot) this.windowRightPivot.visible = !active;
     if (this.windowMoonLight) {
       this.windowMoonLight.color.setHex(this.windowOpenTarget && active ? 0xfff5e0 : 0x6c8cff);
     }
@@ -6587,6 +6615,14 @@ export class RoomThreeController {
       this.windowStreetViewOverlayEl.style.visibility = "hidden";
       this.windowStreetViewOverlayEl.style.opacity = "0";
     }
+  }
+
+  /** Aproxima suavemente a câmera da janela aberta pra olhar a rua e girar a vista! */
+  public focusWindowView() {
+    this.desiredPos.set(-ROOM_HALF_W + 1.32, 1.56, 2.85);
+    this.clampCameraPosition(this.desiredPos);
+    this.desiredYaw = Math.PI / 2; // olhando direto pra parede esquerda (-X, janela!)
+    this.desiredPitch = -0.02;
   }
 
   private updateWindowStreetViewOverlay() {
@@ -11647,12 +11683,12 @@ export class RoomThreeController {
       this.pendingStickerMesh.scale.setScalar(s);
     }
 
-    // Animação suave das 2 folhas articuladas da Janela 3D do quarto
+    // Animação suave das 2 folhas articuladas da Janela 3D do quarto (abrem pra FORA em direção à rua!)
     if (this.windowLeftPivot && this.windowRightPivot) {
       const targetWinAngle = this.windowOpenTarget ? 1.18 : 0;
       this.windowOpenAngle += (targetWinAngle - this.windowOpenAngle) * (1 - Math.exp(-dt * 5.2));
-      this.windowLeftPivot.rotation.y = -this.windowOpenAngle;
-      this.windowRightPivot.rotation.y = this.windowOpenAngle;
+      this.windowLeftPivot.rotation.y = this.windowOpenAngle;
+      this.windowRightPivot.rotation.y = -this.windowOpenAngle;
     }
 
     this.renderer.render(this.scene, this.camera);
