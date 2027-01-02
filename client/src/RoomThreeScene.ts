@@ -191,7 +191,7 @@ export interface RoomSceneCallbacks {
     surface: "front" | "top";
   }) => void;
   onBookcaseClick?: (bookcaseId: number) => void;
-  onLightSwitchClick?: () => void;
+  onLightSwitchClick?: (zone: "room" | "corridor" | "cinema") => void;
   onLabelClick?: (labelId: string) => void;
   onLabelMove?: (
     labelId: string,
@@ -208,7 +208,7 @@ export interface RoomSceneCallbacks {
     screenY: number;
   }) => void;
   onPlacePosterAt?: (hit: { wall: RoomWallId; u: number; y: number }) => void;
-  onFloorClick?: () => void;
+  onFloorClick?: (zone: "room" | "corridor" | "cinema") => void;
   onPlaceStickerAt?: (target: {
     freePos: { x: number; y: number; z: number };
     freeNormal: { x: number; y: number; z: number };
@@ -351,12 +351,14 @@ function worldToBookcaseLocal(
   };
 }
 
+const CINEMA_MID_Z = (CORRIDOR_END_Z + CINEMA_END_Z) / 2;
+
 function wallCoordsToWorld(
   wall: RoomWallId,
   u: number,
   y: number,
   offset: number,
-): { pos: THREE.Vector3; rotY: number } {
+): { pos: THREE.Vector3; rotY: number; rotX?: number } {
   switch (wall) {
     case "back":
       return { pos: new THREE.Vector3(u, y, ROOM_BACK_Z + offset), rotY: 0 };
@@ -376,6 +378,20 @@ function wallCoordsToWorld(
       return { pos: new THREE.Vector3(-ROOM_HALF_W + offset, y, CORRIDOR_MID_Z - u), rotY: Math.PI / 2 };
     case "corridor-right":
       return { pos: new THREE.Vector3(ROOM_HALF_W - offset, y, CORRIDOR_MID_Z + u), rotY: -Math.PI / 2 };
+    case "cinema-left":
+      return { pos: new THREE.Vector3(-ROOM_HALF_W + offset, y, CINEMA_MID_Z - u), rotY: Math.PI / 2 };
+    case "cinema-right":
+      return { pos: new THREE.Vector3(ROOM_HALF_W - offset, y, CINEMA_MID_Z + u), rotY: -Math.PI / 2 };
+    case "cinema-front":
+      return { pos: new THREE.Vector3(u, y, CORRIDOR_END_Z + 0.065 + offset), rotY: 0 };
+    case "cinema-back":
+      return { pos: new THREE.Vector3(-u, y, CINEMA_END_Z - offset), rotY: Math.PI };
+    case "ceiling-room":
+      return { pos: new THREE.Vector3(u, ROOM_CEIL_Y - offset, y), rotY: 0, rotX: Math.PI / 2 };
+    case "ceiling-corridor":
+      return { pos: new THREE.Vector3(u, FLOOR_Y + 3.2 - offset, y), rotY: 0, rotX: Math.PI / 2 };
+    case "ceiling-cinema":
+      return { pos: new THREE.Vector3(u, FLOOR_Y + 3.65 - offset, y), rotY: 0, rotX: Math.PI / 2 };
   }
 }
 
@@ -386,10 +402,30 @@ function worldPointToWallCoords(wall: RoomWallId, pt: THREE.Vector3): { u: numbe
       y: Math.max(0.55, Math.min(1.68, pt.y)),
     };
   }
-  const y = Math.max(0.65, Math.min(ROOM_CEIL_Y - 0.55, pt.y));
-  const halfD = (ROOM_FRONT_Z - ROOM_BACK_Z) / 2 - 0.55;
   const halfW = ROOM_HALF_W - 0.55;
+  if (wall === "ceiling-room") {
+    return {
+      u: Math.max(-halfW, Math.min(halfW, pt.x)),
+      y: Math.max(ROOM_BACK_Z + 0.45, Math.min(ROOM_FRONT_Z - 0.45, pt.z)),
+    };
+  }
+  if (wall === "ceiling-corridor") {
+    return {
+      u: Math.max(-halfW, Math.min(halfW, pt.x)),
+      y: Math.max(CORRIDOR_START_Z + 0.3, Math.min(CORRIDOR_END_Z - 0.3, pt.z)),
+    };
+  }
+  if (wall === "ceiling-cinema") {
+    return {
+      u: Math.max(-halfW, Math.min(halfW, pt.x)),
+      y: Math.max(CORRIDOR_END_Z + 0.55, Math.min(CINEMA_END_Z - 0.55, pt.z)),
+    };
+  }
+  const maxY = wall.startsWith("cinema-") ? FLOOR_Y + 3.2 : ROOM_CEIL_Y - 0.55;
+  const y = Math.max(0.65, Math.min(maxY, pt.y));
+  const halfD = (ROOM_FRONT_Z - ROOM_BACK_Z) / 2 - 0.55;
   const halfCorrD = (CORRIDOR_END_Z - CORRIDOR_START_Z) / 2 - 0.35;
+  const halfCinD = (CINEMA_END_Z - CORRIDOR_END_Z) / 2 - 0.55;
   switch (wall) {
     case "back":
       return { u: Math.max(-halfW, Math.min(halfW, pt.x)), y };
@@ -407,6 +443,14 @@ function worldPointToWallCoords(wall: RoomWallId, pt: THREE.Vector3): { u: numbe
       return { u: Math.max(-halfCorrD, Math.min(halfCorrD, CORRIDOR_MID_Z - pt.z)), y };
     case "corridor-right":
       return { u: Math.max(-halfCorrD, Math.min(halfCorrD, pt.z - CORRIDOR_MID_Z)), y };
+    case "cinema-left":
+      return { u: Math.max(-halfCinD, Math.min(halfCinD, CINEMA_MID_Z - pt.z)), y };
+    case "cinema-right":
+      return { u: Math.max(-halfCinD, Math.min(halfCinD, pt.z - CINEMA_MID_Z)), y };
+    case "cinema-front":
+      return { u: Math.max(-halfW, Math.min(halfW, pt.x)), y };
+    case "cinema-back":
+      return { u: Math.max(-halfW, Math.min(halfW, -pt.x)), y };
   }
 }
 
@@ -2329,7 +2373,17 @@ export class RoomThreeController {
   private keyLight!: THREE.DirectionalLight;
   private fillLight!: THREE.DirectionalLight;
   private ceilLight!: THREE.PointLight;
+  private bedroomFillLight!: THREE.PointLight;
   private ceilDiffuserMat!: THREE.MeshBasicMaterial;
+  private activeCorridorFloorTex: THREE.Texture | null = null;
+  private activeCinemaFloorTex: THREE.Texture | null = null;
+  private labelResizeVisuals = new Map<string, THREE.Mesh>();
+  private posterResizeVisuals = new Map<string, THREE.Mesh[]>();
+  private stickerResizeVisuals = new Map<string, THREE.Mesh[]>();
+  private hoveredResizeTarget: { kind: "label" | "poster" | "sticker"; id: string } | null = null;
+  private carryingFigureGroup: THREE.Group | null = null;
+  private carryingFigureDisposables: Array<{ dispose: () => void }> = [];
+  private carryingFigureMovingId: string | null = null;
 
   // Materiais reutilizados na reconstrução das estantes (6 estilos distintos!)
   private woodMatH!: THREE.MeshStandardMaterial;
@@ -2906,11 +2960,14 @@ export class RoomThreeController {
     this.scene.add(rightWall);
     this.wallMeshes.push({ wall: "right", mesh: rightWall });
 
-    // Teto + luminária quente central do quarto
+    // Teto do quarto (editável com martelinho!) + luminária quente central do quarto
     const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(roomW, roomD), ceilMat);
     ceiling.rotation.x = Math.PI / 2;
     ceiling.position.set(0, ROOM_CEIL_Y, roomCenterZ);
+    ceiling.userData.roomWall = "ceiling-room" satisfies RoomWallId;
     this.scene.add(ceiling);
+    this.corridorDefaultMaterials.set(ceiling, ceilMat);
+    this.wallMeshes.push({ wall: "ceiling-room", mesh: ceiling });
 
     const lampMount = new THREE.Mesh(
       new THREE.CylinderGeometry(0.18, 0.22, 0.06, 24),
@@ -2925,9 +2982,12 @@ export class RoomThreeController {
     );
     lampDiffuser.position.set(0, ROOM_CEIL_Y - 0.065, 2.75);
     this.scene.add(lampDiffuser);
-    this.ceilLight = new THREE.PointLight(0xffe6ba, 1.35, 11, 1.4);
+    this.ceilLight = new THREE.PointLight(0xffe6ba, 2.2, 8.8, 1.45);
     this.ceilLight.position.set(0, ROOM_CEIL_Y - 0.22, 2.75);
     this.scene.add(this.ceilLight);
+    this.bedroomFillLight = new THREE.PointLight(0xffe6ba, 1.35, 7.6, 1.5);
+    this.bedroomFillLight.position.set(0, 1.95, 1.75);
+    this.scene.add(this.bedroomFillLight);
 
     // Piso do quarto (personalizável 100% livre: pré-prontos, cor lisa ou foto do Google HD!)
     const floorMat = new THREE.MeshStandardMaterial({
@@ -3527,8 +3587,13 @@ export class RoomThreeController {
       this.isMobile,
     );
     this.scene.add(this.cinemaComplex.root);
-    // Registra todas as paredes do corredor como editáveis para pendurar pôsteres e quadros!
-    // Guarda o material original do corredor para que mudar "Todas as paredes" do quarto NÃO mude o corredor!
+    // Registra pisos do corredor e do cinema como superfícies válidas pra apoiar Action Figures e caixinhas!
+    this.figureSurfaceMeshes.push(
+      this.cinemaComplex.corridorFloorMesh,
+      this.cinemaComplex.cinemaFloorMesh,
+    );
+    // Registra todas as paredes/tetos do corredor e cinema como editáveis!
+    // Guarda o material original para que mudar "Todas do quarto" NÃO mude o corredor, cinema ou tetos!
     for (const cw of this.cinemaComplex.corridorWallMeshes) {
       if (!Array.isArray(cw.mesh.material)) {
         this.corridorDefaultMaterials.set(cw.mesh, cw.mesh.material);
@@ -3728,6 +3793,11 @@ export class RoomThreeController {
     this.furnitureHighlightGroup.visible = false;
     if (this.bookcaseFrameHighlight) this.bookcaseFrameHighlight.visible = false;
     if (this.lightSwitchHighlight) this.lightSwitchHighlight.visible = false;
+    if (this.cinemaComplex) {
+      this.cinemaComplex.corridorSwitchHighlight.visible = false;
+      this.cinemaComplex.cinemaSwitchHighlight.visible = false;
+    }
+    this.hoveredResizeTarget = null;
     if (this.bedsidePhone) this.bedsidePhone.highlightMesh.visible = false;
     if (this.goalsPlaque) this.goalsPlaque.highlightMesh.visible = false;
     this.callbacks.onEditableHover?.(null);
@@ -3769,6 +3839,11 @@ export class RoomThreeController {
     this.furnitureHighlightGroup.visible = false;
     if (this.bookcaseFrameHighlight) this.bookcaseFrameHighlight.visible = false;
     if (this.lightSwitchHighlight) this.lightSwitchHighlight.visible = false;
+    if (this.cinemaComplex) {
+      this.cinemaComplex.corridorSwitchHighlight.visible = false;
+      this.cinemaComplex.cinemaSwitchHighlight.visible = false;
+    }
+    this.hoveredResizeTarget = null;
     if (this.bedsidePhone) this.bedsidePhone.highlightMesh.visible = false;
     if (this.goalsPlaque) this.goalsPlaque.highlightMesh.visible = false;
 
@@ -3778,9 +3853,9 @@ export class RoomThreeController {
     if (!this.readOnly && this.placingPosterMode) {
       const wHit = this.raycastWallPoint();
       if (wHit) {
-        const { pos, rotY } = wallCoordsToWorld(wHit.wall, wHit.u, wHit.y, 0.018);
+        const { pos, rotY, rotX } = wallCoordsToWorld(wHit.wall, wHit.u, wHit.y, 0.018);
         this.wallHighlightGroup.position.copy(pos);
-        this.wallHighlightGroup.rotation.y = rotY;
+        this.wallHighlightGroup.rotation.set(rotX ?? 0, rotY, 0);
         this.wallHighlightGroup.scale.setScalar(wHit.wall === "door" ? 0.78 : 1);
         this.wallHighlightGroup.visible = true;
         this.renderer.domElement.style.cursor = "crosshair";
@@ -3974,7 +4049,7 @@ export class RoomThreeController {
     if (this.figuresGroup.children.length > 0) {
       const fHits = this.raycaster
         .intersectObjects(this.figuresGroup.children, true)
-        .filter((h) => this.isPointReachableInZone(h.point));
+        .filter((h) => this.isHitReachable(h));
       const figId = fHits[0]?.object.userData.actionFigureId as string | undefined;
       if (figId) {
         const fig = this.activeFigures.find((f) => f.id === figId);
@@ -4009,8 +4084,10 @@ export class RoomThreeController {
     if (this.labelsGroup.children.length > 0) {
       const lHits = this.raycaster
         .intersectObjects(this.labelsGroup.children, true)
-        .filter((h) => this.isPointReachableInZone(h.point));
+        .filter((h) => this.isHitReachable(h));
       if (lHits.length > 0) {
+        const lid = lHits[0]?.object.userData.shelfLabelId as string | undefined;
+        if (lid) this.hoveredResizeTarget = { kind: "label", id: lid };
         const isResize = lHits.some(
           (h) => h.distance - lHits[0]!.distance < 0.04 && Boolean(h.object.userData.shelfLabelResizeId),
         );
@@ -4031,7 +4108,7 @@ export class RoomThreeController {
     if (this.dividersGroup.children.length > 0) {
       const dHits = this.raycaster
         .intersectObjects(this.dividersGroup.children, false)
-        .filter((h) => this.isPointReachableInZone(h.point));
+        .filter((h) => this.isHitReachable(h));
       if (dHits.length > 0) {
         this.renderer.domElement.style.cursor = "ew-resize";
         this.callbacks.onEditableHover?.({
@@ -4048,8 +4125,10 @@ export class RoomThreeController {
     if (!this.readOnly && this.stickersGroup.children.length > 0) {
       const sHits = this.raycaster
         .intersectObjects(this.stickersGroup.children, true)
-        .filter((h) => this.isPointReachableInZone(h.point));
+        .filter((h) => this.isHitReachable(h));
       if (sHits.length > 0) {
+        const sid = sHits[0]?.object.userData.shelfStickerId as string | undefined;
+        if (sid) this.hoveredResizeTarget = { kind: "sticker", id: sid };
         const isResize = sHits.some(
           (h) => h.distance - sHits[0]!.distance < 0.04 && Boolean(h.object.userData.shelfStickerResizeId),
         );
@@ -4069,7 +4148,7 @@ export class RoomThreeController {
     if (!this.readOnly && this.wallShelvesGroup.children.length > 0) {
       const wsHits = this.raycaster
         .intersectObjects(this.wallShelvesGroup.children, true)
-        .filter((h) => this.isPointReachableInZone(h.point));
+        .filter((h) => this.isHitReachable(h));
       if (wsHits.length > 0) {
         this.renderer.domElement.style.cursor = "grab";
         this.callbacks.onEditableHover?.({
@@ -4082,25 +4161,62 @@ export class RoomThreeController {
       }
     }
 
-    // 3. Pôster já pendurado
-    if (this.postersGroup.children.length > 0) {
-      const pHits = this.raycaster
-        .intersectObjects(this.postersGroup.children, true)
-        .filter((h) => this.isPointReachableInZone(h.point));
-      if (pHits.length > 0) {
-        const isResize = pHits.some(
-          (h) => h.distance - pHits[0]!.distance < 0.04 && Boolean(h.object.userData.wallPosterResizeId),
-        );
-        this.renderer.domElement.style.cursor = isResize ? "nwse-resize" : "grab";
-        this.callbacks.onEditableHover?.({
-          kind: "poster",
-          label: isResize
-            ? "↔ Arraste este canto pra esticar/aumentar o quadro em HD!"
-            : "Quadro editável · Arraste pra mover, puxe o canto pra esticar ou clique pra editar",
-          screenX,
-          screenY,
-        });
-        return;
+    // 3. Pôster já pendurado (bloqueia quadros do outro lado da parede!)
+    const hoveredPoster = this.raycastPoster();
+    if (hoveredPoster) {
+      this.hoveredResizeTarget = { kind: "poster", id: hoveredPoster.posterId };
+      this.renderer.domElement.style.cursor = hoveredPoster.isResize ? "nwse-resize" : "grab";
+      this.callbacks.onEditableHover?.({
+        kind: "poster",
+        label: hoveredPoster.isResize
+          ? "↔ Arraste este canto pra esticar/aumentar o quadro em HD!"
+          : "Quadro editável · Arraste pra mover, puxe o canto pra esticar ou clique pra editar",
+        screenX,
+        screenY,
+      });
+      return;
+    }
+
+    // 3b. Interruptores 3D independentes do Corredor e da Sala de Cinema + Elevador!
+    if (this.cinemaComplex) {
+      const zone = this.getCurrentZoneId();
+      if (zone === "corridor") {
+        const cSwHits = this.raycaster.intersectObject(this.cinemaComplex.corridorSwitchHitMesh, false);
+        if (cSwHits.length > 0 && this.isHitReachable(cSwHits[0]!)) {
+          this.cinemaComplex.corridorSwitchHighlight.visible = true;
+          this.renderer.domElement.style.cursor = "pointer";
+          this.callbacks.onEditableHover?.({
+            kind: "light-switch",
+            label: "💡 Interruptor do Corredor · Controle a luz e cor exclusiva do corredor!",
+            screenX,
+            screenY,
+          });
+          return;
+        }
+        const elevHits = this.raycaster.intersectObject(this.cinemaComplex.elevatorHitMesh, false);
+        if (elevHits.length > 0 && elevHits[0]!.distance < 6.0) {
+          this.renderer.domElement.style.cursor = "pointer";
+          this.callbacks.onEditableHover?.({
+            kind: "door",
+            label: "🛗 Elevador do Corredor · Em breve novos andares!",
+            screenX,
+            screenY,
+          });
+          return;
+        }
+      } else if (zone === "cinema") {
+        const cinSwHits = this.raycaster.intersectObject(this.cinemaComplex.cinemaSwitchHitMesh, false);
+        if (cinSwHits.length > 0 && this.isHitReachable(cinSwHits[0]!)) {
+          this.cinemaComplex.cinemaSwitchHighlight.visible = true;
+          this.renderer.domElement.style.cursor = "pointer";
+          this.callbacks.onEditableHover?.({
+            kind: "light-switch",
+            label: "💡 Interruptor do Cinema · Controle a luz e cor exclusiva da sala de cinema!",
+            screenX,
+            screenY,
+          });
+          return;
+        }
       }
     }
 
@@ -4221,7 +4337,7 @@ export class RoomThreeController {
       const fMeshes = this.furnitureHitMeshes.map((x) => x.mesh);
       const furnHits = this.raycaster
         .intersectObjects(fMeshes, false)
-        .filter((h) => this.isPointReachableInZone(h.point));
+        .filter((h) => this.isHitReachable(h));
       const fid = furnHits[0]?.object.userData.movableFurnitureId as MovableFurnitureId | undefined;
       if (fid) {
         const spec = FURNITURE_SPECS[fid];
@@ -4258,9 +4374,16 @@ export class RoomThreeController {
       }
     }
 
-    // 6. Chão do quarto (cursor rolo de tinta!) vs Parede (cursor martelinho!)
+    // 6. Chão do cômodo atual (Quarto, Corredor ou Cinema -> cursor rolo de tinta!) vs Parede / Teto (cursor martelinho!)
     const wallHit = this.raycastWallPoint();
-    const floorHits = this.floorMesh ? this.raycaster.intersectObject(this.floorMesh, false) : [];
+    const zone = this.getCurrentZoneId();
+    const activeFloorMesh =
+      zone === "cinema"
+        ? this.cinemaComplex?.cinemaFloorMesh ?? null
+        : zone === "corridor"
+          ? this.cinemaComplex?.corridorFloorMesh ?? null
+          : this.floorMesh;
+    const floorHits = activeFloorMesh ? this.raycaster.intersectObject(activeFloorMesh, false) : [];
     const floorHit = floorHits[0] ?? null;
     const isFloorCloser =
       Boolean(floorHit) &&
@@ -4268,9 +4391,15 @@ export class RoomThreeController {
 
     if (isFloorCloser && floorHit) {
       this.renderer.domElement.style.cursor = PAINT_ROLLER_CURSOR;
+      const zLabel =
+        zone === "cinema"
+          ? "🖌️ Chão do Cinema · Clique pra trocar o piso ou a cor"
+          : zone === "corridor"
+            ? "🖌️ Chão do Corredor · Clique pra trocar o piso ou a cor"
+            : "🖌️ Chão do quarto · Clique pra trocar o piso ou a cor do chão";
       this.callbacks.onEditableHover?.({
         kind: "floor",
-        label: "🖌️ Chão do quarto · Clique pra trocar o piso ou a cor do chão",
+        label: zLabel,
         screenX,
         screenY,
       });
@@ -4279,12 +4408,14 @@ export class RoomThreeController {
 
     if (wallHit) {
       this.renderer.domElement.style.cursor = HAMMER_CURSOR;
+      const isCeiling = wallHit.wall.startsWith("ceiling-");
       this.callbacks.onEditableHover?.({
         kind: wallHit.wall === "door" ? "door" : "wall",
-        label:
-          wallHit.wall === "door"
-            ? "🔨 Porta editável · Clique pra escolher Quadro, Parede ou Adesivo"
-            : "🔨 Parede editável · Clique pra escolher Quadro, Parede ou Adesivo",
+        label: isCeiling
+          ? "🔨 Teto editável · Clique pra editar o teto, colocar quadro ou adesivo"
+          : wallHit.wall === "door"
+            ? "🔨 Porta editável · Clique pra escolher Quadro, Papel de parede ou Adesivo"
+            : "🔨 Parede editável · Clique pra Quadro, Papel de parede, Construção ou Adesivo",
         screenX,
         screenY,
       });
@@ -4539,20 +4670,24 @@ export class RoomThreeController {
     const globalLt = Math.max(0, Math.min(1, this.ledBrightness / 100));
 
     const ambCol = new THREE.Color(this.roomLightColor || "#fff4e0");
-    const softKeyCol = ambCol.clone().lerp(new THREE.Color(0xffffff), 0.22);
-    const fillTint = ambCol.clone().lerp(new THREE.Color(0x99bbff), 0.35);
 
-    this.hemiLight.color.copy(ambCol);
-    this.keyLight.color.copy(softKeyCol);
-    this.fillLight.color.copy(fillTint);
+    // Luzes globais ficam numa base baixa constante pra iluminação do QUARTO nunca interferir no Corredor nem no Cinema!
+    this.hemiLight.color.setHex(0xfff6ea);
+    this.hemiLight.intensity = 0.24;
+    this.keyLight.color.setHex(0xfff4e0);
+    this.keyLight.intensity = 0.2;
+    this.fillLight.color.setHex(0x99bbff);
+    this.fillLight.intensity = 0.1;
+    this.renderer.toneMappingExposure = 1.08;
+
+    // Iluminação local EXCLUSIVA do Quarto!
     this.ceilLight.color.copy(ambCol);
-
-    this.hemiLight.intensity = 0.06 + rt * 1.18;
-    this.keyLight.intensity = 0.05 + rt * 1.65;
-    this.fillLight.intensity = 0.03 + rt * 0.62;
-    this.ceilLight.intensity = rt * 2.25;
-    this.ceilDiffuserMat.color.copy(ambCol).multiplyScalar(0.22 + rt * 0.78);
-    this.renderer.toneMappingExposure = 0.86 + rt * 0.42;
+    this.ceilLight.intensity = rt * 3.35;
+    if (this.bedroomFillLight) {
+      this.bedroomFillLight.color.copy(ambCol);
+      this.bedroomFillLight.intensity = rt * 2.05;
+    }
+    this.ceilDiffuserMat.color.copy(ambCol).multiplyScalar(0.18 + rt * 0.82);
 
     if (this.lightSwitchRocker) {
       this.lightSwitchRocker.rotation.x = rt > 0.01 ? -0.22 : 0.22;
@@ -4645,6 +4780,7 @@ export class RoomThreeController {
     for (const d of this.labelsDisposables) d.dispose();
     this.labelsDisposables = [];
     this.labelMeshes.clear();
+    this.labelResizeVisuals.clear();
 
     for (const label of this.activeLabels) {
       const textLen = Math.max(6, Math.min(36, label.text.trim().length));
@@ -4688,18 +4824,20 @@ export class RoomThreeController {
         mesh.userData.shelfLabelId = label.id;
         mesh.userData.labelWidth = clampedW;
         if (!this.readOnly) {
-          // Marcação sutil e elegante na borda direita + área invisível confortável de clique
+          // Marcação sutil que só aparece piscando quando o cursor chega perto!
           const visGeo = new THREE.BoxGeometry(0.008, 0.02, 0.005);
           const visMat = new THREE.MeshBasicMaterial({
             color: 0xfef3c7,
             transparent: true,
-            opacity: 0.48,
+            opacity: 0,
           });
           const visMesh = new THREE.Mesh(visGeo, visMat);
+          visMesh.visible = false;
           visMesh.position.set(clampedW / 2 - 0.009, 0, 0.005);
           visMesh.userData.shelfLabelId = label.id;
           visMesh.userData.shelfLabelResizeId = label.id;
           mesh.add(visMesh);
+          this.labelResizeVisuals.set(label.id, visMesh);
 
           const hitGeo = new THREE.BoxGeometry(0.044, 0.052, 0.022);
           const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
@@ -4750,18 +4888,20 @@ export class RoomThreeController {
       mesh.userData.shelfLabelId = label.id;
       mesh.userData.labelWidth = clampedW;
       if (!this.readOnly) {
-        // Marcação sutil e elegante na borda direita + área invisível confortável de clique
+        // Marcação sutil que só aparece piscando quando o cursor chega perto!
         const visGeo = new THREE.BoxGeometry(0.008, plateH * 0.58, 0.005);
         const visMat = new THREE.MeshBasicMaterial({
           color: 0xfef3c7,
           transparent: true,
-          opacity: 0.48,
+          opacity: 0,
         });
         const visMesh = new THREE.Mesh(visGeo, visMat);
+        visMesh.visible = false;
         visMesh.position.set(clampedW / 2 - 0.009, 0, 0.005);
         visMesh.userData.shelfLabelId = label.id;
         visMesh.userData.shelfLabelResizeId = label.id;
         mesh.add(visMesh);
+        this.labelResizeVisuals.set(label.id, visMesh);
 
         const hitGeo = new THREE.BoxGeometry(0.044, plateH + 0.018, 0.022);
         const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
@@ -4877,14 +5017,15 @@ export class RoomThreeController {
     for (const d of this.postersDisposables) d.dispose();
     this.postersDisposables = [];
     this.posterGroups.clear();
+    this.posterResizeVisuals.clear();
 
     for (const poster of this.activePosters) {
       const { w, h, doorFit } = getPosterDimensions(poster);
       const sz = { w, h };
       const group = new THREE.Group();
-      const { pos, rotY } = wallCoordsToWorld(poster.wall, poster.u, poster.y, 0.014);
+      const { pos, rotY, rotX } = wallCoordsToWorld(poster.wall, poster.u, poster.y, 0.014);
       group.position.copy(pos);
-      group.rotation.y = rotY;
+      group.rotation.set(rotX ?? 0, rotY, 0);
 
       const artCanvas = document.createElement("canvas");
       drawPosterCanvas(artCanvas, poster, null, this.isMobile);
@@ -5040,7 +5181,7 @@ export class RoomThreeController {
         this.postersDisposables.push(artGeo, artMat);
       }
 
-      // Alça minimalista e discreta (cantoneira L translúcida + área invisível confortável) no canto inferior-direito!
+      // Alça minimalista (só aparece piscando suavemente ao chegar perto com o mouse!)
       if (!this.readOnly) {
         const arm = Math.max(0.036, Math.min(0.068, Math.min(sz.w, sz.h) * 0.085));
         const th = 0.007;
@@ -5049,10 +5190,11 @@ export class RoomThreeController {
         const lMat = new THREE.MeshBasicMaterial({
           color: 0xffffff,
           transparent: true,
-          opacity: 0.42,
+          opacity: 0,
         });
         const hBarGeo = new THREE.BoxGeometry(arm, th, 0.005);
         const hBar = new THREE.Mesh(hBarGeo, lMat);
+        hBar.visible = false;
         hBar.position.set(cornerX - arm / 2, cornerY, depth + 0.012);
         hBar.userData.wallPosterId = poster.id;
         hBar.userData.wallPosterResizeId = poster.id;
@@ -5060,10 +5202,12 @@ export class RoomThreeController {
 
         const vBarGeo = new THREE.BoxGeometry(th, arm, 0.005);
         const vBar = new THREE.Mesh(vBarGeo, lMat);
+        vBar.visible = false;
         vBar.position.set(cornerX, cornerY + arm / 2, depth + 0.012);
         vBar.userData.wallPosterId = poster.id;
         vBar.userData.wallPosterResizeId = poster.id;
         group.add(vBar);
+        this.posterResizeVisuals.set(poster.id, [hBar, vBar]);
 
         const hitSz = Math.max(0.09, arm * 1.9);
         const gripGeo = new THREE.BoxGeometry(hitSz, hitSz, 0.024);
@@ -5355,7 +5499,11 @@ export class RoomThreeController {
       if (wm.wall === "door") continue;
       const ov = perWall?.[wm.wall];
       if (!ov) {
-        if (wm.wall.startsWith("corridor-")) {
+        if (
+          wm.wall.startsWith("corridor-") ||
+          wm.wall.startsWith("cinema-") ||
+          wm.wall.startsWith("ceiling-")
+        ) {
           const origMat = this.corridorDefaultMaterials.get(wm.mesh);
           if (origMat) wm.mesh.material = origMat;
         } else {
@@ -6229,9 +6377,9 @@ export class RoomThreeController {
       this.wallHighlightGroup.visible = false;
       return;
     }
-    const { pos, rotY } = wallCoordsToWorld(hit.wall, hit.u, hit.y, 0.018);
+    const { pos, rotY, rotX } = wallCoordsToWorld(hit.wall, hit.u, hit.y, 0.018);
     this.wallHighlightGroup.position.copy(pos);
-    this.wallHighlightGroup.rotation.y = rotY;
+    this.wallHighlightGroup.rotation.set(rotX ?? 0, rotY, 0);
     this.wallHighlightGroup.scale.setScalar(hit.wall === "door" ? 0.78 : 1);
     this.wallHighlightGroup.visible = true;
   }
@@ -6362,6 +6510,7 @@ export class RoomThreeController {
     for (const d of this.stickersDisposables) d.dispose();
     this.stickersDisposables = [];
     this.stickerMeshes.clear();
+    this.stickerResizeVisuals.clear();
 
     for (const st of this.activeStickers) {
       const { tex, refreshWithImage } = createStickerCanvasTexture(st, this.maxAniso);
@@ -6415,7 +6564,7 @@ export class RoomThreeController {
         mesh.rotation.set(0, bc.rotY + localRotY, st.rotZ);
       }
       if (!this.readOnly) {
-        // Cantoneira L delicada e translúcida no canto inferior-direito do adesivo + hit box confortável
+        // Cantoneira L delicada que só aparece piscando suavemente ao chegar perto com o mouse!
         const arm = Math.max(0.018, Math.min(0.065, st.size * 0.16));
         const th = Math.max(0.004, Math.min(0.009, arm * 0.16));
         const cx = st.size / 2 - 0.004;
@@ -6423,10 +6572,11 @@ export class RoomThreeController {
         const lMat = new THREE.MeshBasicMaterial({
           color: 0xffffff,
           transparent: true,
-          opacity: 0.42,
+          opacity: 0,
         });
         const hGeo = new THREE.BoxGeometry(arm, th, 0.005);
         const hMesh = new THREE.Mesh(hGeo, lMat);
+        hMesh.visible = false;
         hMesh.position.set(cx - arm / 2, cy, 0.008);
         hMesh.userData.shelfStickerId = st.id;
         hMesh.userData.shelfStickerResizeId = st.id;
@@ -6434,10 +6584,12 @@ export class RoomThreeController {
 
         const vGeo = new THREE.BoxGeometry(th, arm, 0.005);
         const vMesh = new THREE.Mesh(vGeo, lMat);
+        vMesh.visible = false;
         vMesh.position.set(cx, cy + arm / 2, 0.008);
         vMesh.userData.shelfStickerId = st.id;
         vMesh.userData.shelfStickerResizeId = st.id;
         mesh.add(vMesh);
+        this.stickerResizeVisuals.set(st.id, [hMesh, vMesh]);
 
         const hitSz = Math.max(0.055, Math.min(0.14, arm * 2.1));
         const gGeo = new THREE.BoxGeometry(hitSz, hitSz, 0.02);
@@ -6724,10 +6876,46 @@ export class RoomThreeController {
     };
   }
 
-  public setPlacingFigure(active: boolean) {
+  public setPlacingFigure(
+    active: boolean,
+    previewFigure?: Omit<ActionFigureItem, "x" | "y" | "z" | "rotY"> | null,
+    movingId?: string | null,
+  ) {
     this.placingFigureMode = active;
+    this.carryingFigureMovingId = active ? (movingId ?? null) : null;
+    if (this.carryingFigureGroup) {
+      this.scene.remove(this.carryingFigureGroup);
+      this.carryingFigureGroup = null;
+    }
+    for (const d of this.carryingFigureDisposables) d.dispose();
+    this.carryingFigureDisposables = [];
+
     if (!active) {
       this.placementCursor.visible = false;
+      for (const grp of this.figureRoots.values()) grp.visible = true;
+      return;
+    }
+    // Se estamos movendo um Action Figure existente, carrega o próprio figure na mão enquanto anda!
+    if (movingId && this.figureRoots.has(movingId)) {
+      for (const [id, grp] of this.figureRoots) {
+        grp.visible = id === movingId || true;
+      }
+      return;
+    }
+    if (previewFigure) {
+      const dummy: ActionFigureItem = {
+        ...previewFigure,
+        x: 0,
+        y: 0,
+        z: 0,
+        rotY: 0,
+      };
+      this.carryingFigureGroup = buildActionFigureGroup(
+        dummy,
+        this.carryingFigureDisposables,
+        this.maxAniso,
+      );
+      this.scene.add(this.carryingFigureGroup);
     }
   }
 
@@ -6836,6 +7024,68 @@ export class RoomThreeController {
       this.roomLightColor = roomLightColor;
     }
     this.applyLightingLevels();
+  }
+
+  public setCorridorLighting(brightnessPct: number, colorHex?: string) {
+    this.cinemaComplex?.setCorridorLight(brightnessPct, colorHex);
+  }
+
+  public setCinemaLighting(brightnessPct: number, colorHex?: string) {
+    this.cinemaComplex?.setCinemaLight(brightnessPct, colorHex);
+  }
+
+  public setZoneFloorStyle(
+    zone: "corridor" | "cinema",
+    style: RoomFloorStyleKey | undefined,
+    customUrl: string | null | undefined,
+    solidColor?: string,
+  ) {
+    if (!this.cinemaComplex || !style) return;
+    const targetMat =
+      zone === "cinema"
+        ? this.cinemaComplex.cinemaFloorMat
+        : this.cinemaComplex.corridorFloorMat;
+    const applyTex = (tex: THREE.Texture, roughness = 0.62) => {
+      if (zone === "cinema") {
+        if (this.activeCinemaFloorTex && this.activeCinemaFloorTex !== tex) {
+          this.activeCinemaFloorTex.dispose();
+        }
+        this.activeCinemaFloorTex = tex;
+      } else {
+        if (this.activeCorridorFloorTex && this.activeCorridorFloorTex !== tex) {
+          this.activeCorridorFloorTex.dispose();
+        }
+        this.activeCorridorFloorTex = tex;
+      }
+      targetMat.map = tex;
+      targetMat.roughness = roughness;
+      targetMat.color.setHex(0xffffff);
+      targetMat.needsUpdate = true;
+    };
+
+    if (style === "custom" && customUrl) {
+      const img = new Image();
+      if (!customUrl.startsWith("data:")) img.crossOrigin = "anonymous";
+      img.onload = () => {
+        if (this.disposed) return;
+        const t = new THREE.Texture(img);
+        t.colorSpace = THREE.SRGBColorSpace;
+        t.wrapS = THREE.RepeatWrapping;
+        t.wrapT = THREE.RepeatWrapping;
+        t.repeat.set(zone === "cinema" ? 3 : 2, zone === "cinema" ? 3 : 1);
+        t.anisotropy = this.maxAniso;
+        t.needsUpdate = true;
+        applyTex(t, 0.62);
+      };
+      img.src = customUrl;
+      return;
+    }
+    const { tex, roughness } = createRoomFloorTexture(
+      style,
+      this.maxAniso,
+      solidColor || (zone === "cinema" ? "#190d14" : "#2a1420"),
+    );
+    applyTex(tex, roughness);
   }
 
   public syncShelfLabels(labels: ShelfLabel[]) {
@@ -7193,25 +7443,65 @@ export class RoomThreeController {
     this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   }
 
+  private getCurrentZoneId(): "room" | "corridor" | "cinema" {
+    if (this.camPos.z >= CORRIDOR_END_Z - 0.04) return "cinema";
+    if (this.camPos.z >= CORRIDOR_START_Z - 0.04) return "corridor";
+    return "room";
+  }
+
   private isInCorridor(): boolean {
-    return this.camPos.z >= CORRIDOR_START_Z - 0.08;
+    return this.getCurrentZoneId() !== "room";
   }
 
   private isPointReachableInZone(pt: THREE.Vector3): boolean {
-    if (this.isInCorridor()) {
-      // No corredor/cinema: bloqueia interação com caixinhas e objetos que estão dentro do quarto!
-      return pt.z >= CORRIDOR_START_Z - 0.06;
+    const z = this.getCurrentZoneId();
+    if (z === "cinema") {
+      // Na sala de cinema: só alcança objetos dentro do cinema!
+      return pt.z >= CORRIDOR_END_Z - 0.04;
     }
-    // Dentro do quarto: bloqueia pegar objetos atrás da parede do corredor!
-    return pt.z <= CORRIDOR_START_Z + 0.16;
+    if (z === "corridor") {
+      // No corredor: só alcança objetos dentro do corredor (NUNCA dentro do quarto nem do cinema!)
+      return pt.z >= CORRIDOR_START_Z + 0.01 && pt.z <= CORRIDOR_END_Z + 0.02;
+    }
+    // Dentro do quarto: só alcança objetos dentro do quarto!
+    return pt.z <= CORRIDOR_START_Z + 0.01;
+  }
+
+  /**
+   * Distância até a primeira parede opaca no raio atual da câmera.
+   * Impede 100% que o mouse interaja, destaque ou edite qualquer objeto do outro lado de um muro!
+   */
+  private getOpaqueWallBarrierDistance(): number {
+    const blockers: THREE.Object3D[] = [];
+    for (const w of this.wallMeshes) {
+      if (w.wall === "door") continue;
+      blockers.push(w.mesh);
+    }
+    if (this.doorOpenAngle < 0.25 && this.doorPivot) {
+      blockers.push(this.doorPivot);
+    }
+    if (this.cinemaDoorOpen < 0.2 && this.cinemaComplex) {
+      blockers.push(...this.cinemaComplex.cinemaDoorHitMeshes);
+    }
+    if (blockers.length === 0) return Infinity;
+    const hits = this.raycaster.intersectObjects(blockers, true);
+    return hits.length > 0 ? hits[0]!.distance : Infinity;
+  }
+
+  private isHitReachable(hit: THREE.Intersection): boolean {
+    if (!this.isPointReachableInZone(hit.point)) return false;
+    const wallDist = this.getOpaqueWallBarrierDistance();
+    return hit.distance <= wallDist + 0.045;
   }
 
   private raycastCase(): { uid: string; isMedia: boolean; discIndex: number; distance: number } | null {
     const targets: THREE.Object3D[] = [];
     for (const obj of this.cases.values()) targets.push(obj.root);
     this.raycaster.setFromCamera(this.pointer, this.camera);
+    const wallDist = this.getOpaqueWallBarrierDistance();
     const hits = this.raycaster.intersectObjects(targets, true);
     for (const h of hits) {
+      if (h.distance > wallDist + 0.045) break;
       if (!this.isPointReachableInZone(h.point)) continue;
       const uid = h.object.userData.uid as string | undefined;
       if (uid) {
@@ -7615,7 +7905,7 @@ export class RoomThreeController {
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const hits = this.raycaster
       .intersectObjects(this.dividersGroup.children, false)
-      .filter((h) => this.isPointReachableInZone(h.point));
+      .filter((h) => this.isHitReachable(h));
     const id = hits[0]?.object.userData.shelfDividerId as string | undefined;
     return id ?? null;
   }
@@ -7623,11 +7913,27 @@ export class RoomThreeController {
   private raycastPoster(): { posterId: string; isResize: boolean; distance: number } | null {
     if (this.postersGroup.children.length === 0) return null;
     this.raycaster.setFromCamera(this.pointer, this.camera);
-    const hits = this.raycaster
-      .intersectObjects(this.postersGroup.children, true)
-      .filter((h) => this.isPointReachableInZone(h.point));
+    const wallDist = this.getOpaqueWallBarrierDistance();
+    const curZone = this.getCurrentZoneId();
+    const hits = this.raycaster.intersectObjects(this.postersGroup.children, true).filter((h) => {
+      if (h.distance > wallDist + 0.045) return false;
+      if (!this.isPointReachableInZone(h.point)) return false;
+      const pid = (h.object.userData.wallPosterId || h.object.userData.wallPosterResizeId) as
+        | string
+        | undefined;
+      if (!pid) return false;
+      const poster = this.activePosters.find((p) => p.id === pid);
+      if (!poster) return false;
+      // Garante que o pôster pertence exatamente ao cômodo atual (nunca vaza do outro lado da parede!)
+      const pZone =
+        poster.wall.startsWith("cinema-") || poster.wall === "ceiling-cinema"
+          ? "cinema"
+          : poster.wall.startsWith("corridor-") || poster.wall === "ceiling-corridor"
+            ? "corridor"
+            : "room";
+      return pZone === curZone;
+    });
     if (hits.length === 0) return null;
-    // Prioriza alça de redimensionar se atingida muito perto do primeiro hit
     const firstDist = hits[0]!.distance;
     for (const h of hits) {
       if (h.distance - firstDist > 0.05) break;
@@ -7646,7 +7952,7 @@ export class RoomThreeController {
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const hits = this.raycaster
       .intersectObjects(this.figuresGroup.children, true)
-      .filter((h) => this.isPointReachableInZone(h.point));
+      .filter((h) => this.isHitReachable(h));
     for (const h of hits) {
       const id = h.object.userData.actionFigureId as string | undefined;
       if (id) return { id, distance: h.distance };
@@ -7691,11 +7997,23 @@ export class RoomThreeController {
   private raycastWallPoint(
     ignoreBookcaseBlock = false,
   ): { wall: RoomWallId; u: number; y: number; distance: number } | null {
+    const curZone = this.getCurrentZoneId();
     const wallTargets = this.wallMeshes
       .filter((w) => {
-        if (w.wall === "door") return true;
-        const isCorr = w.wall.startsWith("corridor-");
-        return this.isInCorridor() ? isCorr : !isCorr;
+        if (w.wall === "door") return curZone === "room";
+        if (curZone === "cinema") {
+          return w.wall.startsWith("cinema-") || w.wall === "ceiling-cinema";
+        }
+        if (curZone === "corridor") {
+          return w.wall.startsWith("corridor-") || w.wall === "ceiling-corridor";
+        }
+        return (
+          w.wall === "back" ||
+          w.wall === "front" ||
+          w.wall === "left" ||
+          w.wall === "right" ||
+          w.wall === "ceiling-room"
+        );
       })
       .map((w) => w.mesh);
     if (wallTargets.length === 0) return null;
@@ -7881,7 +8199,7 @@ export class RoomThreeController {
     if (this.labelsGroup.children.length > 0) {
       const lHits = this.raycaster
         .intersectObjects(this.labelsGroup.children, true)
-        .filter((h) => this.isPointReachableInZone(h.point));
+        .filter((h) => this.isHitReachable(h));
       const labelId = lHits[0]?.object.userData.shelfLabelId as string | undefined;
       if (labelId) {
         this.callbacks.onLabelClick?.(labelId);
@@ -7893,7 +8211,7 @@ export class RoomThreeController {
     if (this.stickersGroup.children.length > 0) {
       const sHits = this.raycaster
         .intersectObjects(this.stickersGroup.children, true)
-        .filter((h) => this.isPointReachableInZone(h.point));
+        .filter((h) => this.isHitReachable(h));
       const stickerId = sHits[0]?.object.userData.shelfStickerId as string | undefined;
       if (stickerId) {
         this.callbacks.onStickerClick?.(stickerId);
@@ -7905,7 +8223,7 @@ export class RoomThreeController {
     if (this.wallShelvesGroup.children.length > 0) {
       const wsHits = this.raycaster
         .intersectObjects(this.wallShelvesGroup.children, true)
-        .filter((h) => this.isPointReachableInZone(h.point));
+        .filter((h) => this.isHitReachable(h));
       const wsId = wsHits[0]?.object.userData.wallShelfId as string | undefined;
       if (wsId) {
         this.callbacks.onWallShelfClick?.(wsId);
@@ -7922,11 +8240,26 @@ export class RoomThreeController {
       }
     }
 
-    // 2b. Interruptor 3D de luz ao lado da porta (apenas dentro do quarto!)
-    if (this.lightSwitchHitMesh && !this.isInCorridor()) {
+    // 2b. Interruptores 3D independentes (Quarto, Corredor ou Cinema!)
+    const clickZone = this.getCurrentZoneId();
+    if (clickZone === "room" && this.lightSwitchHitMesh) {
       const swHits = this.raycaster.intersectObject(this.lightSwitchHitMesh, false);
-      if (swHits.length > 0) {
-        this.callbacks.onLightSwitchClick?.();
+      if (swHits.length > 0 && this.isHitReachable(swHits[0]!)) {
+        this.callbacks.onLightSwitchClick?.("room");
+        return;
+      }
+    }
+    if (clickZone === "corridor" && this.cinemaComplex) {
+      const cSwHits = this.raycaster.intersectObject(this.cinemaComplex.corridorSwitchHitMesh, false);
+      if (cSwHits.length > 0 && this.isHitReachable(cSwHits[0]!)) {
+        this.callbacks.onLightSwitchClick?.("corridor");
+        return;
+      }
+    }
+    if (clickZone === "cinema" && this.cinemaComplex) {
+      const cinSwHits = this.raycaster.intersectObject(this.cinemaComplex.cinemaSwitchHitMesh, false);
+      if (cinSwHits.length > 0 && this.isHitReachable(cinSwHits[0]!)) {
+        this.callbacks.onLightSwitchClick?.("cinema");
         return;
       }
     }
@@ -7976,7 +8309,7 @@ export class RoomThreeController {
       const fMeshes = this.furnitureHitMeshes.map((x) => x.mesh);
       const furnHits = this.raycaster
         .intersectObjects(fMeshes, false)
-        .filter((h) => this.isPointReachableInZone(h.point));
+        .filter((h) => this.isHitReachable(h));
       const fid = furnHits[0]?.object.userData.movableFurnitureId as MovableFurnitureId | undefined;
       if (fid) {
         if (fid === "wardrobe") {
@@ -7994,7 +8327,7 @@ export class RoomThreeController {
     if (this.shopFurnitureGroup.children.length > 0) {
       const sfHits = this.raycaster
         .intersectObjects(this.shopFurnitureGroup.children, true)
-        .filter((h) => this.isPointReachableInZone(h.point));
+        .filter((h) => this.isHitReachable(h));
       const sfId = sfHits[0]?.object.userData.shopFurnitureId as string | undefined;
       if (sfId) {
         this.callbacks.onShopFurnitureClick?.(sfId);
@@ -8002,15 +8335,18 @@ export class RoomThreeController {
       }
     }
 
-    // 5. Chão do quarto vs Parede / Porta!
+    // 5. Chão do cômodo atual (Quarto, Corredor ou Cinema!) vs Parede / Teto / Porta!
     const wallHit = this.raycastWallPoint();
-    const floorHits =
-      this.floorMesh && !this.isInCorridor()
-        ? this.raycaster.intersectObject(this.floorMesh, false)
-        : [];
+    const activeFloorMesh =
+      clickZone === "cinema"
+        ? this.cinemaComplex?.cinemaFloorMesh ?? null
+        : clickZone === "corridor"
+          ? this.cinemaComplex?.corridorFloorMesh ?? null
+          : this.floorMesh;
+    const floorHits = activeFloorMesh ? this.raycaster.intersectObject(activeFloorMesh, false) : [];
     const floorHit = floorHits[0] ?? null;
     if (floorHit && (!wallHit || floorHit.distance < wallHit.distance)) {
-      this.callbacks.onFloorClick?.();
+      this.callbacks.onFloorClick?.(clickZone);
       return;
     }
     if (wallHit) {
@@ -8241,7 +8577,7 @@ export class RoomThreeController {
         if (this.labelsGroup.children.length > 0) {
           const lHits = this.raycaster
             .intersectObjects(this.labelsGroup.children, true)
-            .filter((h) => this.isPointReachableInZone(h.point));
+            .filter((h) => this.isHitReachable(h));
           const resizeLblHit = lHits.find(
             (h) => h.distance - (lHits[0]?.distance ?? 0) < 0.05 && Boolean(h.object.userData.shelfLabelResizeId),
           );
@@ -8266,7 +8602,7 @@ export class RoomThreeController {
         if (this.stickersGroup.children.length > 0) {
           const sHits = this.raycaster
             .intersectObjects(this.stickersGroup.children, true)
-            .filter((h) => this.isPointReachableInZone(h.point));
+            .filter((h) => this.isHitReachable(h));
           const resizeStkHit = sHits.find(
             (h) => h.distance - (sHits[0]?.distance ?? 0) < 0.05 && Boolean(h.object.userData.shelfStickerResizeId),
           );
@@ -8320,7 +8656,7 @@ export class RoomThreeController {
             this.raycaster.setFromCamera(this.pointer, this.camera);
             const lh = this.raycaster
               .intersectObjects(this.labelsGroup.children, true)
-              .filter((h) => this.isPointReachableInZone(h.point));
+              .filter((h) => this.isHitReachable(h));
             if (lh.length > 0) labelAheadDist = lh[0]!.distance;
           }
           const figWins = Boolean(figAhead && figAhead.distance <= hit.distance + 0.06);
@@ -8392,7 +8728,7 @@ export class RoomThreeController {
         this.raycaster.setFromCamera(this.pointer, this.camera);
         const lHits = this.raycaster
           .intersectObjects(this.labelsGroup.children, true)
-          .filter((h) => this.isPointReachableInZone(h.point));
+          .filter((h) => this.isHitReachable(h));
         const lblId = lHits[0]?.object.userData.shelfLabelId as string | undefined;
         if (lblId) {
           const lbl = this.activeLabels.find((l) => l.id === lblId);
@@ -8463,7 +8799,7 @@ export class RoomThreeController {
           this.raycaster.setFromCamera(this.pointer, this.camera);
           const sHits = this.raycaster
             .intersectObjects(this.stickersGroup.children, true)
-            .filter((h) => this.isPointReachableInZone(h.point));
+            .filter((h) => this.isHitReachable(h));
           const sid = sHits[0]?.object.userData.shelfStickerId as string | undefined;
           if (sid) {
             const st = this.activeStickers.find((x) => x.id === sid);
@@ -8496,7 +8832,7 @@ export class RoomThreeController {
           this.raycaster.setFromCamera(this.pointer, this.camera);
           const wsHits = this.raycaster
             .intersectObjects(this.wallShelvesGroup.children, true)
-            .filter((h) => this.isPointReachableInZone(h.point));
+            .filter((h) => this.isHitReachable(h));
           const wsid = wsHits[0]?.object.userData.wallShelfId as string | undefined;
           if (wsid) {
             const grp = this.wallShelfGroups.get(wsid);
@@ -8773,9 +9109,9 @@ export class RoomThreeController {
             this.draggingPosterPos = { wall: wallHit.wall, u: wallHit.u, y: wallHit.y };
             const grp = this.posterGroups.get(this.draggingPosterId);
             if (grp) {
-              const { pos, rotY } = wallCoordsToWorld(wallHit.wall, wallHit.u, wallHit.y, 0.014);
+              const { pos, rotY, rotX } = wallCoordsToWorld(wallHit.wall, wallHit.u, wallHit.y, 0.014);
               grp.position.copy(pos);
-              grp.rotation.y = rotY;
+              grp.rotation.set(rotX ?? 0, rotY, 0);
             }
             el.style.cursor = "grabbing";
           }
@@ -9247,7 +9583,7 @@ export class RoomThreeController {
           this.raycaster.setFromCamera(this.pointer, this.camera);
           const lHits = this.raycaster
             .intersectObjects(this.labelsGroup.children, true)
-            .filter((h) => this.isPointReachableInZone(h.point));
+            .filter((h) => this.isHitReachable(h));
           if (
             lHits.length > 0 &&
             (lHits[0]!.distance <= hit.distance + 0.06 ||
@@ -9260,7 +9596,7 @@ export class RoomThreeController {
           this.raycaster.setFromCamera(this.pointer, this.camera);
           const sHits = this.raycaster
             .intersectObjects(this.stickersGroup.children, true)
-            .filter((h) => this.isPointReachableInZone(h.point));
+            .filter((h) => this.isHitReachable(h));
           if (sHits.length > 0 && sHits[0]!.distance <= hit.distance + 0.05) {
             caseBlockedByForeground = true;
           }
@@ -9656,6 +9992,11 @@ export class RoomThreeController {
         if (k === "e") this.draggingFigurePos.rotY += Math.PI / 8;
         const grp = this.figureRoots.get(this.draggingFigureId);
         if (grp) grp.rotation.y = this.draggingFigurePos.rotY;
+      }
+
+      if (this.placingFigureMode) {
+        if (k === "q") this.placingFigureRotY -= Math.PI / 8;
+        if (k === "e") this.placingFigureRotY += Math.PI / 8;
       }
 
       if (this.carryingUid) {
@@ -10108,11 +10449,31 @@ export class RoomThreeController {
       }
     }
 
-    // Animação suave dos Action Figures 3D (pegar na mão pra girar 360° e devolver pro lugar!)
+    // Animação suave dos Action Figures 3D (pegar na mão pra girar 360°, CARREGAR andando pelo quarto ou devolver!)
     const figDamp = 1 - Math.exp(-dt * 14);
     for (const fig of this.activeFigures) {
       const grp = this.figureRoots.get(fig.id);
       if (!grp || this.draggingFigureId === fig.id) continue;
+      if (this.placingFigureMode && this.carryingFigureMovingId === fig.id) {
+        // Carregando este Action Figure na mão enquanto anda livremente!
+        const bobY = Math.sin(now * 0.0055) * 0.008;
+        const carryPos = this.camera.position
+          .clone()
+          .addScaledVector(camForward, 0.58)
+          .addScaledVector(camRight, 0.2)
+          .addScaledVector(camUp, -0.22 + bobY);
+        const carryQuat = this.camera.quaternion
+          .clone()
+          .multiply(
+            new THREE.Quaternion().setFromEuler(
+              new THREE.Euler(0.08, -0.25 + this.placingFigureRotY, 0, "YXZ"),
+            ),
+          );
+        grp.position.lerp(carryPos, figDamp);
+        grp.quaternion.slerp(carryQuat, figDamp);
+        grp.scale.lerp(new THREE.Vector3(0.75, 0.75, 0.75), figDamp);
+        continue;
+      }
       if (this.inspectingFigureId === fig.id) {
         const handPos = this.camera.position
           .clone()
@@ -10139,6 +10500,57 @@ export class RoomThreeController {
         grp.position.lerp(restPos, figDamp);
         grp.quaternion.slerp(restQuat, figDamp);
         grp.scale.lerp(new THREE.Vector3(restSc, restSc, restSc), figDamp);
+      }
+    }
+
+    // Action Figure NOVO sendo carregado na mão enquanto anda pelo quarto!
+    if (this.placingFigureMode && this.carryingFigureGroup) {
+      const bobY = Math.sin(now * 0.0055) * 0.008;
+      const carryPos = this.camera.position
+        .clone()
+        .addScaledVector(camForward, 0.58)
+        .addScaledVector(camRight, 0.2)
+        .addScaledVector(camUp, -0.22 + bobY);
+      const carryQuat = this.camera.quaternion
+        .clone()
+        .multiply(
+          new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(0.08, -0.25 + this.placingFigureRotY, 0, "YXZ"),
+          ),
+        );
+      this.carryingFigureGroup.position.lerp(carryPos, figDamp);
+      this.carryingFigureGroup.quaternion.slerp(carryQuat, figDamp);
+      this.carryingFigureGroup.scale.setScalar(0.75);
+    }
+
+    // Marcações sutis de esticar (plaquinhas, quadros e adesivos): só aparecem piscando quando o cursor chega perto!
+    const resizeBlinkOpacity = 0.28 + 0.62 * (0.5 + 0.5 * Math.sin(now * 0.008));
+    const activeLblId =
+      this.resizingLabelId ??
+      (this.hoveredResizeTarget?.kind === "label" ? this.hoveredResizeTarget.id : null);
+    for (const [id, mesh] of this.labelResizeVisuals) {
+      const on = id === activeLblId;
+      mesh.visible = on;
+      if (on) (mesh.material as THREE.MeshBasicMaterial).opacity = resizeBlinkOpacity;
+    }
+    const activePstId =
+      this.resizingPosterId ??
+      (this.hoveredResizeTarget?.kind === "poster" ? this.hoveredResizeTarget.id : null);
+    for (const [id, meshes] of this.posterResizeVisuals) {
+      const on = id === activePstId;
+      for (const m of meshes) {
+        m.visible = on;
+        if (on) (m.material as THREE.MeshBasicMaterial).opacity = resizeBlinkOpacity;
+      }
+    }
+    const activeStkId =
+      this.resizingStickerId ??
+      (this.hoveredResizeTarget?.kind === "sticker" ? this.hoveredResizeTarget.id : null);
+    for (const [id, meshes] of this.stickerResizeVisuals) {
+      const on = id === activeStkId;
+      for (const m of meshes) {
+        m.visible = on;
+        if (on) (m.material as THREE.MeshBasicMaterial).opacity = resizeBlinkOpacity;
       }
     }
 

@@ -495,7 +495,16 @@ export type RoomWallId =
   | "corridor-north"
   | "corridor-south"
   | "corridor-left"
-  | "corridor-right";
+  | "corridor-right"
+  | "cinema-left"
+  | "cinema-right"
+  | "cinema-front"
+  | "cinema-back"
+  | "ceiling-room"
+  | "ceiling-corridor"
+  | "ceiling-cinema";
+
+export type RoomZoneId = "room" | "corridor" | "cinema";
 export type PosterSizeKey = "small" | "medium" | "large" | "wide";
 
 export type PosterFrameStyle =
@@ -968,6 +977,13 @@ export interface RoomState {
   roomFloorStyle?: RoomFloorStyleKey;
   roomFloorCustomUrl?: string | null;
   roomFloorColor?: string;
+  /** Chão independente do Corredor e do Cinema! */
+  corridorFloorStyle?: RoomFloorStyleKey;
+  corridorFloorCustomUrl?: string | null;
+  corridorFloorColor?: string;
+  cinemaFloorStyle?: RoomFloorStyleKey;
+  cinemaFloorCustomUrl?: string | null;
+  cinemaFloorColor?: string;
   /** Prateleiras avulsas flutuantes presas direto nas paredes! */
   wallShelves: WallShelfItem[];
   /** Adesivos personalizados colados nas estantes! */
@@ -976,6 +992,12 @@ export interface RoomState {
   roomBrightness: number;
   /** Cor da iluminação ambiente/teto do quarto (controlada pelo interruptor ao lado da porta!). */
   roomLightColor?: string;
+  /** Iluminação independente do Corredor (0 .. 100 + cor). */
+  corridorBrightness?: number;
+  corridorLightColor?: string;
+  /** Iluminação independente da Sala de Cinema (0 .. 100 + cor). */
+  cinemaBrightness?: number;
+  cinemaLightColor?: string;
   /** Intensidade das fitas LED da estante (0 .. 100). */
   ledBrightness: number;
   /** Papel de parede personalizado na tela do PC do quarto. */
@@ -1258,6 +1280,20 @@ export function normalizeRoomState(
         typeof parsed.roomFloorColor === "string" && /^#[0-9a-f]{3,8}$/i.test(parsed.roomFloorColor)
           ? parsed.roomFloorColor
           : "#2b1b11",
+      corridorFloorStyle: parsed.corridorFloorStyle,
+      corridorFloorCustomUrl:
+        typeof parsed.corridorFloorCustomUrl === "string" ? parsed.corridorFloorCustomUrl : null,
+      corridorFloorColor:
+        typeof parsed.corridorFloorColor === "string" && /^#[0-9a-f]{3,8}$/i.test(parsed.corridorFloorColor)
+          ? parsed.corridorFloorColor
+          : "#2a1420",
+      cinemaFloorStyle: parsed.cinemaFloorStyle,
+      cinemaFloorCustomUrl:
+        typeof parsed.cinemaFloorCustomUrl === "string" ? parsed.cinemaFloorCustomUrl : null,
+      cinemaFloorColor:
+        typeof parsed.cinemaFloorColor === "string" && /^#[0-9a-f]{3,8}$/i.test(parsed.cinemaFloorColor)
+          ? parsed.cinemaFloorColor
+          : "#190d14",
       wallShelves: Array.isArray(parsed.wallShelves) ? parsed.wallShelves : [],
       shelfStickers: Array.isArray(parsed.shelfStickers) ? parsed.shelfStickers : [],
       roomBrightness:
@@ -1269,6 +1305,24 @@ export function normalizeRoomState(
         /^#[0-9a-f]{3,8}$/i.test(parsed.roomLightColor)
           ? parsed.roomLightColor
           : "#fff4e0",
+      corridorBrightness:
+        typeof parsed.corridorBrightness === "number"
+          ? Math.max(0, Math.min(100, parsed.corridorBrightness))
+          : 70,
+      corridorLightColor:
+        typeof parsed.corridorLightColor === "string" &&
+        /^#[0-9a-f]{3,8}$/i.test(parsed.corridorLightColor)
+          ? parsed.corridorLightColor
+          : "#ffcf88",
+      cinemaBrightness:
+        typeof parsed.cinemaBrightness === "number"
+          ? Math.max(0, Math.min(100, parsed.cinemaBrightness))
+          : 60,
+      cinemaLightColor:
+        typeof parsed.cinemaLightColor === "string" &&
+        /^#[0-9a-f]{3,8}$/i.test(parsed.cinemaLightColor)
+          ? parsed.cinemaLightColor
+          : "#ffe1b5",
       ledBrightness:
         typeof parsed.ledBrightness === "number"
           ? Math.max(0, Math.min(100, parsed.ledBrightness))

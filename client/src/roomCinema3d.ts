@@ -34,10 +34,21 @@ export interface CinemaComplex3DHandle {
   cinemaScreenMesh: THREE.Mesh;
   cinemaDoorHitMeshes: THREE.Mesh[];
   corridorWallMeshes: Array<{ wall: RoomWallId; mesh: THREE.Mesh }>;
+  corridorFloorMesh: THREE.Mesh;
+  cinemaFloorMesh: THREE.Mesh;
+  corridorFloorMat: THREE.MeshStandardMaterial;
+  cinemaFloorMat: THREE.MeshStandardMaterial;
+  corridorSwitchHitMesh: THREE.Mesh;
+  corridorSwitchHighlight: THREE.Mesh;
+  cinemaSwitchHitMesh: THREE.Mesh;
+  cinemaSwitchHighlight: THREE.Mesh;
+  elevatorHitMesh: THREE.Mesh;
   seatHitMeshes: THREE.Mesh[];
   seats: Map<string, CinemaSeatSpec>;
   setDoorOpenAmount: (open01: number) => void;
   setDimmed: (dimmed: boolean) => void;
+  setCorridorLight: (brightnessPct: number, colorHex?: string) => void;
+  setCinemaLight: (brightnessPct: number, colorHex?: string) => void;
   setScreenVideoElement: (videoEl: HTMLVideoElement | null) => void;
   setScreenStandby: (title: string, subtitle: string) => void;
   dispose: () => void;
@@ -160,6 +171,10 @@ export function buildCinemaComplex3D(
     color: 0x0b0912,
     roughness: 0.92,
   });
+  const cinemaCeilingMat = new THREE.MeshStandardMaterial({
+    color: 0x0b0912,
+    roughness: 0.92,
+  });
   const velvetRedMat = new THREE.MeshStandardMaterial({
     color: 0x991b2b,
     roughness: 0.86,
@@ -187,6 +202,7 @@ export function buildCinemaComplex3D(
     cinemaWallMat,
     cinemaFloorMat,
     ceilingMat,
+    cinemaCeilingMat,
     velvetRedMat,
     velvetDarkMat,
     darkMetalMat,
@@ -216,7 +232,9 @@ export function buildCinemaComplex3D(
   );
   corrCeil.rotation.x = Math.PI / 2;
   corrCeil.position.set(0, floorY + corridorH, corridorMidZ);
+  corrCeil.userData.roomWall = "ceiling-corridor" satisfies RoomWallId;
   root.add(corrCeil);
+  corridorWallMeshes.push({ wall: "ceiling-corridor", mesh: corrCeil });
 
   // Paredes laterais do corredor (editáveis pra pendurar pôsteres e quadros!)
   for (const sx of [-1, 1]) {
@@ -299,6 +317,163 @@ export function buildCinemaComplex3D(
   const bedroomSign = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(1.15, 0.28)), bedroomSignMat);
   bedroomSign.position.set(2.55, floorY + 2.52, CORRIDOR_NORTH_FACE_Z + 0.02);
   root.add(bedroomSign);
+
+  // Helper para construir um interruptor 3D elegante na parede (Corredor e Cinema!)
+  const buildWallLightSwitch = (
+    x: number,
+    y: number,
+    z: number,
+    rotY: number,
+  ): { hitMesh: THREE.Mesh; highlight: THREE.Mesh } => {
+    const swGrp = new THREE.Group();
+    swGrp.position.set(x, y, z);
+    swGrp.rotation.y = rotY;
+
+    const plateMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.3, metalness: 0.12 });
+    const rockerMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.25, metalness: 0.18 });
+    const ledDotMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const hlMat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.4,
+      side: THREE.DoubleSide,
+    });
+    const plateGeo = trackGeo(new THREE.BoxGeometry(0.1, 0.15, 0.018));
+    const rockerGeo = trackGeo(new THREE.BoxGeometry(0.044, 0.072, 0.024));
+    const dotGeo = trackGeo(new THREE.SphereGeometry(0.006, 8, 8));
+    const hlGeo = trackGeo(new THREE.PlaneGeometry(0.16, 0.21));
+    const hitGeo = trackGeo(new THREE.BoxGeometry(0.24, 0.28, 0.1));
+    const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+    disposables.push(plateMat, rockerMat, ledDotMat, hlMat, hitMat);
+
+    const plate = new THREE.Mesh(plateGeo, plateMat);
+    swGrp.add(plate);
+    const rocker = new THREE.Mesh(rockerGeo, rockerMat);
+    rocker.position.set(0, 0, 0.008);
+    rocker.rotation.x = -0.14;
+    swGrp.add(rocker);
+    const dot = new THREE.Mesh(dotGeo, ledDotMat);
+    dot.position.set(0, -0.052, 0.012);
+    swGrp.add(dot);
+
+    const highlight = new THREE.Mesh(hlGeo, hlMat);
+    highlight.position.set(0, 0, 0.016);
+    highlight.visible = false;
+    swGrp.add(highlight);
+
+    const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+    hitMesh.position.set(0, 0, 0.02);
+    swGrp.add(hitMesh);
+
+    root.add(swGrp);
+    return { hitMesh, highlight };
+  };
+
+  // INTERRUPTOR 3D DO CORREDOR (ao lado da porta do quarto, voltado para o corredor!)
+  const corridorSwitch = buildWallLightSwitch(
+    bedDoorX - bedDoorHalfW - 0.24,
+    floorY + 1.28,
+    CORRIDOR_NORTH_FACE_Z + 0.012,
+    0,
+  );
+
+  // PORTA DE ELEVADOR REALISTA NO FINAL DO CORREDOR (parede esquerda x = -roomHalfW, voltada pro corredor!)
+  const elevGrp = new THREE.Group();
+  elevGrp.position.set(-roomHalfW + 0.03, floorY, corridorMidZ);
+  elevGrp.rotation.y = Math.PI / 2;
+  root.add(elevGrp);
+
+  const elevSteelFrameMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4252,
+    roughness: 0.34,
+    metalness: 0.78,
+  });
+  const elevDoorMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x9aa4b2,
+    roughness: 0.26,
+    metalness: 0.86,
+  });
+  const elevSeamMat = new THREE.MeshStandardMaterial({ color: 0x0b0d12, roughness: 0.8 });
+  const elevBtnGlowMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+  const elevHitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+  disposables.push(elevSteelFrameMat, elevDoorMetalMat, elevSeamMat, elevBtnGlowMat, elevHitMat);
+
+  const elevW = 1.44;
+  const elevH = 2.26;
+  // Batente / moldura metálica chanfrada do elevador
+  const eFrameL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.11, elevH + 0.08, 0.1)), elevSteelFrameMat);
+  eFrameL.position.set(-elevW / 2 - 0.055, (elevH + 0.08) / 2, 0.02);
+  elevGrp.add(eFrameL);
+  const eFrameR = eFrameL.clone();
+  eFrameR.position.x = elevW / 2 + 0.055;
+  elevGrp.add(eFrameR);
+  const eFrameTop = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(elevW + 0.22, 0.14, 0.1)),
+    elevSteelFrameMat,
+  );
+  eFrameTop.position.set(0, elevH + 0.07, 0.02);
+  elevGrp.add(eFrameTop);
+
+  // Duas folhas de aço escovado deslizantes + fresta central vertical
+  for (const sx of [-1, 1]) {
+    const leaf = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(elevW / 2 - 0.008, elevH, 0.035)),
+      elevDoorMetalMat,
+    );
+    leaf.position.set(sx * (elevW / 4 + 0.002), elevH / 2, 0.005);
+    elevGrp.add(leaf);
+  }
+  const eSeam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.012, elevH, 0.04)), elevSeamMat);
+  eSeam.position.set(0, elevH / 2, 0.006);
+  elevGrp.add(eSeam);
+  // Soleira metálica no chão
+  const eSill = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(elevW + 0.18, 0.02, 0.12)), elevSteelFrameMat);
+  eSill.position.set(0, 0.01, 0.03);
+  elevGrp.add(eSill);
+
+  // Visor digital de andar acima da porta do elevador ("T  ▲")
+  const elevDispCanvas = document.createElement("canvas");
+  elevDispCanvas.width = 256;
+  elevDispCanvas.height = 96;
+  const edCtx = elevDispCanvas.getContext("2d")!;
+  edCtx.fillStyle = "#080b10";
+  edCtx.fillRect(0, 0, 256, 96);
+  edCtx.strokeStyle = "#475569";
+  edCtx.lineWidth = 6;
+  edCtx.strokeRect(4, 4, 248, 88);
+  edCtx.fillStyle = "#f59e0b";
+  edCtx.shadowColor = "#f59e0b";
+  edCtx.shadowBlur = 14;
+  edCtx.font = "900 50px 'Consolas', monospace";
+  edCtx.textAlign = "center";
+  edCtx.textBaseline = "middle";
+  edCtx.fillText("T  ▲", 128, 50);
+  const elevDispTex = new THREE.CanvasTexture(elevDispCanvas);
+  elevDispTex.colorSpace = THREE.SRGBColorSpace;
+  const elevDispMat = new THREE.MeshBasicMaterial({ map: elevDispTex });
+  disposables.push(elevDispTex, elevDispMat);
+  const elevDisp = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.46, 0.17)), elevDispMat);
+  elevDisp.position.set(0, elevH + 0.25, 0.025);
+  elevGrp.add(elevDisp);
+
+  // Botoeira de chamada do elevador (painel inox + botões iluminados subir/descer)
+  const callPanel = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.11, 0.24, 0.022)), elevSteelFrameMat);
+  callPanel.position.set(elevW / 2 + 0.22, 1.24, 0.014);
+  elevGrp.add(callPanel);
+  for (const by of [1.28, 1.2]) {
+    const btnRing = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.02, 0.02, 0.012, 16)), elevBtnGlowMat);
+    btnRing.rotation.x = Math.PI / 2;
+    btnRing.position.set(elevW / 2 + 0.22, by, 0.024);
+    elevGrp.add(btnRing);
+  }
+
+  const elevatorHitMesh = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(elevW + 0.3, elevH + 0.2, 0.16)),
+    elevHitMat,
+  );
+  elevatorHitMesh.position.set(0, elevH / 2, 0.05);
+  elevatorHitMesh.userData.elevatorDoor = true;
+  elevGrp.add(elevatorHitMesh);
 
   // Parede divisória entre Corredor e Sala de Cinema (Z = CORRIDOR_END_Z) com vão de porta dupla no centro!
   const doorH = 2.26;
@@ -403,10 +578,26 @@ export function buildCinemaComplex3D(
   buildCinemaDoorLeaf(-1, cinemaDoorLeftPivot);
   buildCinemaDoorLeaf(1, cinemaDoorRightPivot);
 
-  // Luz aconchegante no corredor
-  const corrLight = new THREE.PointLight(0xffcf88, 1.65, 9.5, 1.5);
-  corrLight.position.set(1.1, floorY + 2.75, corridorMidZ);
-  root.add(corrLight);
+  // Luzes independentes do corredor (controladas apenas pelo interruptor do corredor!)
+  const corridorLights: THREE.PointLight[] = [];
+  const corrLight1 = new THREE.PointLight(0xffcf88, 1.65, 9.5, 1.4);
+  corrLight1.position.set(1.6, floorY + 2.75, corridorMidZ);
+  root.add(corrLight1);
+  corridorLights.push(corrLight1);
+  if (!isMobile) {
+    const corrLight2 = new THREE.PointLight(0xffcf88, 1.35, 9.0, 1.4);
+    corrLight2.position.set(-2.3, floorY + 2.75, corridorMidZ);
+    root.add(corrLight2);
+    corridorLights.push(corrLight2);
+  }
+
+  // INTERRUPTOR 3D DA SALA DE CINEMA (dentro do cinema, ao lado da porta dupla!)
+  const cinemaSwitch = buildWallLightSwitch(
+    CINEMA_DOOR_X - CINEMA_DOOR_HALF_W - 0.28,
+    floorY + 1.28,
+    CORRIDOR_END_Z + 0.075,
+    0,
+  );
 
   /* ======================== 2. SALA DE CINEMA 3D (Z: 8.45 .. 18.40) ======================== */
   const cinFloor = new THREE.Mesh(
@@ -420,21 +611,26 @@ export function buildCinemaComplex3D(
 
   const cinCeil = new THREE.Mesh(
     trackGeo(new THREE.PlaneGeometry(roomW, cinemaLen)),
-    ceilingMat,
+    cinemaCeilingMat,
   );
   cinCeil.rotation.x = Math.PI / 2;
   cinCeil.position.set(0, floorY + cinemaH, cinemaMidZ);
+  cinCeil.userData.roomWall = "ceiling-cinema" satisfies RoomWallId;
   root.add(cinCeil);
+  corridorWallMeshes.push({ wall: "ceiling-cinema", mesh: cinCeil });
 
-  // Paredes laterais e fundo (onde fica o telão!)
+  // Paredes laterais, fundo e parede frontal interna do cinema (todas editáveis!)
   for (const sx of [-1, 1]) {
+    const cWallId: RoomWallId = sx < 0 ? "cinema-left" : "cinema-right";
     const sw = new THREE.Mesh(
       trackGeo(new THREE.PlaneGeometry(cinemaLen, cinemaH)),
       cinemaWallMat,
     );
     sw.rotation.y = sx < 0 ? Math.PI / 2 : -Math.PI / 2;
     sw.position.set(sx * roomHalfW, floorY + cinemaH / 2, cinemaMidZ);
+    sw.userData.roomWall = cWallId;
     root.add(sw);
+    corridorWallMeshes.push({ wall: cWallId, mesh: sw });
 
     // Painéis acústicos + arandelas douradas verticais ao longo das paredes do cinema
     for (let z = 10.2; z <= 16.8; z += 2.2) {
@@ -454,13 +650,34 @@ export function buildCinemaComplex3D(
     }
   }
 
+  // Face interna da parede da entrada do cinema (editável como "cinema-front"!)
+  const cinFrontL = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(leftSecW, cinemaH)),
+    cinemaWallMat,
+  );
+  cinFrontL.position.set(-roomHalfW + leftSecW / 2, floorY + cinemaH / 2, CORRIDOR_END_Z + 0.065);
+  cinFrontL.userData.roomWall = "cinema-front" satisfies RoomWallId;
+  root.add(cinFrontL);
+  corridorWallMeshes.push({ wall: "cinema-front", mesh: cinFrontL });
+
+  const cinFrontR = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(rightSecW, cinemaH)),
+    cinemaWallMat,
+  );
+  cinFrontR.position.set(roomHalfW - rightSecW / 2, floorY + cinemaH / 2, CORRIDOR_END_Z + 0.065);
+  cinFrontR.userData.roomWall = "cinema-front" satisfies RoomWallId;
+  root.add(cinFrontR);
+  corridorWallMeshes.push({ wall: "cinema-front", mesh: cinFrontR });
+
   const backWall = new THREE.Mesh(
     trackGeo(new THREE.PlaneGeometry(roomW, cinemaH)),
     cinemaWallMat,
   );
   backWall.rotation.y = Math.PI;
   backWall.position.set(0, floorY + cinemaH / 2, CINEMA_END_Z);
+  backWall.userData.roomWall = "cinema-back" satisfies RoomWallId;
   root.add(backWall);
+  corridorWallMeshes.push({ wall: "cinema-back", mesh: backWall });
 
   // Palco abaixo do telão + caixas de som gigantes de cinema
   const stage = new THREE.Mesh(
@@ -645,12 +862,37 @@ export function buildCinemaComplex3D(
   }
 
   let activeVideoTex: THREE.VideoTexture | null = null;
+  let cinemaDimmedState = false;
+  let cinemaBasePct = 60;
+  let cinemaColorHex = "#ffe1b5";
+
+  const applyCinemaLightNow = () => {
+    const t = Math.max(0, Math.min(100, cinemaBasePct)) / 100;
+    const dimMult = cinemaDimmedState ? 0.22 : 1.0;
+    const baseMax = isMobile ? 2.6 : 2.15;
+    const intensity = t * baseMax * dimMult;
+    const col = new THREE.Color(cinemaColorHex || "#ffe1b5");
+    for (const l of houseLights) {
+      l.intensity = intensity;
+      l.color.copy(col);
+    }
+    screenGlowLight.intensity = cinemaDimmedState ? 1.85 : 1.25;
+  };
 
   return {
     root,
     cinemaScreenMesh,
     cinemaDoorHitMeshes,
     corridorWallMeshes,
+    corridorFloorMesh: corrFloor,
+    cinemaFloorMesh: cinFloor,
+    corridorFloorMat,
+    cinemaFloorMat,
+    corridorSwitchHitMesh: corridorSwitch.hitMesh,
+    corridorSwitchHighlight: corridorSwitch.highlight,
+    cinemaSwitchHitMesh: cinemaSwitch.hitMesh,
+    cinemaSwitchHighlight: cinemaSwitch.highlight,
+    elevatorHitMesh,
     seatHitMeshes,
     seats,
     setDoorOpenAmount(open01: number) {
@@ -659,9 +901,21 @@ export function buildCinemaComplex3D(
       cinemaDoorRightPivot.rotation.y = a;
     },
     setDimmed(dimmed: boolean) {
-      const intensity = dimmed ? (isMobile ? 0.32 : 0.22) : isMobile ? 1.85 : 1.35;
-      for (const l of houseLights) l.intensity = intensity;
-      screenGlowLight.intensity = dimmed ? 1.85 : 1.25;
+      cinemaDimmedState = dimmed;
+      applyCinemaLightNow();
+    },
+    setCorridorLight(brightnessPct: number, colorHex?: string) {
+      const t = Math.max(0, Math.min(100, brightnessPct)) / 100;
+      const col = new THREE.Color(colorHex || "#ffcf88");
+      corridorLights.forEach((l, idx) => {
+        l.intensity = t * (idx === 0 ? 2.4 : 2.0);
+        l.color.copy(col);
+      });
+    },
+    setCinemaLight(brightnessPct: number, colorHex?: string) {
+      cinemaBasePct = brightnessPct;
+      if (colorHex) cinemaColorHex = colorHex;
+      applyCinemaLightNow();
     },
     setScreenVideoElement(videoEl: HTMLVideoElement | null) {
       if (activeVideoTex) {

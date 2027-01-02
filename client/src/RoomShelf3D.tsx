@@ -174,6 +174,7 @@ import {
   type MusicProvider,
   type PosterFrameStyle,
   type PosterSizeKey,
+  type RoomFloorStyleKey,
   type RoomPlacement,
   type RoomState,
   type RoomWallId,
@@ -283,6 +284,13 @@ const WALL_NAMES: Record<RoomWallId, string> = {
   "corridor-south": "Corredor · Parede do Cinema",
   "corridor-left": "Corredor · Parede esquerda",
   "corridor-right": "Corredor · Parede direita",
+  "cinema-left": "Cinema · Parede esquerda",
+  "cinema-right": "Cinema · Parede direita",
+  "cinema-front": "Cinema · Parede da entrada",
+  "cinema-back": "Cinema · Parede do telão",
+  "ceiling-room": "Teto do Quarto",
+  "ceiling-corridor": "Teto do Corredor",
+  "ceiling-cinema": "Teto da Sala de Cinema",
 };
 
 type PosterAiStyle = "realista" | "desenho" | "original";
@@ -359,6 +367,7 @@ export interface RoomShelf3DProps {
   fullscreenHostRef?: React.RefObject<HTMLDivElement | null>;
   autoEnter?: boolean;
   onGoToMyRoom?: () => void;
+  onVisitFriendRoom?: (friendProfile: UserProfile) => void;
   onlineUsers?: Map<string, GlobalOnlinePeer>;
 }
 
@@ -425,6 +434,7 @@ function RoomShelf3DInner({
   onExitVisit,
   fullscreenHostRef,
   onGoToMyRoom,
+  onVisitFriendRoom,
   onlineUsers,
   enterViaDoorway,
   onLeaveDoor,
@@ -452,6 +462,8 @@ function RoomShelf3DInner({
   // Papel de parede e CHÃO do quarto (sem fundo embaçado! Chão é 100% livre!)
   const [wallStyleOpen, setWallStyleOpen] = useState(false);
   const [wallPanelTarget, setWallPanelTarget] = useState<"walls" | "floor">("walls");
+  const [floorEditZone, setFloorEditZone] = useState<"room" | "corridor" | "cinema">("room");
+  const [friendsDrawerOpen, setFriendsDrawerOpen] = useState(false);
   const [wallStyleTargetWall, setWallStyleTargetWall] = useState<RoomWallId | null>(null);
   const [wallStyleScope, setWallStyleScope] = useState<"single" | "all">("all");
   const [wallTab, setWallTab] = useState<"presets" | "color" | "google">("presets");
@@ -584,7 +596,10 @@ function RoomShelf3DInner({
     for (const [k, v] of Object.entries(perWall) as Array<
       [RoomWallId, NonNullable<RoomState["perWallStyles"]>[RoomWallId]]
     >) {
-      if (k.startsWith("corridor-") && v) {
+      if (
+        (k.startsWith("corridor-") || k.startsWith("cinema-") || k.startsWith("ceiling-")) &&
+        v
+      ) {
         next[k] = v;
       }
     }
@@ -709,6 +724,7 @@ function RoomShelf3DInner({
     Boolean(typeof document !== "undefined" && document.fullscreenElement),
   );
   const [lightSwitchOpen, setLightSwitchOpen] = useState(false);
+  const [lightSwitchZone, setLightSwitchZone] = useState<"room" | "corridor" | "cinema">("room");
   const [lastOnBrightness, setLastOnBrightness] = useState(65);
   const [isTouchMobile, setIsTouchMobile] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
@@ -1993,13 +2009,15 @@ function RoomShelf3DInner({
           setActiveBookcase(bookcaseId);
           setBookcaseDialog({ bookcaseId, tab: "edit" });
         },
-        onLightSwitchClick: () => {
+        onLightSwitchClick: (zone) => {
           setHoverInfo(null);
           setShelfDialog(null);
           setBookcaseDialog(null);
           setPosterDialog(null);
           setFigureDialog(null);
-          setLightSwitchOpen((v) => !v);
+          setWallRadialMenu(null);
+          setLightSwitchZone(zone);
+          setLightSwitchOpen(true);
         },
         onLabelClick: (labelId) => {
           const found = roomRef.current.shelfLabels.find((l) => l.id === labelId);
@@ -2070,7 +2088,7 @@ function RoomShelf3DInner({
           }));
           setRoomToast("Divisória reposicionada na prateleira!");
         },
-        onFloorClick: () => {
+        onFloorClick: (zone) => {
           setHoverInfo(null);
           setWallRadialMenu(null);
           setShelfDialog(null);
@@ -2078,6 +2096,7 @@ function RoomShelf3DInner({
           setLightSwitchOpen(false);
           setPosterDialog(null);
           setFigureDialog(null);
+          setFloorEditZone(zone);
           setWallPanelTarget("floor");
           setWallStyleOpen(true);
         },
@@ -2463,7 +2482,7 @@ function RoomShelf3DInner({
     controllerRef.current?.setPerWallStyles(room.perWallStyles);
   }, [room.roomWallStyle, room.roomWallCustomUrl, room.roomWallColor, room.perWallStyles]);
 
-  // Sincroniza piso/chão do quarto 3D (100% livre: pré-prontos, cor lisa ou foto do Google HD!)
+  // Sincroniza piso/chão do quarto, corredor e cinema (100% livres e independentes!)
   useEffect(() => {
     controllerRef.current?.setRoomFloorStyle(
       room.roomFloorStyle ?? "wood-dark",
@@ -2471,6 +2490,39 @@ function RoomShelf3DInner({
       room.roomFloorColor ?? "#2b1b11",
     );
   }, [room.roomFloorStyle, room.roomFloorCustomUrl, room.roomFloorColor]);
+
+  useEffect(() => {
+    controllerRef.current?.setZoneFloorStyle(
+      "corridor",
+      room.corridorFloorStyle,
+      room.corridorFloorCustomUrl,
+      room.corridorFloorColor,
+    );
+  }, [room.corridorFloorStyle, room.corridorFloorCustomUrl, room.corridorFloorColor]);
+
+  useEffect(() => {
+    controllerRef.current?.setZoneFloorStyle(
+      "cinema",
+      room.cinemaFloorStyle,
+      room.cinemaFloorCustomUrl,
+      room.cinemaFloorColor,
+    );
+  }, [room.cinemaFloorStyle, room.cinemaFloorCustomUrl, room.cinemaFloorColor]);
+
+  // Sincroniza iluminação independente do Corredor e da Sala de Cinema!
+  useEffect(() => {
+    controllerRef.current?.setCorridorLighting(
+      room.corridorBrightness ?? 70,
+      room.corridorLightColor ?? "#ffcf88",
+    );
+  }, [room.corridorBrightness, room.corridorLightColor]);
+
+  useEffect(() => {
+    controllerRef.current?.setCinemaLighting(
+      room.cinemaBrightness ?? 60,
+      room.cinemaLightColor ?? "#ffe1b5",
+    );
+  }, [room.cinemaBrightness, room.cinemaLightColor]);
 
   // Sincroniza estilo e cor personalizada do Guarda-Roupas 3D!
   useEffect(() => {
@@ -3205,7 +3257,11 @@ function RoomShelf3DInner({
 
   // Sincroniza modo posicionando Action Figure em qualquer superfície do quarto
   useEffect(() => {
-    controllerRef.current?.setPlacingFigure(Boolean(pendingFigure));
+    controllerRef.current?.setPlacingFigure(
+      Boolean(pendingFigure),
+      pendingFigure?.figure ?? null,
+      pendingFigure?.movingId ?? null,
+    );
   }, [pendingFigure]);
 
   // Sincroniza modo "Action Figure na mão em 360°"
@@ -5675,6 +5731,36 @@ function RoomShelf3DInner({
     }
   }
 
+  function applyZoneFloorPatch(
+    prev: RoomState,
+    patch: { style: RoomFloorStyleKey; customUrl?: string | null; color?: string },
+  ): RoomState {
+    if (floorEditZone === "corridor") {
+      return {
+        ...prev,
+        corridorFloorStyle: patch.style,
+        corridorFloorCustomUrl:
+          patch.customUrl !== undefined ? patch.customUrl : prev.corridorFloorCustomUrl,
+        corridorFloorColor: patch.color ?? prev.corridorFloorColor,
+      };
+    }
+    if (floorEditZone === "cinema") {
+      return {
+        ...prev,
+        cinemaFloorStyle: patch.style,
+        cinemaFloorCustomUrl:
+          patch.customUrl !== undefined ? patch.customUrl : prev.cinemaFloorCustomUrl,
+        cinemaFloorColor: patch.color ?? prev.cinemaFloorColor,
+      };
+    }
+    return {
+      ...prev,
+      roomFloorStyle: patch.style,
+      roomFloorCustomUrl: patch.customUrl !== undefined ? patch.customUrl : prev.roomFloorCustomUrl,
+      roomFloorColor: patch.color ?? prev.roomFloorColor,
+    };
+  }
+
   async function handleApplyFloorImageHd(rawUrl: string) {
     const clean = rawUrl.trim();
     if (!clean) {
@@ -5685,19 +5771,11 @@ function RoomShelf3DInner({
     setFloorError(null);
     try {
       const hdUrl = await enhanceImageToHD(clean, { targetMaxDim: 1600, sharpen: 0.52 });
-      setRoom((prev) => ({
-        ...prev,
-        roomFloorStyle: "custom",
-        roomFloorCustomUrl: hdUrl,
-      }));
-      setRoomToast("Chão do quarto atualizado em HD!");
+      setRoom((prev) => applyZoneFloorPatch(prev, { style: "custom", customUrl: hdUrl }));
+      setRoomToast("Chão atualizado em HD!");
     } catch {
-      setRoom((prev) => ({
-        ...prev,
-        roomFloorStyle: "custom",
-        roomFloorCustomUrl: clean,
-      }));
-      setRoomToast("Imagem aplicada no chão do quarto!");
+      setRoom((prev) => applyZoneFloorPatch(prev, { style: "custom", customUrl: clean }));
+      setRoomToast("Imagem aplicada no chão!");
     } finally {
       setFloorEnhancingHd(false);
     }
@@ -5710,12 +5788,8 @@ function RoomShelf3DInner({
     try {
       const res = await fileToArtJpeg(file, 1600);
       const hdUrl = await enhanceImageToHD(res.previewUrl, { targetMaxDim: 1600, sharpen: 0.5 });
-      setRoom((prev) => ({
-        ...prev,
-        roomFloorStyle: "custom",
-        roomFloorCustomUrl: hdUrl,
-      }));
-      setRoomToast("Foto aplicada no chão do quarto em HD!");
+      setRoom((prev) => applyZoneFloorPatch(prev, { style: "custom", customUrl: hdUrl }));
+      setRoomToast("Foto aplicada no chão em HD!");
     } catch {
       setFloorError("Não consegui ler essa imagem pro chão.");
     } finally {
@@ -6459,72 +6533,186 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* Controles rápidos topo direito (limpo e organizado dentro do Quarto 3D!) */}
-        {!inspectingItem && !inspectingFigure && !readingBook && (
-          <div className="absolute top-3 right-3 z-20 flex max-w-[75%] flex-wrap items-center justify-end gap-1.5">
-            {remotePeers.length > 0 && (
-              <span className="pointer-events-none inline-flex items-center gap-1 rounded-full bg-purple-600/80 px-2.5 py-1.5 text-[11px] font-extrabold text-white ring-1 ring-purple-300/50 backdrop-blur-sm">
-                <Users size={12} /> {remotePeers.length + 1}
-              </span>
-            )}
-            <span className="pointer-events-none hidden rounded-full bg-black/60 px-3 py-1.5 text-[11px] font-bold text-white/85 ring-1 ring-white/15 backdrop-blur-sm sm:inline-block">
-              {sceneItems.length} {sceneItems.length === 1 ? "jogo" : "jogos"}
-            </span>
-            {!readOnly && (
-              <>
-                {isUnlimited && (
+        {/* Controles rápidos topo direito (limpo e organizado dentro do Quarto 3D + botão expansível de Amigos abaixo de Sair!) */}
+        {!inspectingItem && !inspectingFigure && !readingBook && (() => {
+          const acceptedFriends = friends
+            .filter((f) => f.status === "accepted")
+            .sort((a, b) => {
+              const aOn = onlineUsers?.has(a.profile.userId) ? 1 : 0;
+              const bOn = onlineUsers?.has(b.profile.userId) ? 1 : 0;
+              return bOn - aOn;
+            });
+          const onlineCount = acceptedFriends.filter((f) => onlineUsers?.has(f.profile.userId)).length;
+          return (
+            <div className="absolute top-3 right-3 z-25 flex max-w-[75%] flex-col items-end gap-1.5">
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                {remotePeers.length > 0 && (
+                  <span className="pointer-events-none inline-flex items-center gap-1 rounded-full bg-purple-600/80 px-2.5 py-1.5 text-[11px] font-extrabold text-white ring-1 ring-purple-300/50 backdrop-blur-sm">
+                    <Users size={12} /> {remotePeers.length + 1}
+                  </span>
+                )}
+                {!readOnly && (
+                  <>
+                    {isUnlimited && (
+                      <button
+                        type="button"
+                        title="Abrir painel do Criador (Metas, Moedinhas & Loja)"
+                        onClick={() => setGoalsModalOpen(true)}
+                        className="inline-flex items-center gap-1 rounded-full bg-amber-400/25 px-2.5 py-1.5 text-[11px] font-extrabold text-[#fde68a] ring-1 ring-amber-400/55 backdrop-blur-sm hover:bg-amber-400/35"
+                      >
+                        <Crown size={13} />
+                        Criador
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      title="Iniciar tour guiado ao vivo mostrando onde clicar!"
+                      onClick={handleStartLiveTour}
+                      className="inline-flex items-center gap-1 rounded-full bg-emerald-500/25 px-2.5 py-1.5 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/40 backdrop-blur-sm hover:bg-emerald-500/35"
+                    >
+                      <HelpCircle size={13} /> Tutorial
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrawerTab("collection");
+                        setDrawerOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-2.5 py-1.5 text-[11px] font-extrabold text-[#141a38] shadow"
+                    >
+                      <Plus size={13} /> Minha Coleção
+                    </button>
+                  </>
+                )}
+                {readOnly && onGoToMyRoom && (
                   <button
                     type="button"
-                    title="Abrir painel do Criador (Metas, Moedinhas & Loja)"
-                    onClick={() => setGoalsModalOpen(true)}
-                    className="inline-flex items-center gap-1 rounded-full bg-amber-400/25 px-2.5 py-1.5 text-[11px] font-extrabold text-[#fde68a] ring-1 ring-amber-400/55 backdrop-blur-sm hover:bg-amber-400/35"
+                    title="Ir direto para o meu Quarto 3D sem sair da tela cheia"
+                    onClick={onGoToMyRoom}
+                    className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-2.5 py-1.5 text-[11px] font-extrabold text-[#141a38] shadow hover:brightness-105"
                   >
-                    <Crown size={13} />
-                    Criador
+                    <Home size={13} />
+                    <span>Meu quarto</span>
                   </button>
                 )}
                 <button
                   type="button"
-                  title="Iniciar tour guiado ao vivo mostrando onde clicar!"
-                  onClick={handleStartLiveTour}
-                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/25 px-2.5 py-1.5 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/40 backdrop-blur-sm hover:bg-emerald-500/35"
+                  title={isFullscreen ? "Sair da tela cheia (Esc)" : "Expandir Quarto 3D em tela cheia"}
+                  onClick={() => void handleToggleFullscreen()}
+                  className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1.5 text-[11px] font-bold text-white ring-1 ring-white/20 backdrop-blur-sm hover:bg-black/90"
                 >
-                  <HelpCircle size={13} /> Tutorial
+                  {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                  <span className="hidden sm:inline">{isFullscreen ? "Sair" : "Tela cheia"}</span>
                 </button>
+              </div>
+
+              {/* Botão discreto de Amigos abaixo de Sair -> expande lista com Online/Offline e visita direta! */}
+              <div className="relative flex flex-col items-end">
                 <button
                   type="button"
-                  onClick={() => {
-                    setDrawerTab("collection");
-                    setDrawerOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-2.5 py-1.5 text-[11px] font-extrabold text-[#141a38] shadow"
+                  title="Ver seus amigos (online/offline) e entrar no quarto deles!"
+                  onClick={() => setFriendsDrawerOpen((v) => !v)}
+                  className={`relative inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-extrabold shadow-lg ring-1 backdrop-blur-sm transition ${
+                    friendsDrawerOpen
+                      ? "bg-sky-400 text-[#061524] ring-sky-200"
+                      : "bg-black/70 text-white ring-white/20 hover:bg-black/90"
+                  }`}
                 >
-                  <Plus size={13} /> Minha Coleção
+                  <Users size={13} />
+                  {onlineCount > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-300">
+                      <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                      {onlineCount}
+                    </span>
+                  )}
                 </button>
-              </>
-            )}
-            {readOnly && onGoToMyRoom && (
-              <button
-                type="button"
-                title="Ir direto para o meu Quarto 3D sem sair da tela cheia"
-                onClick={onGoToMyRoom}
-                className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-2.5 py-1.5 text-[11px] font-extrabold text-[#141a38] shadow hover:brightness-105"
-              >
-                <Home size={13} />
-                <span>Meu quarto</span>
-              </button>
-            )}
-            <button
-              type="button"
-              title={isFullscreen ? "Sair da tela cheia (Esc)" : "Expandir Quarto 3D em tela cheia"}
-              onClick={() => void handleToggleFullscreen()}
-              className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1.5 text-[11px] font-bold text-white ring-1 ring-white/20 backdrop-blur-sm hover:bg-black/90"
-            >
-              {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-              <span className="hidden sm:inline">{isFullscreen ? "Sair" : "Tela cheia"}</span>
-            </button>
-          </div>
-        )}
+
+                {friendsDrawerOpen && (
+                  <div
+                    className="mt-1.5 w-64 max-h-80 overflow-y-auto rounded-2xl bg-[#12101e]/95 p-2.5 text-xs text-white shadow-2xl ring-1 ring-sky-400/40 backdrop-blur-md"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-1.5">
+                      <span className="font-extrabold text-sky-300">
+                        👥 Amigos ({acceptedFriends.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setFriendsDrawerOpen(false)}
+                        className="rounded-full p-0.5 text-white/60 hover:text-white"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                    {acceptedFriends.length === 0 ? (
+                      <p className="py-3 text-center text-[11px] text-white/55">
+                        Nenhum amigo adicionado ainda.
+                      </p>
+                    ) : (
+                      <ul className="space-y-1.5">
+                        {acceptedFriends.map((f) => {
+                          const peer = onlineUsers?.get(f.profile.userId);
+                          const isOnline = Boolean(peer);
+                          const inOwnRoom = peer?.status === "in_own_room";
+                          const isCurrent = roomOwnerUserId === f.profile.userId;
+                          return (
+                            <li
+                              key={f.friendshipId}
+                              className="flex items-center justify-between gap-2 rounded-xl bg-white/6 px-2 py-1.5 transition hover:bg-white/12"
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <div className="relative shrink-0">
+                                  <ProfileAvatar profile={f.profile} size="sm" />
+                                  <span
+                                    className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#12101e] ${
+                                      isOnline ? "bg-emerald-400" : "bg-slate-500"
+                                    }`}
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="truncate text-[11px] font-extrabold text-white">
+                                    {f.profile.displayName || f.profile.username}
+                                  </p>
+                                  <p className="truncate text-[10px] text-white/60">
+                                    {inOwnRoom
+                                      ? "🔔 No quarto dele"
+                                      : isOnline
+                                        ? "🟢 Online"
+                                        : "⚫ Offline"}
+                                  </p>
+                                </div>
+                              </div>
+                              {isCurrent ? (
+                                <span className="shrink-0 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[9.5px] font-bold text-emerald-200">
+                                  Aqui
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFriendsDrawerOpen(false);
+                                    onVisitFriendRoom?.(f.profile);
+                                  }}
+                                  className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-extrabold transition ${
+                                    inOwnRoom
+                                      ? "bg-[#ffb627] text-[#141a38] hover:brightness-110"
+                                      : "bg-sky-400/25 text-sky-200 ring-1 ring-sky-400/45 hover:bg-sky-400/40"
+                                  }`}
+                                >
+                                  {inOwnRoom ? "Campainha" : "Entrar"}
+                                </button>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Call 3D e Chat no canto inferior esquerdo! */}
         {!inspectingItem && !inspectingFigure && !readingBook && (
@@ -6576,113 +6764,158 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* Painel do Interruptor 3D de Luz (ao lado da porta): apenas luz ambiente do quarto e cor! */}
-        {!readOnly && lightSwitchOpen && !inspectingItem && (
-          <div
-            className="absolute top-14 right-3 z-35 w-72 space-y-3 rounded-2xl bg-[#120c09]/95 p-4 text-xs text-white shadow-2xl ring-1 ring-amber-400/35 backdrop-blur-md"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 font-extrabold text-[#fde68a]">
-                <Sun size={14} /> Interruptor do Quarto
-              </span>
-              <button
-                type="button"
-                onClick={() => setLightSwitchOpen(false)}
-                className="rounded-full p-1 text-white/60 hover:text-white"
-              >
-                <X size={14} />
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-white/75">Luz do quarto</span>
-              <button
-                type="button"
-                onClick={() => {
-                  if (room.roomBrightness > 0) {
-                    setLastOnBrightness(Math.max(25, room.roomBrightness));
-                    setRoom((r) => ({ ...r, roomBrightness: 0 }));
-                  } else {
-                    setRoom((r) => ({ ...r, roomBrightness: lastOnBrightness || 65 }));
-                  }
-                }}
-                className={`rounded-full px-3 py-1 text-[11px] font-extrabold transition ${
-                  room.roomBrightness > 0
-                    ? "bg-[#ffb627] text-[#141a38]"
-                    : "bg-white/12 text-white/75 hover:bg-white/20"
-                }`}
-              >
-                {room.roomBrightness > 0 ? "Ligada" : "Desligada"}
-              </button>
-            </div>
-
-            <label className="block space-y-1">
-              <div className="flex justify-between text-[11px] text-white/75">
-                <span>Luz ambiente do quarto</span>
-                <span className="font-extrabold text-[#ffd166]">{room.roomBrightness}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={room.roomBrightness}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (val > 0) setLastOnBrightness(val);
-                  setRoom((r) => ({ ...r, roomBrightness: val }));
-                }}
-                className="w-full cursor-pointer accent-[#ffb627]"
-              />
-            </label>
-
-            <div className="space-y-1.5 border-t border-white/10 pt-2.5">
+        {/* Painel do Interruptor 3D de Luz (100% independente para Quarto, Corredor ou Sala de Cinema!) */}
+        {!readOnly && lightSwitchOpen && !inspectingItem && (() => {
+          const zTitle =
+            lightSwitchZone === "corridor"
+              ? "Interruptor do Corredor"
+              : lightSwitchZone === "cinema"
+                ? "Interruptor do Cinema"
+                : "Interruptor do Quarto";
+          const curBright =
+            lightSwitchZone === "corridor"
+              ? (room.corridorBrightness ?? 70)
+              : lightSwitchZone === "cinema"
+                ? (room.cinemaBrightness ?? 60)
+                : room.roomBrightness;
+          const curColor =
+            lightSwitchZone === "corridor"
+              ? (room.corridorLightColor || "#ffcf88")
+              : lightSwitchZone === "cinema"
+                ? (room.cinemaLightColor || "#ffe1b5")
+                : (room.roomLightColor || "#fff4e0");
+          const setZoneLight = (patch: { bright?: number; color?: string }) => {
+            setRoom((r) => {
+              if (lightSwitchZone === "corridor") {
+                return {
+                  ...r,
+                  corridorBrightness: patch.bright ?? r.corridorBrightness ?? 70,
+                  corridorLightColor: patch.color ?? r.corridorLightColor ?? "#ffcf88",
+                };
+              }
+              if (lightSwitchZone === "cinema") {
+                return {
+                  ...r,
+                  cinemaBrightness: patch.bright ?? r.cinemaBrightness ?? 60,
+                  cinemaLightColor: patch.color ?? r.cinemaLightColor ?? "#ffe1b5",
+                };
+              }
+              return {
+                ...r,
+                roomBrightness: patch.bright ?? r.roomBrightness,
+                roomLightColor: patch.color ?? r.roomLightColor ?? "#fff4e0",
+              };
+            });
+          };
+          return (
+            <div
+              className="absolute top-14 right-3 z-35 w-72 space-y-3 rounded-2xl bg-[#120c09]/95 p-4 text-xs text-white shadow-2xl ring-1 ring-amber-400/35 backdrop-blur-md"
+              onClick={(e) => e.stopPropagation()}
+            >
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-white/75">Cor da luz do quarto</span>
-                <label className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/80 hover:bg-white/20">
-                  <span>Livre</span>
-                  <input
-                    type="color"
-                    value={room.roomLightColor || "#fff4e0"}
-                    onChange={(e) =>
-                      setRoom((r) => ({
-                        ...r,
-                        roomLightColor: e.target.value,
-                        roomBrightness: r.roomBrightness === 0 ? lastOnBrightness || 65 : r.roomBrightness,
-                      }))
-                    }
-                    className="h-3.5 w-3.5 cursor-pointer border-0 bg-transparent p-0"
-                  />
-                </label>
+                <span className="inline-flex items-center gap-1.5 font-extrabold text-[#fde68a]">
+                  <Sun size={14} /> {zTitle}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLightSwitchOpen(false)}
+                  className="rounded-full p-1 text-white/60 hover:text-white"
+                >
+                  <X size={14} />
+                </button>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {ROOM_LIGHT_COLORS.map((sw) => {
-                  const active =
-                    (room.roomLightColor || "#fff4e0").toLowerCase() === sw.color.toLowerCase();
-                  return (
-                    <button
-                      key={sw.color}
-                      type="button"
-                      title={sw.label}
-                      onClick={() =>
-                        setRoom((r) => ({
-                          ...r,
-                          roomLightColor: sw.color,
-                          roomBrightness:
-                            r.roomBrightness === 0 ? lastOnBrightness || 65 : r.roomBrightness,
-                        }))
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-white/75">
+                  {lightSwitchZone === "corridor"
+                    ? "Luz do corredor"
+                    : lightSwitchZone === "cinema"
+                      ? "Luz do cinema"
+                      : "Luz do quarto"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (curBright > 0) {
+                      setLastOnBrightness(Math.max(25, curBright));
+                      setZoneLight({ bright: 0 });
+                    } else {
+                      setZoneLight({ bright: lastOnBrightness || 65 });
+                    }
+                  }}
+                  className={`rounded-full px-3 py-1 text-[11px] font-extrabold transition ${
+                    curBright > 0
+                      ? "bg-[#ffb627] text-[#141a38]"
+                      : "bg-white/12 text-white/75 hover:bg-white/20"
+                  }`}
+                >
+                  {curBright > 0 ? "Ligada" : "Desligada"}
+                </button>
+              </div>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[11px] text-white/75">
+                  <span>Intensidade da luz</span>
+                  <span className="font-extrabold text-[#ffd166]">{curBright}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={curBright}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (val > 0) setLastOnBrightness(val);
+                    setZoneLight({ bright: val });
+                  }}
+                  className="w-full cursor-pointer accent-[#ffb627]"
+                />
+              </label>
+
+              <div className="space-y-1.5 border-t border-white/10 pt-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-white/75">Cor da iluminação</span>
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/80 hover:bg-white/20">
+                    <span>Livre</span>
+                    <input
+                      type="color"
+                      value={curColor}
+                      onChange={(e) =>
+                        setZoneLight({
+                          color: e.target.value,
+                          bright: curBright === 0 ? lastOnBrightness || 65 : curBright,
+                        })
                       }
-                      className={`h-6 w-6 rounded-full ring-1 ring-white/30 transition ${
-                        active ? "scale-115 ring-2 ring-white" : "opacity-80 hover:opacity-100"
-                      }`}
-                      style={{ backgroundColor: sw.color }}
+                      className="h-3.5 w-3.5 cursor-pointer border-0 bg-transparent p-0"
                     />
-                  );
-                })}
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {ROOM_LIGHT_COLORS.map((sw) => {
+                    const active = curColor.toLowerCase() === sw.color.toLowerCase();
+                    return (
+                      <button
+                        key={sw.color}
+                        type="button"
+                        title={sw.label}
+                        onClick={() =>
+                          setZoneLight({
+                            color: sw.color,
+                            bright: curBright === 0 ? lastOnBrightness || 65 : curBright,
+                          })
+                        }
+                        className={`h-6 w-6 rounded-full ring-1 ring-white/30 transition ${
+                          active ? "scale-115 ring-2 ring-white" : "opacity-80 hover:opacity-100"
+                        }`}
+                        style={{ backgroundColor: sw.color }}
+                      />
+                    );
+                  })}
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* ALERTA AO VIVO DE CAMPAINHA (amigo batendo na porta enquanto você está lá dentro!) */}
         {!readOnly && doorbellQueue.length > 0 && (
@@ -6791,12 +7024,20 @@ function RoomShelf3DInner({
                     <span className="text-[8px] font-black leading-[1.05]">Papel de parede</span>
                   </button>
 
-                  {/* 3. CONSTRUÇÃO (baixo) -> ícone de murinho (prateleira avulsa, estante livre e móveis!) */}
+                  {/* 3. CONSTRUÇÃO (baixo) -> no teto, por enquanto não faz nada (opções futuras!); nas paredes abre Construção! */}
                   <button
                     type="button"
-                    title="Construção: Prateleira avulsa, Nova Estante Livre e Móveis"
+                    title={
+                      wallRadialMenu.wall.startsWith("ceiling-")
+                        ? "Construção no teto (em breve!)"
+                        : "Construção: Prateleira avulsa, Nova Estante Livre e Móveis"
+                    }
                     onClick={() => {
                       const hit = wallRadialMenu;
+                      if (hit.wall.startsWith("ceiling-")) {
+                        // Por enquanto não faz nada no teto (reservado para futuras opções de teto!)
+                        return;
+                      }
                       setWallRadialMenu(null);
                       setConstructionOpen({ wall: hit.wall, u: hit.u, y: hit.y });
                     }}
@@ -7229,31 +7470,36 @@ function RoomShelf3DInner({
 
                   {floorTab === "presets" && (
                     <div className="grid grid-cols-2 gap-1.5">
-                      {ROOM_FLOOR_STYLES.map((fs) => (
-                        <button
-                          key={fs.key}
-                          type="button"
-                          onClick={() =>
-                            setRoom((prev) => ({
-                              ...prev,
-                              roomFloorStyle: fs.key,
-                            }))
-                          }
-                          className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
-                            (room.roomFloorStyle ?? "wood-dark") === fs.key
-                              ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
-                              : "bg-white/8 text-white/85 hover:bg-white/15"
-                          }`}
-                        >
-                          <span
-                            className="h-5 w-5 shrink-0 rounded-full ring-1 ring-white/30"
-                            style={{
-                              background: `linear-gradient(135deg, ${fs.swatch} 55%, ${fs.accent} 100%)`,
-                            }}
-                          />
-                          <span className="truncate">{fs.label}</span>
-                        </button>
-                      ))}
+                      {ROOM_FLOOR_STYLES.map((fs) => {
+                        const curFStyle =
+                          floorEditZone === "corridor"
+                            ? (room.corridorFloorStyle ?? "carpet-dark")
+                            : floorEditZone === "cinema"
+                              ? (room.cinemaFloorStyle ?? "carpet-dark")
+                              : (room.roomFloorStyle ?? "wood-dark");
+                        return (
+                          <button
+                            key={fs.key}
+                            type="button"
+                            onClick={() =>
+                              setRoom((prev) => applyZoneFloorPatch(prev, { style: fs.key }))
+                            }
+                            className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                              curFStyle === fs.key
+                                ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                                : "bg-white/8 text-white/85 hover:bg-white/15"
+                            }`}
+                          >
+                            <span
+                              className="h-5 w-5 shrink-0 rounded-full ring-1 ring-white/30"
+                              style={{
+                                background: `linear-gradient(135deg, ${fs.swatch} 55%, ${fs.accent} 100%)`,
+                              }}
+                            />
+                            <span className="truncate">{fs.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
 
@@ -7261,20 +7507,33 @@ function RoomShelf3DInner({
                     <div className="space-y-2.5">
                       <div className="grid grid-cols-6 gap-1.5">
                         {ROOM_WALL_SOLID_COLORS.map((c) => {
+                          const curFStyle =
+                            floorEditZone === "corridor"
+                              ? room.corridorFloorStyle
+                              : floorEditZone === "cinema"
+                                ? room.cinemaFloorStyle
+                                : room.roomFloorStyle;
+                          const curFCol =
+                            floorEditZone === "corridor"
+                              ? (room.corridorFloorColor ?? "#2a1420")
+                              : floorEditZone === "cinema"
+                                ? (room.cinemaFloorColor ?? "#190d14")
+                                : (room.roomFloorColor ?? "#2b1b11");
                           const active =
-                            room.roomFloorStyle === "solid-color" &&
-                            (room.roomFloorColor ?? "").toLowerCase() === c.hex.toLowerCase();
+                            curFStyle === "solid-color" &&
+                            curFCol.toLowerCase() === c.hex.toLowerCase();
                           return (
                             <button
                               key={c.hex}
                               type="button"
                               title={c.label}
                               onClick={() =>
-                                setRoom((prev) => ({
-                                  ...prev,
-                                  roomFloorStyle: "solid-color",
-                                  roomFloorColor: c.hex,
-                                }))
+                                setRoom((prev) =>
+                                  applyZoneFloorPatch(prev, {
+                                    style: "solid-color",
+                                    color: c.hex,
+                                  }),
+                                )
                               }
                               className={`h-9 w-full rounded-xl transition ${
                                 active
@@ -7290,13 +7549,20 @@ function RoomShelf3DInner({
                         <span className="text-white/85">Cor livre pro chão:</span>
                         <input
                           type="color"
-                          value={room.roomFloorColor ?? "#2b1b11"}
+                          value={
+                            floorEditZone === "corridor"
+                              ? (room.corridorFloorColor ?? "#2a1420")
+                              : floorEditZone === "cinema"
+                                ? (room.cinemaFloorColor ?? "#190d14")
+                                : (room.roomFloorColor ?? "#2b1b11")
+                          }
                           onChange={(e) =>
-                            setRoom((prev) => ({
-                              ...prev,
-                              roomFloorStyle: "solid-color",
-                              roomFloorColor: e.target.value,
-                            }))
+                            setRoom((prev) =>
+                              applyZoneFloorPatch(prev, {
+                                style: "solid-color",
+                                color: e.target.value,
+                              }),
+                            )
                           }
                           className="h-7 w-10 cursor-pointer rounded border border-white/25 bg-transparent"
                         />
@@ -7413,8 +7679,12 @@ function RoomShelf3DInner({
                 </div>
               ) : (
               <>
-              {/* Escopo: Só esta parede OU Todas as paredes do quarto (não altera o corredor!) */}
-              {wallStyleTargetWall && wallStyleTargetWall !== "door" && !wallStyleTargetWall.startsWith("corridor-") && (
+              {/* Escopo: Só esta parede OU Todas do quarto (não aparece em corredor, cinema ou teto!) */}
+              {wallStyleTargetWall &&
+                wallStyleTargetWall !== "door" &&
+                !wallStyleTargetWall.startsWith("corridor-") &&
+                !wallStyleTargetWall.startsWith("cinema-") &&
+                !wallStyleTargetWall.startsWith("ceiling-") && (
                 <div className="grid grid-cols-2 gap-1 rounded-2xl bg-black/30 p-1 ring-1 ring-white/10">
                   <button
                     type="button"
@@ -9482,12 +9752,12 @@ function RoomShelf3DInner({
                         figure: rest,
                       });
                       setRoomToast(
-                        "Clique na mesa do PC, prateleira, criado-mudo ou topo da estante pra mover o Action Figure!",
+                        "✋ Action Figure na sua mão! Ande livremente pelo quarto, corredor ou cinema (Q/E gira) e clique onde quiser apoiar!",
                       );
                     }}
                     className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-3 py-2 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/30"
                   >
-                    <Move size={13} /> Colocar em outro lugar
+                    <Hand size={13} /> Carregar pelo quarto
                   </button>
                 )}
                 {!readOnly && !isCreatorActionFigure(inspectingFigure) && (

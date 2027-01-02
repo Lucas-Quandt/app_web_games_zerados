@@ -3806,6 +3806,14 @@ export function App({
                     }
                   : undefined
               }
+              onVisitFriendRoom={(friendProf) => {
+                const peer = onlineUsers.get(friendProf.userId);
+                const isInsideOwn = peer?.status === "in_own_room";
+                // Regra: se o amigo estiver dentro do quarto dele, abre a porta pra tocar a campainha; se não estiver, entra direto!
+                setAutoEnterRoom(!isInsideOwn);
+                setVisitingProfile(friendProf);
+                setTab("quarto");
+              }}
               onSendFriendRequest={
                 visitingProfile
                   ? async () => {

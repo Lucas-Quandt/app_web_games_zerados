@@ -290,17 +290,58 @@ function createPlaqueTexture(text: string, accentHex: string): THREE.CanvasTextu
     ctx.fill();
   }
 
-  const label = (text || "FIGURE").toUpperCase().trim().slice(0, 20);
-  let fz = 56;
-  ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
-  while (ctx.measureText(label).width > 400 && fz > 24) {
-    fz -= 2;
-    ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
-  }
+  const label = (text || "FIGURE").toUpperCase().trim().slice(0, 64);
   ctx.fillStyle = "#fde68a";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(label, 256, 66);
+
+  const maxW = 418;
+  let fz = 54;
+  ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
+  while (ctx.measureText(label).width > maxW && fz > 22) {
+    fz -= 2;
+    ctx.font = `900 ${fz}px "Segoe UI", system-ui, sans-serif`;
+  }
+
+  if (ctx.measureText(label).width <= maxW) {
+    ctx.fillText(label, 256, 66, maxW);
+  } else {
+    // Se o nome for bem longo, quebra em 2 linhas equilibradas e ajusta a fonte pra sempre caber 100% nítido!
+    const words = label.split(/\s+/).filter(Boolean);
+    let line1 = label;
+    let line2 = "";
+    if (words.length >= 2) {
+      let bestSplit = 1;
+      let bestDiff = Infinity;
+      for (let i = 1; i < words.length; i++) {
+        const a = words.slice(0, i).join(" ");
+        const b = words.slice(i).join(" ");
+        const diff = Math.abs(a.length - b.length);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestSplit = i;
+        }
+      }
+      line1 = words.slice(0, bestSplit).join(" ");
+      line2 = words.slice(bestSplit).join(" ");
+    } else {
+      const mid = Math.ceil(label.length / 2);
+      line1 = label.slice(0, mid);
+      line2 = label.slice(mid);
+    }
+    let fz2 = 34;
+    ctx.font = `900 ${fz2}px "Segoe UI", system-ui, sans-serif`;
+    while (
+      (ctx.measureText(line1).width > maxW || ctx.measureText(line2).width > maxW) &&
+      fz2 > 14
+    ) {
+      fz2 -= 1;
+      ctx.font = `900 ${fz2}px "Segoe UI", system-ui, sans-serif`;
+    }
+    const gap = Math.max(16, fz2 * 0.62);
+    ctx.fillText(line1, 256, 64 - gap, maxW);
+    ctx.fillText(line2, 256, 66 + gap, maxW);
+  }
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
