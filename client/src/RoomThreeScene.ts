@@ -231,6 +231,7 @@ export interface RoomSceneCallbacks {
   onPosterResize?: (posterId: string, next: { customW: number; customH: number }) => void;
   onPcScreenClick?: () => void;
   onBedsidePhoneClick?: () => void;
+  onWindowClick?: (hit: { screenX: number; screenY: number }) => void;
   onCinemaScreenClick?: () => void;
   onSeatChange?: (seat: CinemaSeatSpec | null) => void;
   onZoneChange?: (zone: "bedroom" | "corridor" | "cinema") => void;
@@ -2583,6 +2584,16 @@ export class RoomThreeController {
   private pcClockCheckAccum = 0;
   private pcYoutubeOverlayEl: HTMLElement | null = null;
   private pcYoutubeActive = false;
+  private windowStreetViewOverlayEl: HTMLElement | null = null;
+  private windowStreetViewActive = false;
+  private windowOpenTarget = false;
+  private windowOpenAngle = 0;
+  private windowLeftPivot: THREE.Group | null = null;
+  private windowRightPivot: THREE.Group | null = null;
+  private windowBackMesh: THREE.Mesh | null = null;
+  private windowHitMesh: THREE.Mesh | null = null;
+  private windowHighlightMesh: THREE.LineSegments | null = null;
+  private windowMoonLight: THREE.PointLight | null = null;
 
   // Guarda-roupas customizável + Tapete fofinho movível + Celular 3D em pé no criado-mudo
   private wardrobeGroup!: THREE.Group;
@@ -3077,33 +3088,133 @@ export class RoomThreeController {
     bbRight.position.x = ROOM_HALF_W - 0.02;
     this.scene.add(bbRight);
 
-    // Janela noturna aconchegante na parede esquerda
+    // JANELA 3D ARTICULADA NA PAREDE ESQUERDA (abre as 2 folhas + mostra vista real da rua no Street View!)
     const winGroup = new THREE.Group();
     winGroup.position.set(-ROOM_HALF_W + 0.03, 1.62, 2.85);
     winGroup.rotation.y = Math.PI / 2;
-    const winFrame = new THREE.Mesh(
-      new THREE.BoxGeometry(1.72, 1.38, 0.07),
+
+    const winInnerW = 1.54;
+    const winInnerH = 1.2;
+    const winFrameThick = 0.09;
+    const winFrameDepth = 0.1;
+
+    // Moldura vazada (topo, peitoril projetado e laterais)
+    const wfTop = new THREE.Mesh(
+      new THREE.BoxGeometry(winInnerW + winFrameThick * 2, winFrameThick, winFrameDepth),
       this.woodMatH,
     );
-    winGroup.add(winFrame);
-    const winGlass = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.54, 1.2),
-      new THREE.MeshBasicMaterial({ color: 0x1e2c54 }),
+    wfTop.position.set(0, winInnerH / 2 + winFrameThick / 2, 0.01);
+    winGroup.add(wfTop);
+    const wfSill = new THREE.Mesh(
+      new THREE.BoxGeometry(winInnerW + winFrameThick * 2 + 0.08, winFrameThick + 0.01, winFrameDepth + 0.07),
+      this.woodMatH,
     );
-    winGlass.position.z = 0.038;
-    winGroup.add(winGlass);
-    // Cruz da moldura da janela
-    const barV = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.22, 0.05), this.woodMatV);
-    barV.position.z = 0.04;
-    winGroup.add(barV);
-    const barH = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.05, 0.05), this.woodMatH);
-    barH.position.z = 0.04;
-    winGroup.add(barH);
+    wfSill.position.set(0, -winInnerH / 2 - winFrameThick / 2, 0.04);
+    winGroup.add(wfSill);
+    for (const sx of [-1, 1]) {
+      const wfSide = new THREE.Mesh(
+        new THREE.BoxGeometry(winFrameThick, winInnerH, winFrameDepth),
+        this.woodMatV,
+      );
+      wfSide.position.set(sx * (winInnerW / 2 + winFrameThick / 2), 0, 0.01);
+      winGroup.add(wfSide);
+    }
+
+    // Fundo da janela (céu noturno quando sem Street View; referência 3D pra projeção da rua!)
+    const winBack = new THREE.Mesh(
+      new THREE.PlaneGeometry(winInnerW, winInnerH),
+      new THREE.MeshBasicMaterial({ color: 0x182548 }),
+    );
+    winBack.position.z = 0.012;
+    winGroup.add(winBack);
+    this.windowBackMesh = winBack;
+
+    // Duas folhas articuladas da janela (abrem pra dentro do quarto quando você clica em "Abrir janela"!)
+    const sashW = winInnerW / 2;
+    const sashGlassMat = new THREE.MeshStandardMaterial({
+      color: 0x8bb6ff,
+      roughness: 0.12,
+      metalness: 0.18,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+    });
+    const sashHandleMat = new THREE.MeshStandardMaterial({
+      color: 0xd9b15f,
+      roughness: 0.26,
+      metalness: 0.85,
+    });
+
+    const buildWindowSash = (side: -1 | 1): THREE.Group => {
+      const piv = new THREE.Group();
+      piv.position.set(side * (winInnerW / 2), 0, 0.045);
+      const dir = side < 0 ? 1 : -1;
+      const cx = dir * (sashW / 2);
+
+      // Vidro translúcido da folha
+      const pane = new THREE.Mesh(new THREE.PlaneGeometry(sashW - 0.06, winInnerH - 0.08), sashGlassMat);
+      pane.position.set(cx, 0, 0);
+      piv.add(pane);
+
+      // Contorno de madeira da folha + travessa horizontal central
+      const railTop = new THREE.Mesh(new THREE.BoxGeometry(sashW, 0.045, 0.032), this.woodMatH);
+      railTop.position.set(cx, winInnerH / 2 - 0.022, 0);
+      piv.add(railTop);
+      const railBot = new THREE.Mesh(new THREE.BoxGeometry(sashW, 0.045, 0.032), this.woodMatH);
+      railBot.position.set(cx, -winInnerH / 2 + 0.022, 0);
+      piv.add(railBot);
+      const railMid = new THREE.Mesh(new THREE.BoxGeometry(sashW - 0.05, 0.032, 0.026), this.woodMatH);
+      railMid.position.set(cx, 0, 0);
+      piv.add(railMid);
+      const stileOuter = new THREE.Mesh(new THREE.BoxGeometry(0.042, winInnerH, 0.032), this.woodMatV);
+      stileOuter.position.set(dir * 0.021, 0, 0);
+      piv.add(stileOuter);
+      const stileInner = new THREE.Mesh(new THREE.BoxGeometry(0.036, winInnerH, 0.032), this.woodMatV);
+      stileInner.position.set(dir * (sashW - 0.018), 0, 0);
+      piv.add(stileInner);
+
+      // Trava/puxador dourado no centro
+      const latch = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.085, 0.024), sashHandleMat);
+      latch.position.set(dir * (sashW - 0.036), -0.02, 0.024);
+      piv.add(latch);
+
+      winGroup.add(piv);
+      return piv;
+    };
+
+    this.windowLeftPivot = buildWindowSash(-1);
+    this.windowRightPivot = buildWindowSash(1);
+
+    // Destaque verde sutil ao passar o mouse na janela + hitbox clicável
+    const winHlGeo = new THREE.EdgesGeometry(
+      new THREE.BoxGeometry(winInnerW + winFrameThick * 2 + 0.03, winInnerH + winFrameThick * 2 + 0.03, 0.08),
+    );
+    this.windowHighlightMesh = new THREE.LineSegments(
+      winHlGeo,
+      new THREE.LineBasicMaterial({ color: 0x34d399 }),
+    );
+    this.windowHighlightMesh.position.set(0, 0, 0.04);
+    this.windowHighlightMesh.visible = false;
+    winGroup.add(this.windowHighlightMesh);
+
+    const winHitMat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.windowHitMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(winInnerW + winFrameThick * 2, winInnerH + winFrameThick * 2, 0.14),
+      winHitMat,
+    );
+    this.windowHitMesh.position.set(0, 0, 0.05);
+    winGroup.add(this.windowHitMesh);
+
     const moonLight = new THREE.PointLight(0x6c8cff, 0.65, 4.4, 1.6);
     moonLight.position.set(0, 0, 0.35);
     moonLight.userData.baseIntensity = 0.65;
     moonLight.visible = !this.isMobile || this.mobileTier === "high";
     winGroup.add(moonLight);
+    this.windowMoonLight = moonLight;
     this.accentLights.push(moonLight);
     this.scene.add(winGroup);
 
@@ -3905,6 +4016,7 @@ export class RoomThreeController {
     this.hoveredResizeTarget = null;
     if (this.bedsidePhone) this.bedsidePhone.highlightMesh.visible = false;
     if (this.goalsPlaque) this.goalsPlaque.highlightMesh.visible = false;
+    if (this.windowHighlightMesh) this.windowHighlightMesh.visible = false;
     this.callbacks.onEditableHover?.(null);
   }
 
@@ -3931,6 +4043,13 @@ export class RoomThreeController {
   }
 
   private updateEditableHighlight(clientX: number, clientY: number) {
+    // No modo Olho Mágico não destaca nem permite interagir com nenhum objeto dentro do quarto!
+    if (this.peepholeActive) {
+      this.clearEditableHighlights();
+      this.renderer.domElement.style.cursor = "grab";
+      return;
+    }
+
     const rect = this.renderer.domElement.getBoundingClientRect();
     const screenX = clientX - rect.left;
     const screenY = clientY - rect.top;
@@ -3944,6 +4063,7 @@ export class RoomThreeController {
     this.furnitureHighlightGroup.visible = false;
     if (this.bookcaseFrameHighlight) this.bookcaseFrameHighlight.visible = false;
     if (this.lightSwitchHighlight) this.lightSwitchHighlight.visible = false;
+    if (this.windowHighlightMesh) this.windowHighlightMesh.visible = false;
     if (this.cinemaComplex) {
       this.cinemaComplex.corridorSwitchHighlight.visible = false;
       this.cinemaComplex.cinemaSwitchHighlight.visible = false;
@@ -4168,6 +4288,26 @@ export class RoomThreeController {
         this.callbacks.onEditableHover?.({
           kind: "figure",
           label: "🏆 Metas & Moedinhas · Clique pra abrir a Loja · Arraste pra mover pra qualquer lugar!",
+          screenX,
+          screenY,
+        });
+        return;
+      }
+    }
+
+    // 0a-window. Janela 3D na parede esquerda (abrir/fechar janela + editar vista da rua no Street View!)
+    if (this.windowHitMesh && !this.isInCorridor()) {
+      const wHits = this.raycaster.intersectObject(this.windowHitMesh, false);
+      if (wHits.length > 0 && wHits[0]!.distance < 8.5) {
+        if (this.windowHighlightMesh) this.windowHighlightMesh.visible = true;
+        this.renderer.domElement.style.cursor = "pointer";
+        this.callbacks.onEditableHover?.({
+          kind: "wall",
+          label: this.readOnly
+            ? this.windowOpenTarget
+              ? "🪟 Janela aberta · Clique pra fechar ou ver a rua!"
+              : "🪟 Janela do quarto · Clique pra abrir e ver a vista lá fora!"
+            : "🪟 Janela do quarto · Clique pra abrir ou editar sua vista (Street View)!",
           screenX,
           screenY,
         });
@@ -6419,6 +6559,118 @@ export class RoomThreeController {
     }
   }
 
+  /** Abre ou fecha as 2 folhas articuladas da Janela 3D! */
+  public setWindowOpen(open: boolean) {
+    this.windowOpenTarget = open;
+    if (this.windowMoonLight) {
+      this.windowMoonLight.userData.baseIntensity = open ? 1.15 : 0.65;
+      this.windowMoonLight.color.setHex(open && this.windowStreetViewActive ? 0xfff5e0 : 0x6c8cff);
+      this.applyLightingLevels();
+    }
+  }
+
+  /** Registra o container HTML do Street View para projetar em perspectiva 3D real dentro do vão da Janela! */
+  public setWindowStreetViewOverlayElement(el: HTMLElement | null) {
+    this.windowStreetViewOverlayEl = el;
+    if (el) {
+      el.style.visibility = "hidden";
+      el.style.opacity = "0";
+    }
+  }
+
+  public setWindowStreetViewActive(active: boolean) {
+    this.windowStreetViewActive = active;
+    if (this.windowMoonLight) {
+      this.windowMoonLight.color.setHex(this.windowOpenTarget && active ? 0xfff5e0 : 0x6c8cff);
+    }
+    if (!active && this.windowStreetViewOverlayEl) {
+      this.windowStreetViewOverlayEl.style.visibility = "hidden";
+      this.windowStreetViewOverlayEl.style.opacity = "0";
+    }
+  }
+
+  private updateWindowStreetViewOverlay() {
+    const el = this.windowStreetViewOverlayEl;
+    if (!el || !this.windowStreetViewActive || !this.windowBackMesh) {
+      if (el) {
+        el.style.visibility = "hidden";
+        el.style.opacity = "0";
+      }
+      return;
+    }
+
+    // Só aparece quando estamos dentro do quarto (ou espiando pelo olho mágico!) e não estamos inspecionando objeto na mão
+    if (
+      (!this.peepholeActive && this.currentZone !== "bedroom") ||
+      this.inspectingUid ||
+      this.inspectingFigureId ||
+      this.readingGuideBook
+    ) {
+      el.style.visibility = "hidden";
+      el.style.opacity = "0";
+      return;
+    }
+
+    const vw = this.container.clientWidth || 1;
+    const vh = this.container.clientHeight || 1;
+    const mesh = this.windowBackMesh;
+    mesh.updateMatrixWorld(true);
+    const wm = mesh.matrixWorld;
+    const center = new THREE.Vector3(0, 0, 0).applyMatrix4(wm);
+    const normal = new THREE.Vector3(0, 0, 1).transformDirection(wm).normalize();
+    const toCam = this.camera.position.clone().sub(center);
+    if (toCam.length() > 14 || toCam.dot(normal) <= 0.08) {
+      el.style.visibility = "hidden";
+      el.style.opacity = "0";
+      return;
+    }
+
+    const hw = 1.54 / 2;
+    const hh = 1.2 / 2;
+    const localCorners = [
+      new THREE.Vector3(-hw, hh, 0.008),
+      new THREE.Vector3(hw, hh, 0.008),
+      new THREE.Vector3(-hw, -hh, 0.008),
+      new THREE.Vector3(hw, -hh, 0.008),
+    ];
+
+    const screenPts: Array<{ x: number; y: number }> = [];
+    for (const lc of localCorners) {
+      const worldPt = lc.applyMatrix4(wm);
+      const viewPt = worldPt.clone().applyMatrix4(this.camera.matrixWorldInverse);
+      if (viewPt.z >= -0.05) {
+        el.style.visibility = "hidden";
+        el.style.opacity = "0";
+        return;
+      }
+      const ndc = worldPt.project(this.camera);
+      screenPts.push({
+        x: (ndc.x * 0.5 + 0.5) * vw,
+        y: (-ndc.y * 0.5 + 0.5) * vh,
+      });
+    }
+
+    const baseW = 640;
+    const baseH = 500;
+    const mat = computeMatrix3dFromQuad(
+      baseW,
+      baseH,
+      screenPts[0]!,
+      screenPts[1]!,
+      screenPts[2]!,
+      screenPts[3]!,
+    );
+    if (!mat) {
+      el.style.visibility = "hidden";
+      el.style.opacity = "0";
+      return;
+    }
+
+    el.style.transform = mat;
+    el.style.visibility = "visible";
+    el.style.opacity = "1";
+  }
+
   public setPcYoutubeState(active: boolean) {
     this.pcYoutubeActive = active;
     if (!active && this.pcYoutubeOverlayEl) {
@@ -8606,6 +8858,9 @@ export class RoomThreeController {
   }
 
   private handleShortSceneClick(clientX: number, clientY: number) {
+    // No modo Olho Mágico é proibido clicar, pegar ou interagir com absolutamente nada dentro do quarto!
+    if (this.peepholeActive) return;
+
     this.raycaster.setFromCamera(this.pointer, this.camera);
 
     // 0. Action Figure 3D (Criador de Action Figure ou qualquer figure criado!)
@@ -8725,6 +8980,19 @@ export class RoomThreeController {
         }
         this.doorTargetOpen = !this.doorTargetOpen;
         this.doorAutoCloseTimer = this.doorTargetOpen ? 10 : 0;
+        return;
+      }
+    }
+
+    // 0a-window. Clique na Janela 3D do quarto -> abre menu com "Abrir janela" e "Editar sua vista"!
+    if (this.windowHitMesh && !this.isInCorridor()) {
+      const wHits = this.raycaster.intersectObject(this.windowHitMesh, false);
+      if (wHits.length > 0 && wHits[0]!.distance < 8.5) {
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        this.callbacks.onWindowClick?.({
+          screenX: clientX - rect.left,
+          screenY: clientY - rect.top,
+        });
         return;
       }
     }
@@ -8994,6 +9262,19 @@ export class RoomThreeController {
           moved: 0,
           button: e.button,
           mode: this.handMediaPulled ? "hand-media" : "hand-box",
+        };
+        return;
+      }
+
+      // No modo Olho Mágico, arrastar só move o olhar limitado da lente — NUNCA pega nem arrasta nada!
+      if (this.peepholeActive) {
+        this.camDrag = {
+          pointerId: e.pointerId,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          moved: 0,
+          button: e.button,
+          mode: "camera",
         };
         return;
       }
@@ -9471,7 +9752,7 @@ export class RoomThreeController {
       // Pinça com 2 dedos no celular -> aproxima / afasta na direção do olhar!
       if (e.pointerType === "touch" && this.activeTouches.has(e.pointerId)) {
         this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (this.activeTouches.size >= 2 && !this.inspectingUid) {
+        if (this.activeTouches.size >= 2 && !this.inspectingUid && !this.peepholeActive) {
           const pts = [...this.activeTouches.values()];
           const dist = Math.hypot(pts[0]!.x - pts[1]!.x, pts[0]!.y - pts[1]!.y);
           if (this.lastPinchDist != null) {
@@ -10508,6 +10789,10 @@ export class RoomThreeController {
     };
 
     const onWheel = (e: WheelEvent) => {
+      if (this.peepholeActive) {
+        e.preventDefault();
+        return;
+      }
       if (this.inspectingUid || this.inspectingFigureId || this.readingGuideBook) return;
       e.preventDefault();
       // Scroll caminha suavemente na direção que o jogador está olhando!
@@ -11362,9 +11647,18 @@ export class RoomThreeController {
       this.pendingStickerMesh.scale.setScalar(s);
     }
 
+    // Animação suave das 2 folhas articuladas da Janela 3D do quarto
+    if (this.windowLeftPivot && this.windowRightPivot) {
+      const targetWinAngle = this.windowOpenTarget ? 1.18 : 0;
+      this.windowOpenAngle += (targetWinAngle - this.windowOpenAngle) * (1 - Math.exp(-dt * 5.2));
+      this.windowLeftPivot.rotation.y = -this.windowOpenAngle;
+      this.windowRightPivot.rotation.y = this.windowOpenAngle;
+    }
+
     this.renderer.render(this.scene, this.camera);
     this.updatePcYoutubeOverlay();
     this.updateCinemaYoutubeOverlay();
+    this.updateWindowStreetViewOverlay();
   };
 
   public dispose() {

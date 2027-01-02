@@ -178,6 +178,7 @@ import {
   type RoomPlacement,
   type RoomState,
   type RoomWallId,
+  type RoomWindowView,
   type ShelfDivider,
   type ShelfLabel,
   type ShelfLabelStyle,
@@ -879,6 +880,87 @@ function RoomShelf3DInner({
   } | null>(null);
   const [pcYtSyncSeq, setPcYtSyncSeq] = useState(0);
   const pcYtLastBroadcastSeekAtRef = useRef(0);
+
+  // Janela 3D articulada do quarto + vista real da rua no Google Street View!
+  const windowStreetViewOverlayRef = useRef<HTMLDivElement | null>(null);
+  const [windowMenuPos, setWindowMenuPos] = useState<{ screenX: number; screenY: number } | null>(null);
+  const [windowEditorOpen, setWindowEditorOpen] = useState(false);
+  const [windowAddressInput, setWindowAddressInput] = useState("");
+  const [windowDraftView, setWindowDraftView] = useState<RoomWindowView | null>(null);
+  const [windowSearching, setWindowSearching] = useState(false);
+  const [windowSearchError, setWindowSearchError] = useState<string | null>(null);
+  const [visitorWindowOpenOverride, setVisitorWindowOpenOverride] = useState<boolean | null>(null);
+
+  const effectiveWindowOpen = readOnly
+    ? (visitorWindowOpenOverride ?? Boolean(room.windowOpen))
+    : Boolean(room.windowOpen);
+
+  function buildStreetViewEmbedUrl(view: RoomWindowView): string {
+    const lat = Number(view.lat.toFixed(6));
+    const lng = Number(view.lng.toFixed(6));
+    const heading = ((Math.round(view.heading) % 360) + 360) % 360;
+    const pitch = Math.max(-35, Math.min(35, Math.round(view.pitch || 0)));
+    return `https://maps.google.com/maps?q=&layer=c&cbll=${lat},${lng}&cbp=11,${heading},0,0,${pitch}&output=svembed`;
+  }
+
+  async function handleSearchWindowStreetView() {
+    const q = windowAddressInput.trim();
+    if (q.length < 3) {
+      setWindowSearchError("Digite um endereço mais completo (ex.: Rua, número, cidade).");
+      return;
+    }
+    setWindowSearching(true);
+    setWindowSearchError(null);
+    try {
+      const res = await fetch(`/api/geocode-street?q=${encodeURIComponent(q)}`);
+      if (res.ok) {
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          address?: string;
+          displayName?: string;
+          lat?: number;
+          lng?: number;
+          heading?: number;
+          pitch?: number;
+        };
+        if (data.ok && typeof data.lat === "number" && typeof data.lng === "number") {
+          setWindowDraftView({
+            address: data.address || q,
+            displayName: data.displayName || q,
+            lat: data.lat,
+            lng: data.lng,
+            heading: data.heading ?? 0,
+            pitch: data.pitch ?? 0,
+          });
+          return;
+        }
+        setWindowSearchError(data.error || "Não encontrei esse endereço. Tente incluir a cidade.");
+        return;
+      }
+      // Fallback client-side direto no Nominatim (caso rodando localmente sem /api)
+      const nomRes = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`,
+      );
+      const nomData = (await nomRes.json()) as Array<{ lat?: string; lon?: string; display_name?: string }>;
+      if (Array.isArray(nomData) && nomData[0]?.lat && nomData[0]?.lon) {
+        setWindowDraftView({
+          address: q,
+          displayName: nomData[0].display_name || q,
+          lat: Number(nomData[0].lat),
+          lng: Number(nomData[0].lon),
+          heading: 0,
+          pitch: 0,
+        });
+        return;
+      }
+      setWindowSearchError("Não encontrei esse endereço. Tente colocar rua, número e cidade!");
+    } catch {
+      setWindowSearchError("Erro ao buscar o endereço agora. Tente novamente!");
+    } finally {
+      setWindowSearching(false);
+    }
+  }
 
   function getLivePcYoutubeTime(): number {
     const c = pcYtClockRef.current;
@@ -2140,6 +2222,19 @@ function RoomShelf3DInner({
         },
         onPeepholeChange: (active) => {
           setPeepholeOpen(active);
+          if (active) {
+            setWindowMenuPos(null);
+          }
+        },
+        onWindowClick: ({ screenX, screenY }) => {
+          setHoverInfo(null);
+          setWallRadialMenu(null);
+          setLightSwitchOpen(false);
+          setShelfDialog(null);
+          setBookcaseDialog(null);
+          setPosterDialog(null);
+          setFigureDialog(null);
+          setWindowMenuPos({ screenX, screenY });
         },
         onLockedCinemaDoorClick: () => {
           setRoomToast("🔒 A Sala de Cinema está trancada para visitantes do corredor!");
@@ -2631,6 +2726,15 @@ function RoomShelf3DInner({
     controllerRef.current?.setPcYoutubeOverlayElement(pcYoutubeOverlayRef.current);
     controllerRef.current?.setPcYoutubeState(Boolean(activePcYoutubeId));
   }, [activePcYoutubeId]);
+
+  useEffect(() => {
+    controllerRef.current?.setWindowStreetViewOverlayElement(windowStreetViewOverlayRef.current);
+    controllerRef.current?.setWindowStreetViewActive(Boolean(room.windowView));
+  }, [room.windowView]);
+
+  useEffect(() => {
+    controllerRef.current?.setWindowOpen(effectiveWindowOpen);
+  }, [effectiveWindowOpen]);
 
   useEffect(() => {
     if (!activePcYoutubeId) return;
@@ -6309,6 +6413,64 @@ function RoomShelf3DInner({
                 }, 450);
               }}
             />
+          )}
+        </div>
+
+        {/* PROJEÇÃO 3D REAL DO STREET VIEW DENTRO DO VÃO DA JANELA DO QUARTO (olhando da sua casa pra rua!) */}
+        <div
+          ref={windowStreetViewOverlayRef}
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            width: 640,
+            height: 500,
+            transformOrigin: "0 0",
+            visibility: "hidden",
+            opacity: 0,
+            zIndex: 11,
+            pointerEvents: "none",
+            overflow: "hidden",
+            borderRadius: 2,
+            backgroundColor: "#14203c",
+          }}
+        >
+          {room.windowView && (
+            <>
+              <iframe
+                key={`${room.windowView.lat},${room.windowView.lng},${room.windowView.heading},${room.windowView.pitch}`}
+                src={buildStreetViewEmbedUrl(room.windowView)}
+                title={`Vista da janela: ${room.windowView.displayName || room.windowView.address}`}
+                loading="lazy"
+                referrerPolicy="no-referrer-when-downgrade"
+                className="pointer-events-none h-full w-full border-0 transition-all duration-500"
+                style={{
+                  transform: "scale(1.24)",
+                  filter: effectiveWindowOpen
+                    ? "brightness(1.04) contrast(1.04)"
+                    : "brightness(0.62) saturate(0.8) blur(1.2px)",
+                }}
+              />
+              {/* Folhas de vidro + travessas quando a janela está fechada (deslizam pra fora ao abrir a janela!) */}
+              <div
+                aria-hidden
+                className="pointer-events-none absolute inset-y-0 left-0 w-1/2 border-r-[8px] border-[#3d2415] bg-sky-200/12 transition-transform duration-500 ease-out"
+                style={{
+                  transform: effectiveWindowOpen ? "translateX(-105%)" : "translateX(0%)",
+                }}
+              >
+                <div className="absolute inset-x-0 top-1/2 h-2 -translate-y-1/2 bg-[#3d2415]/90" />
+              </div>
+              <div
+                aria-hidden
+                className="pointer-events-none absolute inset-y-0 right-0 w-1/2 border-l-[8px] border-[#3d2415] bg-sky-200/12 transition-transform duration-500 ease-out"
+                style={{
+                  transform: effectiveWindowOpen ? "translateX(105%)" : "translateX(0%)",
+                }}
+              >
+                <div className="absolute inset-x-0 top-1/2 h-2 -translate-y-1/2 bg-[#3d2415]/90" />
+              </div>
+            </>
           )}
         </div>
 
@@ -12429,6 +12591,265 @@ function RoomShelf3DInner({
           );
         })()}
 
+        {/* PEQUENO MENU FLUTUANTE AO CLICAR NA JANELA 3D DO QUARTO (Abrir/Fechar janela + Editar sua vista!) */}
+        {windowMenuPos && !windowEditorOpen && !inspectingItem && !inspectingFigure && !peepholeOpen && (
+          <div
+            className="absolute inset-0 z-40"
+            onClick={() => setWindowMenuPos(null)}
+          >
+            <div
+              className="absolute w-60 space-y-2 rounded-2xl border border-amber-300/35 bg-[#111524]/95 p-3 text-white shadow-2xl backdrop-blur-md"
+              style={{
+                left: Math.max(16, Math.min(windowMenuPos.screenX - 110, (viewportRef.current?.clientWidth ?? 800) - 260)),
+                top: Math.max(16, Math.min(windowMenuPos.screenY - 24, (viewportRef.current?.clientHeight ?? 580) - 180)),
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
+                <span className="text-xs font-extrabold text-amber-300">🪟 Janela do Quarto</span>
+                <button
+                  type="button"
+                  onClick={() => setWindowMenuPos(null)}
+                  className="rounded-full bg-white/10 p-0.5 text-white/70 hover:text-white"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const nextOpen = !effectiveWindowOpen;
+                  if (readOnly) {
+                    setVisitorWindowOpenOverride(nextOpen);
+                  } else {
+                    setRoom((prev) => ({ ...prev, windowOpen: nextOpen }));
+                  }
+                  setWindowMenuPos(null);
+                  setRoomToast(
+                    nextOpen
+                      ? room.windowView
+                        ? `🪟 Janela aberta! Vendo a rua de ${room.windowView.address || room.windowView.displayName}`
+                        : "🪟 Janela aberta! Clique nela e escolha “Editar sua vista” pra colocar sua rua no Street View!"
+                      : "🪟 Janela fechada!",
+                  );
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-500/20 px-3 py-2 text-xs font-extrabold text-sky-200 ring-1 ring-sky-400/45 transition hover:bg-sky-500/35"
+              >
+                {effectiveWindowOpen ? "🪟 Fechar janela" : "🪟 Abrir janela"}
+              </button>
+
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWindowAddressInput(room.windowView?.address ?? "");
+                    setWindowDraftView(room.windowView ?? null);
+                    setWindowSearchError(null);
+                    setWindowMenuPos(null);
+                    setWindowEditorOpen(true);
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#ffb627] px-3 py-2 text-xs font-extrabold text-[#141a38] shadow transition hover:brightness-105"
+                >
+                  <Globe size={14} /> Editar sua vista
+                </button>
+              )}
+
+              {room.windowView && (
+                <p className="truncate pt-0.5 text-center text-[10px] text-white/60">
+                  📍 {room.windowView.address || room.windowView.displayName}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* MODAL: EDITAR SUA VISTA DA JANELA (ENDEREÇO -> GOOGLE STREET VIEW OLHANDO DA SUA CASA PRA RUA!) */}
+        {!readOnly && windowEditorOpen && (
+          <div
+            className="absolute inset-0 z-45 flex items-center justify-center bg-black/55 p-3 backdrop-blur-[2px]"
+            onClick={() => setWindowEditorOpen(false)}
+          >
+            <div
+              className="w-full max-w-lg space-y-3 rounded-3xl border border-amber-300/30 bg-[#121626]/98 p-4 text-white shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                <div>
+                  <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-sm font-extrabold text-amber-300">
+                    <Globe size={16} /> Editar vista da janela (Street View)
+                  </h3>
+                  <p className="text-[11px] text-white/65">
+                    Digite o endereço da sua casa ou rua: a janela aponta de dentro pra fora olhando pra rua!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWindowEditorOpen(false)}
+                  className="rounded-full bg-white/10 p-1 text-white/70 hover:text-white"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={windowAddressInput}
+                  onChange={(e) => setWindowAddressInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleSearchWindowStreetView();
+                  }}
+                  placeholder="Ex.: Rua das Flores, 120, Curitiba - PR"
+                  className="flex-1 rounded-xl border border-white/15 bg-black/45 px-3 py-2 text-xs text-white placeholder:text-white/40 focus:border-amber-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={windowSearching}
+                  onClick={() => void handleSearchWindowStreetView()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#ffb627] px-3.5 py-2 text-xs font-extrabold text-[#141a38] shadow hover:brightness-105 disabled:opacity-60"
+                >
+                  <Search size={14} />
+                  {windowSearching ? "Buscando..." : "Buscar rua"}
+                </button>
+              </div>
+
+              {windowSearchError && (
+                <p className="rounded-xl bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-200 ring-1 ring-rose-400/35">
+                  {windowSearchError}
+                </p>
+              )}
+
+              {windowDraftView ? (
+                <div className="space-y-2.5">
+                  <div className="relative aspect-[16/10] w-full overflow-hidden rounded-2xl border-2 border-amber-400/35 bg-black shadow-inner">
+                    <iframe
+                      key={`preview-${windowDraftView.lat},${windowDraftView.lng},${windowDraftView.heading},${windowDraftView.pitch}`}
+                      src={buildStreetViewEmbedUrl(windowDraftView)}
+                      title="Prévia da vista da janela no Street View"
+                      referrerPolicy="no-referrer-when-downgrade"
+                      className="h-full w-full border-0"
+                      style={{ transform: "scale(1.14)" }}
+                    />
+                    <div className="pointer-events-none absolute right-2 bottom-2 rounded-full bg-black/75 px-2.5 py-1 text-[10px] font-bold text-amber-200">
+                      🧭 {windowDraftView.heading}° · Olhando pra rua
+                    </div>
+                  </div>
+
+                  <p className="truncate text-[11px] text-white/70">
+                    📍 {windowDraftView.displayName}
+                  </p>
+
+                  {/* Ajuste fino caso a casa esteja do outro lado da calçada ou numa esquina */}
+                  <div className="space-y-2 rounded-2xl bg-black/35 p-2.5 ring-1 ring-white/10">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-[11px] font-bold text-white/80">
+                        Ajustar direção da janela (pra não ver sua casa):
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWindowDraftView((v) =>
+                              v ? { ...v, heading: (v.heading - 20 + 360) % 360 } : v,
+                            )
+                          }
+                          className="rounded-lg bg-white/10 px-2 py-1 text-[10.5px] font-bold hover:bg-white/20"
+                        >
+                          ◀ -20°
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWindowDraftView((v) =>
+                              v ? { ...v, heading: (v.heading + 180) % 360 } : v,
+                            )
+                          }
+                          className="rounded-lg bg-amber-400/20 px-2 py-1 text-[10.5px] font-extrabold text-amber-200 ring-1 ring-amber-400/40 hover:bg-amber-400/30"
+                        >
+                          ↻ Virar pro outro lado
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWindowDraftView((v) =>
+                              v ? { ...v, heading: (v.heading + 20) % 360 } : v,
+                            )
+                          }
+                          className="rounded-lg bg-white/10 px-2 py-1 text-[10.5px] font-bold hover:bg-white/20"
+                        >
+                          +20° ▶
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={359}
+                      value={windowDraftView.heading}
+                      onChange={(e) => {
+                        const h = Number(e.target.value);
+                        setWindowDraftView((v) => (v ? { ...v, heading: h } : v));
+                      }}
+                      className="w-full accent-amber-400"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-dashed border-white/15 bg-black/25 px-4 py-6 text-center text-xs text-white/60">
+                  Coloque seu endereço acima e clique em <strong>Buscar rua</strong> — o sistema calcula automaticamente o ângulo olhando de dentro da sua casa pra rua no Google Street View!
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                {room.windowView ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoom((prev) => ({ ...prev, windowView: null, windowOpen: false }));
+                      setWindowDraftView(null);
+                      setWindowEditorOpen(false);
+                      setRoomToast("🌙 Janela voltou pro céu noturno padrão!");
+                    }}
+                    className="rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white/80 hover:bg-white/20"
+                  >
+                    🌙 Céu noturno padrão
+                  </button>
+                ) : (
+                  <span />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setWindowEditorOpen(false)}
+                    className="rounded-xl bg-white/10 px-3.5 py-2 text-xs font-bold text-white/80 hover:bg-white/20"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!windowDraftView}
+                    onClick={() => {
+                      if (!windowDraftView) return;
+                      setRoom((prev) => ({
+                        ...prev,
+                        windowView: windowDraftView,
+                        windowOpen: true,
+                      }));
+                      setWindowEditorOpen(false);
+                      setRoomToast("🪟 Vista da rua salva e janela aberta!");
+                    }}
+                    className="rounded-xl bg-emerald-400 px-4 py-2 text-xs font-extrabold text-[#0b1713] shadow hover:brightness-105 disabled:opacity-45"
+                  >
+                    ✅ Salvar vista e abrir janela
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* EFEITO VISUAL DO OLHO MÁGICO DA PORTA (100% preto sólido fora do círculo amarelo + lente óptica interna!) */}
         {peepholeOpen && (
           <div className="pointer-events-none absolute inset-0 z-45 overflow-hidden">
@@ -12451,7 +12872,7 @@ function RoomShelf3DInner({
               onClick={() => controllerRef.current?.setPeepholeMode(false)}
               className="pointer-events-auto absolute bottom-6 left-1/2 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-white px-5 py-2.5 text-xs font-extrabold text-[#141a38] shadow-2xl hover:bg-amber-200"
             >
-              <X size={14} /> Sair do olho mágico (Esc)
+              <X size={14} /> Sair do olho mágico
             </button>
           </div>
         )}

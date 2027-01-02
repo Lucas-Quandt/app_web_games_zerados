@@ -969,6 +969,15 @@ export const STICKER_PRESETS: Array<{ key: string; label: string; emoji: string;
 
 export type MobileQualityMode = "auto" | "low" | "medium" | "high";
 
+export interface RoomWindowView {
+  address: string;
+  displayName: string;
+  lat: number;
+  lng: number;
+  heading: number;
+  pitch: number;
+}
+
 export interface RoomState {
   placements: RoomPlacement[];
   wishlist: WishlistGame[];
@@ -1052,6 +1061,9 @@ export interface RoomState {
   pcYoutubeVolume?: number;
   /** Música tocando no celular em pé ao lado do abajur no criado-mudo (Spotify / Deezer)! */
   bedsideMusic?: BedsideMusicState | null;
+  /** Janela 3D do quarto: aberta/fechada + vista real da rua no Street View olhando de dentro da casa pra fora! */
+  windowOpen?: boolean;
+  windowView?: RoomWindowView | null;
   /** IDs de itens da coleção que o usuário tirou do Quarto 3D (continuam nas grades, não voltam sozinhos pra mesa!). */
   dismissedGameIds?: number[];
   /** Flag indicando que o quarto já passou pela primeira sincronização de empilhamento automático na mesa do PC. */
@@ -1418,6 +1430,29 @@ export function normalizeRoomState(
                 typeof parsed.bedsideMusic.updatedAt === "number"
                   ? parsed.bedsideMusic.updatedAt
                   : undefined,
+            }
+          : null,
+      windowOpen: Boolean(parsed.windowOpen),
+      windowView:
+        parsed.windowView &&
+        typeof parsed.windowView.lat === "number" &&
+        Number.isFinite(parsed.windowView.lat) &&
+        typeof parsed.windowView.lng === "number" &&
+        Number.isFinite(parsed.windowView.lng)
+          ? {
+              address: typeof parsed.windowView.address === "string" ? parsed.windowView.address : "",
+              displayName:
+                typeof parsed.windowView.displayName === "string" ? parsed.windowView.displayName : "",
+              lat: parsed.windowView.lat,
+              lng: parsed.windowView.lng,
+              heading:
+                typeof parsed.windowView.heading === "number" && Number.isFinite(parsed.windowView.heading)
+                  ? ((Math.round(parsed.windowView.heading) % 360) + 360) % 360
+                  : 0,
+              pitch:
+                typeof parsed.windowView.pitch === "number" && Number.isFinite(parsed.windowView.pitch)
+                  ? Math.max(-35, Math.min(35, Math.round(parsed.windowView.pitch)))
+                  : 0,
             }
           : null,
       mobileQuality: localMobileQuality ?? parsedQuality,
