@@ -38,7 +38,6 @@ import {
   Mic,
   MicOff,
   Minimize2,
-  Minus,
   Monitor,
   Move,
   Music,
@@ -59,7 +58,6 @@ import {
   Sun,
   Trash2,
   Type,
-  UserPlus,
   Users,
   Volume2,
   VolumeX,
@@ -170,7 +168,6 @@ import {
   type MovableFurnitureId,
   type MusicProvider,
   type PosterSizeKey,
-  type RoomLedKey,
   type RoomPlacement,
   type RoomState,
   type RoomWallId,
@@ -211,13 +208,30 @@ interface PendingNewItem {
 }
 
 interface ShelfDialogState {
-  tab: "label" | "divider" | "bookcase" | "new-bookcase" | "stickers";
+  tab: "label" | "divider" | "stickers";
   bookcase: number;
   shelf: number;
   x: number;
   editingLabelId?: string;
   editingDividerId?: string;
 }
+
+interface BookcaseDialogState {
+  bookcaseId: number;
+  tab: "edit" | "new";
+}
+
+const ROOM_LIGHT_COLORS: Array<{ label: string; color: string }> = [
+  { label: "Branco quente", color: "#fff4e0" },
+  { label: "Branco puro", color: "#ffffff" },
+  { label: "Branco frio", color: "#dbeafe" },
+  { label: "Âmbar suave", color: "#ffd180" },
+  { label: "Roxo gamer", color: "#c084fc" },
+  { label: "Azul cyber", color: "#60a5fa" },
+  { label: "Rosa neon", color: "#f472b6" },
+  { label: "Verde neon", color: "#6ee7b7" },
+  { label: "Vermelho cinema", color: "#f87171" },
+];
 
 interface PosterDialogState {
   wall: RoomWallId;
@@ -390,7 +404,6 @@ function RoomShelf3DInner({
   onGiftsChanged,
   onClothingGiftsChanged,
   onProfileUpdated,
-  onOpenInviteFriends,
   onExitVisit,
   fullscreenHostRef,
   onGoToMyRoom,
@@ -612,7 +625,8 @@ function RoomShelf3DInner({
   const [isFullscreen, setIsFullscreen] = useState(() =>
     Boolean(typeof document !== "undefined" && document.fullscreenElement),
   );
-  const [fsLightingOpen, setFsLightingOpen] = useState(false);
+  const [lightSwitchOpen, setLightSwitchOpen] = useState(false);
+  const [lastOnBrightness, setLastOnBrightness] = useState(65);
   const [isTouchMobile, setIsTouchMobile] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     const coarse = window.matchMedia?.("(pointer: coarse)")?.matches ?? false;
@@ -622,7 +636,7 @@ function RoomShelf3DInner({
     typeof window !== "undefined" ? window.innerHeight > window.innerWidth : false,
   );
   const [rotateHintDismissed, setRotateHintDismissed] = useState(false);
-  const [liveMobileTier, setLiveMobileTier] = useState<"low" | "medium" | "high">("medium");
+  const [, setLiveMobileTier] = useState<"low" | "medium" | "high">("medium");
   const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const joyOriginRef = useRef<{ pointerId: number; cx: number; cy: number } | null>(null);
   const [lookJoyKnob, setLookJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -648,12 +662,13 @@ function RoomShelf3DInner({
   } | null>(null);
   const [furnitureCollisionMsg, setFurnitureCollisionMsg] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
-  const [activeBookcase, setActiveBookcase] = useState<number>(0);
-  const [activeFocus, setActiveFocus] = useState<"all" | number>("all");
+  const [, setActiveBookcase] = useState<number>(0);
   const [hoverInfo, setHoverInfo] = useState<RoomHoverInfo | null>(null);
 
-  // Diálogo interativo ao clicar na prateleira (escrever, divisória, esticar estante, estilo ou nova estante!)
+  // Diálogo interativo ao clicar na prateleira (escrever, divisória, adesivos!)
   const [shelfDialog, setShelfDialog] = useState<ShelfDialogState | null>(null);
+  // Diálogo interativo ao clicar na estrutura da estante (LED, brilho, cor, esticar/estilo e nova estante!)
+  const [bookcaseDialog, setBookcaseDialog] = useState<BookcaseDialogState | null>(null);
   const [labelTextInput, setLabelTextInput] = useState("");
   const [labelStyleInput, setLabelStyleInput] = useState<ShelfLabelStyle>("gold");
   const [labelAlign, setLabelAlign] = useState<"click" | "left" | "center" | "right">("click");
@@ -1798,6 +1813,8 @@ function RoomShelf3DInner({
         onShelfClick: ({ bookcase, shelf, x, surface }) => {
           setHoverInfo(null);
           setPosterDialog(null);
+          setBookcaseDialog(null);
+          setLightSwitchOpen(false);
           setLabelTextInput("");
           setLabelStyleInput("gold");
           setLabelAlign("click");
@@ -1808,6 +1825,23 @@ function RoomShelf3DInner({
             shelf,
             x,
           });
+        },
+        onBookcaseClick: (bookcaseId) => {
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setPosterDialog(null);
+          setFigureDialog(null);
+          setLightSwitchOpen(false);
+          setActiveBookcase(bookcaseId);
+          setBookcaseDialog({ bookcaseId, tab: "edit" });
+        },
+        onLightSwitchClick: () => {
+          setHoverInfo(null);
+          setShelfDialog(null);
+          setBookcaseDialog(null);
+          setPosterDialog(null);
+          setFigureDialog(null);
+          setLightSwitchOpen((v) => !v);
         },
         onLabelClick: (labelId) => {
           const found = roomRef.current.shelfLabels.find((l) => l.id === labelId);
@@ -2632,6 +2666,8 @@ function RoomShelf3DInner({
         inspectingFigureId ||
         readingBook ||
         shelfDialog ||
+        bookcaseDialog ||
+        lightSwitchOpen ||
         posterDialog ||
         pcDialogOpen ||
         phoneDialogOpen ||
@@ -2650,6 +2686,8 @@ function RoomShelf3DInner({
     inspectingFigureId,
     readingBook,
     shelfDialog,
+    bookcaseDialog,
+    lightSwitchOpen,
     posterDialog,
     pcDialogOpen,
     phoneDialogOpen,
@@ -2710,8 +2748,12 @@ function RoomShelf3DInner({
   }, [room.led, room.ledOn]);
 
   useEffect(() => {
-    controllerRef.current?.setRoomLighting(room.roomBrightness, room.ledBrightness);
-  }, [room.roomBrightness, room.ledBrightness]);
+    controllerRef.current?.setRoomLighting(
+      room.roomBrightness,
+      room.ledBrightness,
+      room.roomLightColor ?? "#fff4e0",
+    );
+  }, [room.roomBrightness, room.ledBrightness, room.roomLightColor]);
 
   // Sincroniza plaquinhas, divisórias e pôsteres 3D
   useEffect(() => {
@@ -3695,7 +3737,12 @@ function RoomShelf3DInner({
 
   function handleUpdateBookcase(
     bookcaseId: number,
-    patch: Partial<Pick<BookcaseUnit, "width" | "shelfCount" | "style" | "rotY" | "customColor" | "ledColor">>,
+    patch: Partial<
+      Pick<
+        BookcaseUnit,
+        "width" | "shelfCount" | "style" | "rotY" | "customColor" | "ledColor" | "ledOn" | "ledBrightness"
+      >
+    >,
   ) {
     const curr = room.bookcases.find((b) => b.id === bookcaseId);
     if (!curr) return;
@@ -3743,6 +3790,7 @@ function RoomShelf3DInner({
       return;
     }
     setShelfDialog(null);
+    setBookcaseDialog(null);
     setPosterDialog(null);
     setFigureDialog(null);
     setPendingNew(null);
@@ -3763,6 +3811,7 @@ function RoomShelf3DInner({
     const bc = room.bookcases.find((b) => b.id === bookcaseId);
     if (!bc) return;
     setShelfDialog(null);
+    setBookcaseDialog(null);
     setPlacingBookcase({
       mode: "move",
       movingId: bc.id,
@@ -3795,6 +3844,7 @@ function RoomShelf3DInner({
       };
     });
     setShelfDialog(null);
+    setBookcaseDialog(null);
     setActiveBookcase(room.bookcases[0]?.id ?? 0);
     setRoomToast("Estante removida do quarto.");
   }
@@ -3821,32 +3871,6 @@ function RoomShelf3DInner({
   useEffect(() => {
     controllerRef.current?.setInspection(inspectingUid);
   }, [inspectingUid]);
-
-  function handleChangeShelfCount(delta: number) {
-    const currBc =
-      room.bookcases.find((b) => b.id === activeBookcase) ?? room.bookcases[0];
-    if (!currBc) return;
-    const next = Math.max(MIN_SHELF_COUNT, Math.min(MAX_SHELF_COUNT, currBc.shelfCount + delta));
-    if (next === currBc.shelfCount) return;
-    handleUpdateBookcase(currBc.id, { shelfCount: next });
-    if (typeof activeFocus === "number" && activeFocus >= next) {
-      setActiveFocus("all");
-    }
-    setRoomToast(
-      delta > 0
-        ? `Prateleira P${next} adicionada na ${getBookcaseLabel(currBc.id, room.bookcases)}!`
-        : `${getBookcaseLabel(currBc.id, room.bookcases)} ajustada para ${next} prateleiras.`,
-    );
-  }
-
-  function handleChangeBookcaseCount(delta: number) {
-    if (delta > 0) {
-      handleStartNewBookcasePlacement();
-      return;
-    }
-    const lastBc = room.bookcases[room.bookcases.length - 1];
-    if (lastBc) handleRemoveBookcaseById(lastBc.id);
-  }
 
   function handleToggleHandCase() {
     const next = !handCaseOpen;
@@ -3899,6 +3923,7 @@ function RoomShelf3DInner({
     setInspectingFigureId(null);
     setReadingBook(false);
     setShelfDialog(null);
+    setBookcaseDialog(null);
     setPosterDialog(null);
     setFigureDialog(null);
     setFurnitureDialog(null);
@@ -4628,10 +4653,6 @@ function RoomShelf3DInner({
         ? "cartão"
         : "cartucho";
 
-  const activeBookcaseObj = useMemo(
-    () => room.bookcases.find((b) => b.id === activeBookcase) ?? room.bookcases[0]!,
-    [room.bookcases, activeBookcase],
-  );
   const selectedFigure = useMemo(
     () =>
       figureDialog?.editingFigureId
@@ -5119,6 +5140,13 @@ function RoomShelf3DInner({
         : null,
     [room.bookcases, shelfDialog],
   );
+  const editingBookcaseObj = useMemo(
+    () =>
+      bookcaseDialog
+        ? room.bookcases.find((b) => b.id === bookcaseDialog.bookcaseId) ?? room.bookcases[0]!
+        : null,
+    [room.bookcases, bookcaseDialog],
+  );
 
   return (
     <div className={isFullscreen ? "h-screen w-screen overflow-hidden bg-[#0c090a]" : "pt-3"}>
@@ -5596,95 +5624,30 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* Controles rápidos topo direito (sempre acessíveis dentro do Quarto 3D!) */}
+        {/* Controles rápidos topo direito (limpo e organizado dentro do Quarto 3D!) */}
         {!inspectingItem && !inspectingFigure && !readingBook && (
-          <div className="absolute top-3 right-3 z-20 flex max-w-[78%] flex-wrap items-center justify-end gap-1.5">
+          <div className="absolute top-3 right-3 z-20 flex max-w-[75%] flex-wrap items-center justify-end gap-1.5">
             {remotePeers.length > 0 && (
               <span className="pointer-events-none inline-flex items-center gap-1 rounded-full bg-purple-600/80 px-2.5 py-1.5 text-[11px] font-extrabold text-white ring-1 ring-purple-300/50 backdrop-blur-sm">
                 <Users size={12} /> {remotePeers.length + 1}
               </span>
             )}
-            <button
-              type="button"
-              title={
-                roomZone === "cinema"
-                  ? "Voltar pro seu Quarto 3D"
-                  : "Ir pra Sala de Cinema 3D vizinha (ou saia pela porta!)"
-              }
-              onClick={() => {
-                if (roomZone === "cinema") {
-                  controllerRef.current?.goToBedroom();
-                } else {
-                  controllerRef.current?.goToCinemaRoom();
-                }
-              }}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-extrabold text-white ring-1 backdrop-blur-sm ${
-                roomZone === "cinema"
-                  ? "bg-amber-500/85 text-[#141a38] ring-amber-300/60"
-                  : "bg-rose-600/85 ring-rose-300/50 hover:bg-rose-500"
-              }`}
-            >
-              <Film size={13} />
-              <span className="hidden sm:inline">
-                {roomZone === "cinema" ? "Voltar Quarto" : "Cinema 3D"}
-              </span>
-            </button>
-            <button
-              type="button"
-              title={
-                voiceInCall
-                  ? "Controles da Call por Proximidade 3D"
-                  : "Entrar na Call de Voz por Proximidade 3D com seus amigos!"
-              }
-              onClick={() => {
-                if (!voiceInCall) {
-                  void handleToggleVoiceCall();
-                } else {
-                  setVoicePanelOpen((v) => !v);
-                }
-              }}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-extrabold ring-1 backdrop-blur-sm ${
-                voiceInCall
-                  ? "bg-emerald-500/90 text-[#052013] ring-emerald-200/70"
-                  : "bg-black/70 text-emerald-300 ring-emerald-400/45 hover:bg-emerald-500/20"
-              }`}
-            >
-              {voiceInCall && voiceMuted ? <MicOff size={13} /> : <Mic size={13} />}
-              <span className="hidden sm:inline">
-                {voiceInCall ? `Call 3D (${voicePeers.length + 1})` : "Call 3D"}
-              </span>
-            </button>
-            <button
-              type="button"
-              title="Abrir Chat do Quarto 3D (aparece balãozinho em cima da cabeça!)"
-              onClick={() => {
-                setChatOpen((v) => !v);
-                setChatUnread(0);
-              }}
-              className="relative inline-flex items-center gap-1 rounded-full bg-indigo-500/80 px-2.5 py-1.5 text-[11px] font-extrabold text-white ring-1 ring-indigo-300/50 backdrop-blur-sm hover:bg-indigo-500"
-            >
-              <MessageCircle size={13} />
-              <span className="hidden sm:inline">Chat</span>
-              {chatUnread > 0 && (
-                <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[9px] leading-none font-black text-white">
-                  {chatUnread}
-                </span>
-              )}
-            </button>
             <span className="pointer-events-none hidden rounded-full bg-black/60 px-3 py-1.5 text-[11px] font-bold text-white/85 ring-1 ring-white/15 backdrop-blur-sm sm:inline-block">
               {sceneItems.length} {sceneItems.length === 1 ? "jogo" : "jogos"}
             </span>
             {!readOnly && (
               <>
-                <button
-                  type="button"
-                  title="Abrir Metas, Moedinhas & Loja (ou clique na placa dourada 3D!)"
-                  onClick={() => setGoalsModalOpen(true)}
-                  className="inline-flex items-center gap-1 rounded-full bg-amber-400/25 px-2.5 py-1.5 text-[11px] font-extrabold text-[#fde68a] ring-1 ring-amber-400/55 backdrop-blur-sm hover:bg-amber-400/35"
-                >
-                  {isUnlimited ? <Crown size={13} /> : <CoinIcon size={14} />}
-                  {isUnlimited ? "Criador" : `${economySummary.coinsBalance}`}
-                </button>
+                {isUnlimited && (
+                  <button
+                    type="button"
+                    title="Abrir painel do Criador (Metas, Moedinhas & Loja)"
+                    onClick={() => setGoalsModalOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-400/25 px-2.5 py-1.5 text-[11px] font-extrabold text-[#fde68a] ring-1 ring-amber-400/55 backdrop-blur-sm hover:bg-amber-400/35"
+                  >
+                    <Crown size={13} />
+                    Criador
+                  </button>
+                )}
                 <button
                   type="button"
                   title="Criar novo Action Figure 3D"
@@ -5711,14 +5674,6 @@ function RoomShelf3DInner({
                   className="inline-flex items-center gap-1 rounded-full bg-sky-500/25 px-2.5 py-1.5 text-[11px] font-bold text-sky-200 ring-1 ring-sky-400/40 backdrop-blur-sm hover:bg-sky-500/35"
                 >
                   <Palette size={13} /> Parede/Chão
-                </button>
-                <button
-                  type="button"
-                  title="Ajustar luz, LED, estantes e opções do quarto"
-                  onClick={() => setFsLightingOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1.5 text-[11px] font-bold text-[#ffd166] ring-1 ring-white/20 backdrop-blur-sm hover:bg-black/85"
-                >
-                  <Sun size={13} /> Luz
                 </button>
                 <button
                   type="button"
@@ -5755,19 +5710,97 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* Painel rápido de iluminação, estantes e atalhos dentro do Quarto 3D */}
-        {!readOnly && fsLightingOpen && !inspectingItem && (
-          <div className="absolute top-13 right-3 z-30 w-68 space-y-2.5 rounded-2xl bg-[#120c09]/92 p-3.5 text-xs text-white shadow-2xl ring-1 ring-white/20 backdrop-blur-md">
+        {/* Call 3D e Chat no canto inferior esquerdo! */}
+        {!inspectingItem && !inspectingFigure && !readingBook && (
+          <div
+            className={`absolute left-3 z-25 flex items-center gap-1.5 ${
+              isTouchMobile ? "bottom-36" : "bottom-3"
+            }`}
+          >
+            <button
+              type="button"
+              title={
+                voiceInCall
+                  ? "Controles da Call por Proximidade 3D"
+                  : "Entrar na Call de Voz por Proximidade 3D com seus amigos!"
+              }
+              onClick={() => {
+                if (!voiceInCall) {
+                  void handleToggleVoiceCall();
+                } else {
+                  setVoicePanelOpen((v) => !v);
+                }
+              }}
+              className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-extrabold shadow-lg ring-1 backdrop-blur-sm ${
+                voiceInCall
+                  ? "bg-emerald-500/90 text-[#052013] ring-emerald-200/70"
+                  : "bg-black/75 text-emerald-300 ring-emerald-400/45 hover:bg-emerald-500/20"
+              }`}
+            >
+              {voiceInCall && voiceMuted ? <MicOff size={13} /> : <Mic size={13} />}
+              <span>{voiceInCall ? `Call 3D (${voicePeers.length + 1})` : "Call 3D"}</span>
+            </button>
+            <button
+              type="button"
+              title="Abrir Chat do Quarto 3D (aparece balãozinho em cima da cabeça!)"
+              onClick={() => {
+                setChatOpen((v) => !v);
+                setChatUnread(0);
+              }}
+              className="relative inline-flex items-center gap-1 rounded-full bg-indigo-500/85 px-3 py-1.5 text-[11px] font-extrabold text-white shadow-lg ring-1 ring-indigo-300/50 backdrop-blur-sm hover:bg-indigo-500"
+            >
+              <MessageCircle size={13} />
+              <span>Chat</span>
+              {chatUnread > 0 && (
+                <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[9px] leading-none font-black text-white">
+                  {chatUnread}
+                </span>
+              )}
+            </button>
+          </div>
+        )}
+
+        {/* Painel do Interruptor 3D de Luz (ao lado da porta): apenas luz ambiente do quarto e cor! */}
+        {!readOnly && lightSwitchOpen && !inspectingItem && (
+          <div
+            className="absolute top-14 right-3 z-35 w-72 space-y-3 rounded-2xl bg-[#120c09]/95 p-4 text-xs text-white shadow-2xl ring-1 ring-amber-400/35 backdrop-blur-md"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between">
-              <span className="font-extrabold">Luz & Quarto</span>
+              <span className="inline-flex items-center gap-1.5 font-extrabold text-[#fde68a]">
+                <Sun size={14} /> Interruptor do Quarto
+              </span>
               <button
                 type="button"
-                onClick={() => setFsLightingOpen(false)}
+                onClick={() => setLightSwitchOpen(false)}
                 className="rounded-full p-1 text-white/60 hover:text-white"
               >
                 <X size={14} />
               </button>
             </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-white/75">Luz do quarto</span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (room.roomBrightness > 0) {
+                    setLastOnBrightness(Math.max(25, room.roomBrightness));
+                    setRoom((r) => ({ ...r, roomBrightness: 0 }));
+                  } else {
+                    setRoom((r) => ({ ...r, roomBrightness: lastOnBrightness || 65 }));
+                  }
+                }}
+                className={`rounded-full px-3 py-1 text-[11px] font-extrabold transition ${
+                  room.roomBrightness > 0
+                    ? "bg-[#ffb627] text-[#141a38]"
+                    : "bg-white/12 text-white/75 hover:bg-white/20"
+                }`}
+              >
+                {room.roomBrightness > 0 ? "Ligada" : "Desligada"}
+              </button>
+            </div>
+
             <label className="block space-y-1">
               <div className="flex justify-between text-[11px] text-white/75">
                 <span>Luz ambiente do quarto</span>
@@ -5778,195 +5811,60 @@ function RoomShelf3DInner({
                 min={0}
                 max={100}
                 value={room.roomBrightness}
-                onChange={(e) =>
-                  setRoom((r) => ({ ...r, roomBrightness: Number(e.target.value) }))
-                }
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (val > 0) setLastOnBrightness(val);
+                  setRoom((r) => ({ ...r, roomBrightness: val }));
+                }}
                 className="w-full cursor-pointer accent-[#ffb627]"
               />
             </label>
-            <label className="block space-y-1">
-              <div className="flex justify-between text-[11px] text-white/75">
-                <span>Brilho do LED da estante</span>
-                <span className="font-extrabold text-[#ffd166]">{room.ledBrightness}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={room.ledBrightness}
-                onChange={(e) =>
-                  setRoom((r) => ({ ...r, ledBrightness: Number(e.target.value), ledOn: true }))
-                }
-                className="w-full cursor-pointer accent-[#ffb627]"
-              />
-            </label>
-            <div className="flex items-center justify-between pt-1">
-              <button
-                type="button"
-                onClick={() => setRoom((r) => ({ ...r, ledOn: !r.ledOn }))}
-                className="rounded-full bg-white/12 px-2.5 py-1 text-[11px] font-bold"
-              >
-                LED {room.ledOn ? "ligado" : "desligado"}
-              </button>
-              <div className="flex items-center gap-1">
-                {ROOM_LEDS.map((led) => (
-                  <button
-                    key={led.key}
-                    type="button"
-                    onClick={() =>
-                      setRoom((r) => ({ ...r, led: led.key as RoomLedKey, ledOn: true }))
+
+            <div className="space-y-1.5 border-t border-white/10 pt-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-white/75">Cor da luz do quarto</span>
+                <label className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/80 hover:bg-white/20">
+                  <span>Livre</span>
+                  <input
+                    type="color"
+                    value={room.roomLightColor || "#fff4e0"}
+                    onChange={(e) =>
+                      setRoom((r) => ({
+                        ...r,
+                        roomLightColor: e.target.value,
+                        roomBrightness: r.roomBrightness === 0 ? lastOnBrightness || 65 : r.roomBrightness,
+                      }))
                     }
-                    className={`h-4 w-4 rounded-full ${
-                      room.led === led.key && room.ledOn ? "ring-2 ring-white" : "opacity-70"
-                    }`}
-                    style={{ backgroundColor: led.color }}
+                    className="h-3.5 w-3.5 cursor-pointer border-0 bg-transparent p-0"
                   />
-                ))}
+                </label>
               </div>
-            </div>
-            <div className="space-y-2 border-t border-white/10 pt-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-white/75">Prateleiras</span>
-                <div className="inline-flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={activeBookcaseObj.shelfCount <= MIN_SHELF_COUNT}
-                    onClick={() => handleChangeShelfCount(-1)}
-                    className="rounded-full bg-white/12 p-1 hover:bg-white/20 disabled:opacity-35"
-                  >
-                    <Minus size={11} />
-                  </button>
-                  <span className="min-w-[1.2rem] text-center font-extrabold">
-                    {activeBookcaseObj.shelfCount}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={activeBookcaseObj.shelfCount >= MAX_SHELF_COUNT}
-                    onClick={() => handleChangeShelfCount(1)}
-                    className="rounded-full bg-[#ffb627] p-1 text-[#141a38] disabled:opacity-35"
-                  >
-                    <Plus size={11} />
-                  </button>
-                </div>
-              </div>
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-white/75">Estantes no quarto</span>
-                <div className="inline-flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={room.bookcases.length <= MIN_BOOKCASE_COUNT}
-                    onClick={() => handleChangeBookcaseCount(-1)}
-                    className="rounded-full bg-white/12 p-1 hover:bg-white/20 disabled:opacity-35"
-                  >
-                    <Minus size={11} />
-                  </button>
-                  <span className="min-w-[1.2rem] text-center font-extrabold">
-                    {room.bookcases.length}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={room.bookcases.length >= MAX_BOOKCASE_COUNT}
-                    onClick={() => handleChangeBookcaseCount(1)}
-                    className="rounded-full bg-[#ffb627] p-1 text-[#141a38] disabled:opacity-35"
-                  >
-                    <Plus size={11} />
-                  </button>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {onOpenInviteFriends && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFsLightingOpen(false);
-                      onOpenInviteFriends();
-                    }}
-                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-full bg-purple-500/25 px-2.5 py-1.5 text-[10px] font-extrabold text-purple-200 ring-1 ring-purple-400/40 hover:bg-purple-500/35"
-                  >
-                    <UserPlus size={12} /> Convidar
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFsLightingOpen(false);
-                    handleCloseInspection();
-                    setPendingNew(null);
-                    window.localStorage.removeItem("mjz.room3d.boxroom.v3");
-                    setRoom((prev) => {
-                      const fresh = loadRoomState(games);
-                      return {
-                        ...fresh,
-                        wishlist: prev.wishlist,
-                        led: prev.led,
-                        ledOn: prev.ledOn,
-                        bookcases: prev.bookcases,
-                        bookcaseCount: prev.bookcases.length,
-                        shelfCount: prev.bookcases[0]?.shelfCount ?? prev.shelfCount,
-                        shelfLabels: prev.shelfLabels,
-                        shelfDividers: prev.shelfDividers,
-                        wallPosters: prev.wallPosters,
-                        actionFigures: prev.actionFigures,
-                        roomBrightness: prev.roomBrightness,
-                        ledBrightness: prev.ledBrightness,
-                        pcWallpaperUrl: prev.pcWallpaperUrl,
-                        pcGlowColor: prev.pcGlowColor,
-                        pcShowTaskbar: prev.pcShowTaskbar,
-                        mobileQuality: prev.mobileQuality,
-                        economy: prev.economy,
-                      };
-                    });
-                    setRoomToast("Estante reorganizada sem sobreposições!");
-                  }}
-                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-full bg-white/10 px-2.5 py-1.5 text-[10px] font-bold text-white/85 hover:bg-white/20"
-                >
-                  <Layers size={12} /> Reorganizar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFsLightingOpen(false);
-                    onLeaveDoor();
-                  }}
-                  className="inline-flex items-center justify-center gap-1 rounded-full bg-white/10 px-2.5 py-1.5 text-[10px] font-bold text-white/85 hover:bg-white/20"
-                >
-                  <DoorOpen size={12} /> Porta
-                </button>
-              </div>
-            </div>
-            {isTouchMobile && (
-              <div className="border-t border-white/10 pt-2">
-                <p className="mb-1 text-[11px] text-white/75">
-                  Desempenho 3D{" "}
-                  {room.mobileQuality === "auto"
-                    ? `(Auto: ${liveMobileTier === "high" ? "Alto" : liveMobileTier === "low" ? "Leve" : "Médio"})`
-                    : ""}
-                </p>
-                <div className="grid grid-cols-4 gap-1">
-                  {(
-                    [
-                      ["auto", "Auto"],
-                      ["low", "Leve"],
-                      ["medium", "Médio"],
-                      ["high", "Alto"],
-                    ] as const
-                  ).map(([k, lbl]) => (
+              <div className="flex flex-wrap gap-1.5">
+                {ROOM_LIGHT_COLORS.map((sw) => {
+                  const active =
+                    (room.roomLightColor || "#fff4e0").toLowerCase() === sw.color.toLowerCase();
+                  return (
                     <button
-                      key={k}
+                      key={sw.color}
                       type="button"
-                      onClick={() => setRoom((r) => ({ ...r, mobileQuality: k }))}
-                      className={`rounded-lg py-1 text-[10px] font-extrabold ${
-                        room.mobileQuality === k
-                          ? "bg-[#ffb627] text-[#141a38]"
-                          : "bg-white/10 text-white/75"
+                      title={sw.label}
+                      onClick={() =>
+                        setRoom((r) => ({
+                          ...r,
+                          roomLightColor: sw.color,
+                          roomBrightness:
+                            r.roomBrightness === 0 ? lastOnBrightness || 65 : r.roomBrightness,
+                        }))
+                      }
+                      className={`h-6 w-6 rounded-full ring-1 ring-white/30 transition ${
+                        active ? "scale-115 ring-2 ring-white" : "opacity-80 hover:opacity-100"
                       }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
+                      style={{ backgroundColor: sw.color }}
+                    />
+                  );
+                })}
               </div>
-            )}
+            </div>
           </div>
         )}
 
@@ -7145,9 +7043,13 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* PAINEL FLUTUANTE DA CALL DE VOZ POR PROXIMIDADE 3D */}
+        {/* PAINEL FLUTUANTE DA CALL DE VOZ POR PROXIMIDADE 3D (abre acima do botão Call 3D no canto inferior esquerdo!) */}
         {voiceInCall && voicePanelOpen && !inspectingItem && !inspectingFigure && !readingBook && (
-          <div className="absolute top-14 right-3 z-35 w-64 space-y-2.5 rounded-2xl bg-[#101824]/94 p-3.5 text-xs text-white shadow-2xl ring-1 ring-emerald-400/55 backdrop-blur-md">
+          <div
+            className={`absolute left-3 z-35 w-64 space-y-2.5 rounded-2xl bg-[#101824]/94 p-3.5 text-xs text-white shadow-2xl ring-1 ring-emerald-400/55 backdrop-blur-md ${
+              isTouchMobile ? "bottom-48" : "bottom-14"
+            }`}
+          >
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 font-extrabold text-emerald-300">
                 <Mic size={14} /> Voz por Proximidade 3D
@@ -7578,10 +7480,12 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* CHATBOX AO VIVO DO QUARTO 3D (com balãozinho flutuante em cima da cabeça de quem fala!) */}
+        {/* CHATBOX AO VIVO DO QUARTO 3D (abre acima do botão Chat no canto inferior esquerdo!) */}
         {chatOpen && !inspectingItem && !inspectingFigure && !readingBook && (
           <div
-            className="absolute right-3 bottom-16 z-35 flex w-80 max-w-[90vw] flex-col overflow-hidden rounded-2xl bg-[#12101e]/92 text-white shadow-2xl ring-1 ring-indigo-400/50 backdrop-blur-md"
+            className={`absolute left-3 z-35 flex w-80 max-w-[90vw] flex-col overflow-hidden rounded-2xl bg-[#12101e]/92 text-white shadow-2xl ring-1 ring-indigo-400/50 backdrop-blur-md ${
+              isTouchMobile ? "bottom-48" : "bottom-14"
+            }`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-white/10 px-3 py-2">
@@ -9003,11 +8907,11 @@ function RoomShelf3DInner({
           );
         })()}
 
-        {/* MODAL INTERATIVO DA PRATELEIRA / ESTANTE: Escrever · Divisória · Esticar / Estilo · Adesivos · Nova estante (SEM EMBAÇAR O FUNDO!) */}
+        {/* MODAL INTERATIVO DA PRATELEIRA: Escrever · Divisória · Adesivos */}
         {shelfDialog && shelfDialogBookcase && (
           <div
             className={`absolute inset-0 z-40 flex p-3 ${
-              shelfDialog.tab === "bookcase" || shelfDialog.tab === "stickers"
+              shelfDialog.tab === "stickers"
                 ? "pointer-events-none items-center justify-end bg-transparent"
                 : "items-center justify-center bg-black/45"
             }`}
@@ -9024,7 +8928,7 @@ function RoomShelf3DInner({
                     {shelfDialog.shelf + 1}
                   </h3>
                   <p className="text-[11px] text-white/60">
-                    Escreva plaquinha, ponha divisória, mude o estilo ao vivo, cole adesivos ou crie estante!
+                    Escreva plaquinha, ponha divisória ou cole adesivos nesta prateleira!
                   </p>
                 </div>
                 <button
@@ -9037,7 +8941,7 @@ function RoomShelf3DInner({
               </div>
 
               {!shelfDialog.editingLabelId && !shelfDialog.editingDividerId && (
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
                     onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "label" } : null))}
@@ -9062,17 +8966,6 @@ function RoomShelf3DInner({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "bookcase" } : null))}
-                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-extrabold transition ${
-                      shelfDialog.tab === "bookcase"
-                        ? "bg-emerald-400 text-[#0c1a12]"
-                        : "bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-400/35 hover:bg-emerald-500/25"
-                    }`}
-                  >
-                    <Palette size={13} /> Esticar / Estilo
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "stickers" } : null))}
                     className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-extrabold transition ${
                       shelfDialog.tab === "stickers"
@@ -9081,17 +8974,6 @@ function RoomShelf3DInner({
                     }`}
                   >
                     <Sticker size={13} /> Adesivos
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShelfDialog((d) => (d ? { ...d, tab: "new-bookcase" } : null))}
-                    className={`col-span-2 inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-extrabold transition ${
-                      shelfDialog.tab === "new-bookcase"
-                        ? "bg-emerald-400 text-[#0c1a12]"
-                        : "bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-400/35 hover:bg-emerald-500/25"
-                    }`}
-                  >
-                    <Plus size={13} /> Colocar Nova Estante Livre
                   </button>
                 </div>
               )}
@@ -9238,309 +9120,7 @@ function RoomShelf3DInner({
                     </button>
                   </div>
                 </div>
-              ) : shelfDialog.tab === "bookcase" ? (
-                <div className="space-y-3">
-                  <div>
-                    <div className="mb-1 flex justify-between text-[11px] font-bold">
-                      <span className="text-white/75">Esticar largura da estante:</span>
-                      <span className="text-emerald-300">
-                        {shelfDialogBookcase.width.toFixed(2)} m
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={MIN_BOOKCASE_W}
-                      max={MAX_BOOKCASE_W}
-                      step={0.12}
-                      value={shelfDialogBookcase.width}
-                      onChange={(e) =>
-                        handleUpdateBookcase(shelfDialogBookcase.id, {
-                          width: Number(e.target.value),
-                        })
-                      }
-                      className="w-full cursor-pointer accent-emerald-400"
-                    />
-                    <div className="mt-0.5 flex justify-between text-[10px] text-white/45">
-                      <span>Compacta (1.8m)</span>
-                      <span>Padrão (3.2m)</span>
-                      <span>Esticada (4.4m)</span>
-                    </div>
-                  </div>
-
-                  <div>
-                    <p className="mb-1.5 text-[11px] font-bold text-white/75">
-                      Prateleiras dessa estante:
-                    </p>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {[4, 5, 6].map((cnt) => (
-                        <button
-                          key={cnt}
-                          type="button"
-                          onClick={() =>
-                            handleUpdateBookcase(shelfDialogBookcase.id, { shelfCount: cnt })
-                          }
-                          className={`rounded-xl py-1.5 text-xs font-extrabold ${
-                            shelfDialogBookcase.shelfCount === cnt
-                              ? "bg-[#ffb627] text-[#141a38]"
-                              : "bg-white/10 text-white/80 hover:bg-white/15"
-                          }`}
-                        >
-                          {cnt} prateleiras
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <p className="mb-1.5 text-[11px] font-bold text-white/75">
-                      Estilo da estante:
-                    </p>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {BOOKCASE_STYLES.map((st) => (
-                        <button
-                          key={st.key}
-                          type="button"
-                          onClick={() =>
-                            handleUpdateBookcase(shelfDialogBookcase.id, {
-                              style: st.key,
-                              customColor: null,
-                            })
-                          }
-                          className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
-                            shelfDialogBookcase.style === st.key && !shelfDialogBookcase.customColor
-                              ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
-                              : "bg-white/8 text-white/85 hover:bg-white/14"
-                          }`}
-                        >
-                          <span
-                            className="h-4 w-4 shrink-0 rounded-full ring-1 ring-white/30"
-                            style={{
-                              background: `linear-gradient(135deg, ${st.swatch} 55%, ${st.accent} 100%)`,
-                            }}
-                          />
-                          <span className="truncate">{st.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Cor individual pra ESTA estante (cada estante pode ter sua própria cor!) */}
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-white/75">
-                        Cor individual desta estante:
-                      </span>
-                      <label className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/80 hover:bg-white/20">
-                        <span>Livre</span>
-                        <input
-                          type="color"
-                          value={shelfDialogBookcase.customColor || "#1d4ed8"}
-                          onChange={(e) =>
-                            handleUpdateBookcase(shelfDialogBookcase.id, {
-                              customColor: e.target.value,
-                            })
-                          }
-                          className="h-3.5 w-3.5 cursor-pointer border-0 bg-transparent p-0"
-                        />
-                      </label>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {BOOKCASE_COLOR_SWATCHES.map((sw) => {
-                        const active = (shelfDialogBookcase.customColor ?? null) === sw.color;
-                        return (
-                          <button
-                            key={sw.label}
-                            type="button"
-                            title={sw.label}
-                            onClick={() =>
-                              handleUpdateBookcase(shelfDialogBookcase.id, {
-                                customColor: sw.color,
-                              })
-                            }
-                            className={`h-6 w-6 rounded-full ring-1 ring-white/30 transition ${
-                              active ? "scale-115 ring-2 ring-white" : "opacity-80 hover:opacity-100"
-                            }`}
-                            style={{
-                              background: sw.color
-                                ? sw.color
-                                : "linear-gradient(135deg, #4a2e1d 50%, #9a6b3e 100%)",
-                            }}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Cor individual do LED pra ESTA estante (ex.: uma lilás e outra amarela!) */}
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-white/75">
-                        💡 Cor do LED desta estante:
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        {shelfDialogBookcase.ledColor && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleUpdateBookcase(shelfDialogBookcase.id, { ledColor: null })
-                            }
-                            className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/75 hover:bg-white/20"
-                          >
-                            Seguir geral
-                          </button>
-                        )}
-                        <label className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/80 hover:bg-white/20">
-                          <span>Livre</span>
-                          <input
-                            type="color"
-                            value={shelfDialogBookcase.ledColor || ledSpec.color}
-                            onChange={(e) =>
-                              handleUpdateBookcase(shelfDialogBookcase.id, {
-                                ledColor: e.target.value,
-                              })
-                            }
-                            className="h-3.5 w-3.5 cursor-pointer border-0 bg-transparent p-0"
-                          />
-                        </label>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {ROOM_LEDS.map((led) => {
-                        const active =
-                          (shelfDialogBookcase.ledColor ?? "").toLowerCase() ===
-                          led.color.toLowerCase();
-                        return (
-                          <button
-                            key={`bc-led-${led.key}`}
-                            type="button"
-                            title={`LED ${led.label} só nesta estante`}
-                            onClick={() =>
-                              handleUpdateBookcase(shelfDialogBookcase.id, {
-                                ledColor: led.color,
-                              })
-                            }
-                            className={`h-6 w-6 rounded-full ring-1 ring-white/30 transition ${
-                              active ? "scale-115 ring-2 ring-white" : "opacity-80 hover:opacity-100"
-                            }`}
-                            style={{ backgroundColor: led.color }}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => handleStartMoveBookcase(shelfDialogBookcase.id)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 py-2 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/30"
-                    >
-                      <Move size={13} /> Mover / Girar pelo quarto
-                    </button>
-                    {room.bookcases.length > MIN_BOOKCASE_COUNT && (
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveBookcaseById(shelfDialogBookcase.id)}
-                        className="inline-flex items-center gap-1 rounded-xl bg-rose-500/20 px-3 py-2 text-xs font-bold text-rose-200 ring-1 ring-rose-400/30 hover:bg-rose-500/35"
-                      >
-                        <Trash2 size={13} /> Remover
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <p className="rounded-xl bg-emerald-500/12 px-3 py-2 text-[11px] text-emerald-200 ring-1 ring-emerald-400/30">
-                    Escolha o estilo e o tamanho da nova estante — depois clique em <b>qualquer lugar livre do quarto (inclusive no meio!)</b> sem bater em outros móveis!
-                  </p>
-
-                  <div>
-                    <div className="mb-1 flex justify-between text-[11px] font-bold">
-                      <span className="text-white/75">Largura da nova estante:</span>
-                      <span className="text-emerald-300">{newBcWidth.toFixed(2)} m</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={MIN_BOOKCASE_W}
-                      max={MAX_BOOKCASE_W}
-                      step={0.12}
-                      value={newBcWidth}
-                      onChange={(e) => setNewBcWidth(Number(e.target.value))}
-                      className="w-full cursor-pointer accent-emerald-400"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {[4, 5, 6].map((cnt) => (
-                      <button
-                        key={cnt}
-                        type="button"
-                        onClick={() => setNewBcShelves(cnt)}
-                        className={`rounded-xl py-1.5 text-xs font-extrabold ${
-                          newBcShelves === cnt
-                            ? "bg-[#ffb627] text-[#141a38]"
-                            : "bg-white/10 text-white/80"
-                        }`}
-                      >
-                        {cnt} prateleiras
-                      </button>
-                    ))}
-                  </div>
-
-                  <div>
-                    <p className="mb-1.5 text-[11px] font-bold text-white/75">Estilo da estante:</p>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {BOOKCASE_STYLES.map((st) => (
-                        <button
-                          key={st.key}
-                          type="button"
-                          onClick={() => setNewBcStyle(st.key)}
-                          className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
-                            newBcStyle === st.key
-                              ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
-                              : "bg-white/8 text-white/85 hover:bg-white/14"
-                          }`}
-                        >
-                          <span
-                            className="h-4 w-4 shrink-0 rounded-full ring-1 ring-white/30"
-                            style={{
-                              background: `linear-gradient(135deg, ${st.swatch} 55%, ${st.accent} 100%)`,
-                            }}
-                          />
-                          <span className="truncate">{st.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {!isUnlimited && room.bookcases.length >= economySummary.maxBookcasesAllowed ? (
-                    <div className="space-y-2 rounded-xl bg-amber-500/15 p-3 text-center ring-1 ring-amber-400/45">
-                      <p className="text-xs font-extrabold text-amber-200">
-                        🔒 Limite atual: {room.bookcases.length}/{economySummary.maxBookcasesAllowed}{" "}
-                        {economySummary.maxBookcasesAllowed === 1 ? "estante" : "estantes"}
-                      </p>
-                      <button
-                        type="button"
-                        disabled={economySummary.coinsBalance < ECONOMY_PRICES.extraBookcase}
-                        onClick={() => handleBuyShopItem("extraBookcase")}
-                        className="inline-flex w-full items-center justify-center gap-1 rounded-xl bg-[#ffb627] py-2 text-xs font-extrabold text-[#141a38] disabled:opacity-45"
-                      >
-                        Desbloquear +1 Estante Extra (<CoinIcon size={13} /> {ECONOMY_PRICES.extraBookcase}) · Saldo: <CoinIcon size={12} /> {economySummary.coinsBalance}
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleStartNewBookcasePlacement(newBcStyle, newBcWidth, newBcShelves)
-                      }
-                      className="w-full rounded-xl bg-emerald-400 py-2.5 text-xs font-extrabold text-[#0c1a12] shadow-lg hover:bg-emerald-300"
-                    >
-                      Escolher lugar no quarto (inclusive no meio!)
-                    </button>
-                  )}
-                </div>
-              )}
+              ) : null}
 
               {shelfDialog.tab === "stickers" && (
                 <div className="space-y-3">
@@ -9733,6 +9313,468 @@ function RoomShelf3DInner({
             </div>
           </div>
         )}
+
+        {/* MODAL DEDICADO DA ESTANTE (ao clicar na estrutura da estante): LED, Brilho, Cor, Esticar/Estilo e Nova Estante Livre! */}
+        {!readOnly && bookcaseDialog && editingBookcaseObj && (() => {
+          const bc = editingBookcaseObj;
+          const bcLedOn = bc.ledOn ?? room.ledOn;
+          const bcLedBrightness = bc.ledBrightness ?? room.ledBrightness;
+          const bcEffectiveColor = bc.ledColor || ledSpec.color;
+          return (
+            <div
+              className="pointer-events-none absolute inset-0 z-40 flex items-center justify-end bg-transparent p-3"
+              onClick={() => setBookcaseDialog(null)}
+            >
+              <div
+                className="pointer-events-auto max-h-[90%] w-full max-w-sm space-y-3 overflow-y-auto rounded-3xl bg-[#15131f]/95 p-4 text-white shadow-2xl ring-1 ring-white/20 backdrop-blur-md"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="font-[family-name:var(--font-display)] text-base font-extrabold">
+                      {getBookcaseLabel(bc.id, room.bookcases)}
+                    </h3>
+                    <p className="text-[11px] text-white/60">
+                      Edite o LED, o estilo desta estante ou coloque uma nova estante livre!
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBookcaseDialog(null)}
+                    className="rounded-full bg-white/10 p-1.5 text-white/70 hover:text-white"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBookcaseDialog((d) => (d ? { ...d, tab: "edit" } : null))
+                    }
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-extrabold transition ${
+                      bookcaseDialog.tab === "edit"
+                        ? "bg-emerald-400 text-[#0c1a12]"
+                        : "bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-400/35 hover:bg-emerald-500/25"
+                    }`}
+                  >
+                    <Palette size={13} /> Esticar / Estilo & LED
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBookcaseDialog((d) => (d ? { ...d, tab: "new" } : null))
+                    }
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-[11px] font-extrabold transition ${
+                      bookcaseDialog.tab === "new"
+                        ? "bg-[#ffb627] text-[#141a38]"
+                        : "bg-white/10 text-white/80 hover:bg-white/15"
+                    }`}
+                  >
+                    <Plus size={13} /> Nova Estante Livre
+                  </button>
+                </div>
+
+                {bookcaseDialog.tab === "edit" ? (
+                  <div className="space-y-3">
+                    {/* Controle individual de LED da estante */}
+                    <div className="space-y-2.5 rounded-2xl bg-white/6 p-3 ring-1 ring-white/10">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-white/90">
+                          <Lightbulb size={14} style={{ color: bcLedOn ? bcEffectiveColor : undefined }} />
+                          LED desta estante
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUpdateBookcase(bc.id, { ledOn: !bcLedOn })
+                          }
+                          className={`rounded-full px-3 py-1 text-[11px] font-extrabold transition ${
+                            bcLedOn
+                              ? "bg-[#ffb627] text-[#141a38]"
+                              : "bg-white/12 text-white/75 hover:bg-white/20"
+                          }`}
+                        >
+                          {bcLedOn ? "LED ligado" : "LED desligado"}
+                        </button>
+                      </div>
+
+                      <label className="block space-y-1">
+                        <div className="flex justify-between text-[11px] text-white/75">
+                          <span>Brilho do LED da estante</span>
+                          <span className="font-extrabold text-[#ffd166]">{bcLedBrightness}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={bcLedBrightness}
+                          onChange={(e) =>
+                            handleUpdateBookcase(bc.id, {
+                              ledBrightness: Number(e.target.value),
+                              ledOn: true,
+                            })
+                          }
+                          className="w-full cursor-pointer accent-[#ffb627]"
+                        />
+                      </label>
+
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <span className="text-[11px] font-bold text-white/75">
+                            Cor do LED:
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {bc.ledColor && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateBookcase(bc.id, { ledColor: null, ledOn: true })
+                                }
+                                className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/75 hover:bg-white/20"
+                              >
+                                Padrão
+                              </button>
+                            )}
+                            <label className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/80 hover:bg-white/20">
+                              <span>Livre</span>
+                              <input
+                                type="color"
+                                value={bcEffectiveColor}
+                                onChange={(e) =>
+                                  handleUpdateBookcase(bc.id, {
+                                    ledColor: e.target.value,
+                                    ledOn: true,
+                                  })
+                                }
+                                className="h-3.5 w-3.5 cursor-pointer border-0 bg-transparent p-0"
+                              />
+                            </label>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {ROOM_LEDS.map((led) => {
+                            const active =
+                              bcLedOn &&
+                              bcEffectiveColor.toLowerCase() === led.color.toLowerCase();
+                            return (
+                              <button
+                                key={`bc-led-${led.key}`}
+                                type="button"
+                                title={`LED ${led.label} nesta estante`}
+                                onClick={() =>
+                                  handleUpdateBookcase(bc.id, {
+                                    ledColor: led.color,
+                                    ledOn: true,
+                                  })
+                                }
+                                className={`h-6 w-6 rounded-full ring-1 ring-white/30 transition ${
+                                  active
+                                    ? "scale-115 ring-2 ring-white"
+                                    : "opacity-80 hover:opacity-100"
+                                }`}
+                                style={{ backgroundColor: led.color }}
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Esticar largura */}
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11px] font-bold">
+                        <span className="text-white/75">Esticar largura da estante:</span>
+                        <span className="text-emerald-300">{bc.width.toFixed(2)} m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={MIN_BOOKCASE_W}
+                        max={MAX_BOOKCASE_W}
+                        step={0.12}
+                        value={bc.width}
+                        onChange={(e) =>
+                          handleUpdateBookcase(bc.id, {
+                            width: Number(e.target.value),
+                          })
+                        }
+                        className="w-full cursor-pointer accent-emerald-400"
+                      />
+                      <div className="mt-0.5 flex justify-between text-[10px] text-white/45">
+                        <span>Compacta (1.8m)</span>
+                        <span>Padrão (3.2m)</span>
+                        <span>Esticada (4.4m)</span>
+                      </div>
+                    </div>
+
+                    {/* Quantidade de prateleiras */}
+                    <div>
+                      <p className="mb-1.5 text-[11px] font-bold text-white/75">
+                        Prateleiras dessa estante:
+                      </p>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {[4, 5, 6].map((cnt) => (
+                          <button
+                            key={cnt}
+                            type="button"
+                            onClick={() => handleUpdateBookcase(bc.id, { shelfCount: cnt })}
+                            className={`rounded-xl py-1.5 text-xs font-extrabold ${
+                              bc.shelfCount === cnt
+                                ? "bg-[#ffb627] text-[#141a38]"
+                                : "bg-white/10 text-white/80 hover:bg-white/15"
+                            }`}
+                          >
+                            {cnt} prateleiras
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Estilo da estante */}
+                    <div>
+                      <p className="mb-1.5 text-[11px] font-bold text-white/75">
+                        Estilo da estante:
+                      </p>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {BOOKCASE_STYLES.map((st) => (
+                          <button
+                            key={st.key}
+                            type="button"
+                            onClick={() =>
+                              handleUpdateBookcase(bc.id, {
+                                style: st.key,
+                                customColor: null,
+                              })
+                            }
+                            className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                              bc.style === st.key && !bc.customColor
+                                ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                                : "bg-white/8 text-white/85 hover:bg-white/14"
+                            }`}
+                          >
+                            <span
+                              className="h-4 w-4 shrink-0 rounded-full ring-1 ring-white/30"
+                              style={{
+                                background: `linear-gradient(135deg, ${st.swatch} 55%, ${st.accent} 100%)`,
+                              }}
+                            />
+                            <span className="truncate">{st.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Cor individual da estante */}
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-white/75">
+                          Cor individual desta estante:
+                        </span>
+                        <label className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/80 hover:bg-white/20">
+                          <span>Livre</span>
+                          <input
+                            type="color"
+                            value={bc.customColor || "#1d4ed8"}
+                            onChange={(e) =>
+                              handleUpdateBookcase(bc.id, {
+                                customColor: e.target.value,
+                              })
+                            }
+                            className="h-3.5 w-3.5 cursor-pointer border-0 bg-transparent p-0"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {BOOKCASE_COLOR_SWATCHES.map((sw) => {
+                          const active = (bc.customColor ?? null) === sw.color;
+                          return (
+                            <button
+                              key={sw.label}
+                              type="button"
+                              title={sw.label}
+                              onClick={() =>
+                                handleUpdateBookcase(bc.id, {
+                                  customColor: sw.color,
+                                })
+                              }
+                              className={`h-6 w-6 rounded-full ring-1 ring-white/30 transition ${
+                                active
+                                  ? "scale-115 ring-2 ring-white"
+                                  : "opacity-80 hover:opacity-100"
+                              }`}
+                              style={{
+                                background: sw.color
+                                  ? sw.color
+                                  : "linear-gradient(135deg, #4a2e1d 50%, #9a6b3e 100%)",
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => handleStartMoveBookcase(bc.id)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 py-2 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/30"
+                      >
+                        <Move size={13} /> Mover / Girar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBookcaseDialog(null);
+                          handleCloseInspection();
+                          setPendingNew(null);
+                          window.localStorage.removeItem("mjz.room3d.boxroom.v3");
+                          setRoom((prev) => {
+                            const fresh = loadRoomState(games);
+                            return {
+                              ...fresh,
+                              wishlist: prev.wishlist,
+                              led: prev.led,
+                              ledOn: prev.ledOn,
+                              bookcases: prev.bookcases,
+                              bookcaseCount: prev.bookcases.length,
+                              shelfCount: prev.bookcases[0]?.shelfCount ?? prev.shelfCount,
+                              shelfLabels: prev.shelfLabels,
+                              shelfDividers: prev.shelfDividers,
+                              wallPosters: prev.wallPosters,
+                              actionFigures: prev.actionFigures,
+                              roomBrightness: prev.roomBrightness,
+                              roomLightColor: prev.roomLightColor,
+                              ledBrightness: prev.ledBrightness,
+                              pcWallpaperUrl: prev.pcWallpaperUrl,
+                              pcGlowColor: prev.pcGlowColor,
+                              pcShowTaskbar: prev.pcShowTaskbar,
+                              mobileQuality: prev.mobileQuality,
+                              economy: prev.economy,
+                            };
+                          });
+                          setRoomToast("Estante reorganizada sem sobreposições!");
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white/85 hover:bg-white/20"
+                      >
+                        <Layers size={13} /> Reorganizar
+                      </button>
+                      {room.bookcases.length > MIN_BOOKCASE_COUNT && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveBookcaseById(bc.id)}
+                          className="inline-flex items-center gap-1 rounded-xl bg-rose-500/20 px-3 py-2 text-xs font-bold text-rose-200 ring-1 ring-rose-400/30 hover:bg-rose-500/35"
+                        >
+                          <Trash2 size={13} /> Remover
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <p className="rounded-xl bg-emerald-500/12 px-3 py-2 text-[11px] text-emerald-200 ring-1 ring-emerald-400/30">
+                      Escolha o estilo e o tamanho da nova estante — depois clique em{" "}
+                      <b>qualquer lugar livre do quarto (inclusive no meio!)</b> sem bater em outros
+                      móveis!
+                    </p>
+
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11px] font-bold">
+                        <span className="text-white/75">Largura da nova estante:</span>
+                        <span className="text-emerald-300">{newBcWidth.toFixed(2)} m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={MIN_BOOKCASE_W}
+                        max={MAX_BOOKCASE_W}
+                        step={0.12}
+                        value={newBcWidth}
+                        onChange={(e) => setNewBcWidth(Number(e.target.value))}
+                        className="w-full cursor-pointer accent-emerald-400"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[4, 5, 6].map((cnt) => (
+                        <button
+                          key={cnt}
+                          type="button"
+                          onClick={() => setNewBcShelves(cnt)}
+                          className={`rounded-xl py-1.5 text-xs font-extrabold ${
+                            newBcShelves === cnt
+                              ? "bg-[#ffb627] text-[#141a38]"
+                              : "bg-white/10 text-white/80"
+                          }`}
+                        >
+                          {cnt} prateleiras
+                        </button>
+                      ))}
+                    </div>
+
+                    <div>
+                      <p className="mb-1.5 text-[11px] font-bold text-white/75">
+                        Estilo da estante:
+                      </p>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {BOOKCASE_STYLES.map((st) => (
+                          <button
+                            key={st.key}
+                            type="button"
+                            onClick={() => setNewBcStyle(st.key)}
+                            className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                              newBcStyle === st.key
+                                ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                                : "bg-white/8 text-white/85 hover:bg-white/14"
+                            }`}
+                          >
+                            <span
+                              className="h-4 w-4 shrink-0 rounded-full ring-1 ring-white/30"
+                              style={{
+                                background: `linear-gradient(135deg, ${st.swatch} 55%, ${st.accent} 100%)`,
+                              }}
+                            />
+                            <span className="truncate">{st.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {!isUnlimited &&
+                    room.bookcases.length >= economySummary.maxBookcasesAllowed ? (
+                      <div className="space-y-2 rounded-xl bg-amber-500/15 p-3 text-center ring-1 ring-amber-400/45">
+                        <p className="text-xs font-extrabold text-amber-200">
+                          🔒 Limite atual: {room.bookcases.length}/
+                          {economySummary.maxBookcasesAllowed}{" "}
+                          {economySummary.maxBookcasesAllowed === 1 ? "estante" : "estantes"}
+                        </p>
+                        <button
+                          type="button"
+                          disabled={economySummary.coinsBalance < ECONOMY_PRICES.extraBookcase}
+                          onClick={() => handleBuyShopItem("extraBookcase")}
+                          className="inline-flex w-full items-center justify-center gap-1 rounded-xl bg-[#ffb627] py-2 text-xs font-extrabold text-[#141a38] disabled:opacity-45"
+                        >
+                          Desbloquear +1 Estante Extra (<CoinIcon size={13} />{" "}
+                          {ECONOMY_PRICES.extraBookcase}) · Saldo: <CoinIcon size={12} />{" "}
+                          {economySummary.coinsBalance}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleStartNewBookcasePlacement(newBcStyle, newBcWidth, newBcShelves)
+                        }
+                        className="w-full rounded-xl bg-emerald-400 py-2.5 text-xs font-extrabold text-[#0c1a12] shadow-lg hover:bg-emerald-300"
+                      >
+                        Escolher lugar no quarto (inclusive no meio!)
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* MODAL INTERATIVO DA PAREDE OU ATRÁS DA PORTA: Buscar / Google / Criar pôster com IA */}
         {posterDialog && (

@@ -72,6 +72,10 @@ export interface BookcaseUnit {
   customColor?: string | null;
   /** Cor individual da fita LED dessa estante (ex.: "#ffb627" ou "#a855f7"; null = segue o LED geral). */
   ledColor?: string | null;
+  /** LED individual ligado/desligado para esta estante (se omitido, segue room.ledOn). */
+  ledOn?: boolean;
+  /** Brilho individual do LED desta estante (0 .. 100; se omitido, segue room.ledBrightness). */
+  ledBrightness?: number;
 }
 
 export const BOOKCASE_COLOR_SWATCHES: Array<{ label: string; color: string | null }> = [
@@ -863,6 +867,8 @@ export interface RoomState {
   shelfStickers: ShelfSticker[];
   /** Brilho geral da iluminação do quarto (0 .. 100). */
   roomBrightness: number;
+  /** Cor da iluminação ambiente/teto do quarto (controlada pelo interruptor ao lado da porta!). */
+  roomLightColor?: string;
   /** Intensidade das fitas LED da estante (0 .. 100). */
   ledBrightness: number;
   /** Papel de parede personalizado na tela do PC do quarto. */
@@ -974,6 +980,15 @@ export function normalizeRoomState(
         ),
         style: BOOKCASE_STYLES.some((s) => s.key === b.style) ? b.style : "dark-walnut",
         customColor: typeof b.customColor === "string" ? b.customColor : null,
+        ledColor:
+          typeof b.ledColor === "string" && /^#[0-9a-f]{3,8}$/i.test(b.ledColor)
+            ? b.ledColor
+            : null,
+        ledOn: typeof b.ledOn === "boolean" ? b.ledOn : undefined,
+        ledBrightness:
+          typeof b.ledBrightness === "number" && Number.isFinite(b.ledBrightness)
+            ? Math.max(0, Math.min(100, b.ledBrightness))
+            : undefined,
       }));
     } else {
       bookcases = Array.from({ length: legacyBcCount }, (_, i) =>
@@ -1108,6 +1123,11 @@ export function normalizeRoomState(
         typeof parsed.roomBrightness === "number"
           ? Math.max(0, Math.min(100, parsed.roomBrightness))
           : 65,
+      roomLightColor:
+        typeof parsed.roomLightColor === "string" &&
+        /^#[0-9a-f]{3,8}$/i.test(parsed.roomLightColor)
+          ? parsed.roomLightColor
+          : "#fff4e0",
       ledBrightness:
         typeof parsed.ledBrightness === "number"
           ? Math.max(0, Math.min(100, parsed.ledBrightness))

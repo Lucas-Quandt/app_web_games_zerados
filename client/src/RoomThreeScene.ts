@@ -140,6 +140,8 @@ export interface RoomEditableHover {
     | "cinema-seat"
     | "cinema-screen"
     | "cinema-door"
+    | "light-switch"
+    | "bookcase-frame"
     | "furniture";
   label: string;
   screenX: number;
@@ -185,6 +187,8 @@ export interface RoomSceneCallbacks {
     x: number;
     surface: "front" | "top";
   }) => void;
+  onBookcaseClick?: (bookcaseId: number) => void;
+  onLightSwitchClick?: () => void;
   onLabelClick?: (labelId: string) => void;
   onDividerClick?: (dividerId: string) => void;
   onDividerMove?: (dividerId: string, x: number) => void;
@@ -2383,7 +2387,18 @@ export class RoomThreeController {
   private currentLedKey: RoomLedKey = "amber";
   private currentLedOn = true;
   private roomBrightness = 65;
+  private roomLightColor = "#fff4e0";
   private ledBrightness = 80;
+
+  // Interruptor 3D de luz ao lado da porta do quarto!
+  private lightSwitchHitMesh: THREE.Mesh | null = null;
+  private lightSwitchHighlight: THREE.LineSegments | null = null;
+  private lightSwitchRocker: THREE.Mesh | null = null;
+  private lightSwitchLedMat: THREE.MeshBasicMaterial | null = null;
+
+  // Estrutura externa clicável das estantes (edição individual de LED, estilo e nova estante!)
+  private bookcaseFrameMeshes: THREE.Mesh[] = [];
+  private bookcaseFrameHighlight!: THREE.Group;
 
   // Luzes do quarto (reguláveis em tempo real!)
   private hemiLight!: THREE.HemisphereLight;
@@ -3475,6 +3490,64 @@ export class RoomThreeController {
 
     this.scene.add(doorGroup);
 
+    // INTERRUPTOR 3D DE LUZ NA PAREDE AO LADO DA PORTA (controla a luz ambiente e cor do quarto!)
+    const swGroup = new THREE.Group();
+    swGroup.position.set(1.78, FLOOR_Y + 1.28, ROOM_FRONT_Z - 0.012);
+    swGroup.rotation.y = Math.PI;
+    const swPlateMat = new THREE.MeshStandardMaterial({
+      color: 0x262938,
+      roughness: 0.35,
+      metalness: 0.25,
+    });
+    const swBorderMat = new THREE.MeshStandardMaterial({
+      color: 0x3b4259,
+      roughness: 0.4,
+      metalness: 0.35,
+    });
+    const swPlate = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.165, 0.014), swPlateMat);
+    swPlate.castShadow = true;
+    swGroup.add(swPlate);
+
+    const swBezel = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.105, 0.018), swBorderMat);
+    swBezel.position.set(0, 0.004, 0.003);
+    swGroup.add(swBezel);
+
+    const swRockerMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      roughness: 0.28,
+      metalness: 0.1,
+    });
+    const swRocker = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.084, 0.018), swRockerMat);
+    swRocker.position.set(0, 0.004, 0.012);
+    swRocker.rotation.x = -0.2;
+    swGroup.add(swRocker);
+    this.lightSwitchRocker = swRocker;
+
+    const swLedMat = new THREE.MeshBasicMaterial({ color: 0xfff4e0 });
+    const swLed = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.008, 0.006), swLedMat);
+    swLed.position.set(0, -0.058, 0.011);
+    swGroup.add(swLed);
+    this.lightSwitchLedMat = swLedMat;
+
+    const swHighlightGeo = new THREE.BoxGeometry(0.145, 0.195, 0.036);
+    const swHighlight = new THREE.LineSegments(
+      new THREE.EdgesGeometry(swHighlightGeo),
+      new THREE.LineBasicMaterial({ color: 0x34d399 }),
+    );
+    swHighlight.position.set(0, 0, 0.01);
+    swHighlight.visible = false;
+    swGroup.add(swHighlight);
+    this.lightSwitchHighlight = swHighlight;
+
+    const swHit = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.28, 0.06),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    swHit.position.set(0, 0, 0.02);
+    swGroup.add(swHit);
+    this.lightSwitchHitMesh = swHit;
+    this.scene.add(swGroup);
+
     // CORREDOR + SALA DE CINEMA 3D VIZINHA (porta dupla com letreiro neon + telão gigante + 18 poltronas!)
     this.cinemaComplex = buildCinemaComplex3D(
       FLOOR_Y,
@@ -3650,6 +3723,17 @@ export class RoomThreeController {
     this.bookcaseGhostGroup.add(ghostFill, ghostEdges);
     this.bookcaseGhostGroup.visible = false;
     this.scene.add(this.bookcaseGhostGroup);
+
+    // 7. Destaque verde ao passar o mouse na estrutura da estante pra editar LED/estilo
+    this.bookcaseFrameHighlight = new THREE.Group();
+    const bcHlGeo = new THREE.BoxGeometry(1, 1, 1);
+    const bcHlEdges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(bcHlGeo),
+      new THREE.LineBasicMaterial({ color: 0x34d399 }),
+    );
+    this.bookcaseFrameHighlight.add(bcHlEdges);
+    this.bookcaseFrameHighlight.visible = false;
+    this.scene.add(this.bookcaseFrameHighlight);
   }
 
   private getBookcase(bookcaseId: number): BookcaseUnit {
@@ -3668,6 +3752,8 @@ export class RoomThreeController {
     this.figureHighlightRing.visible = false;
     this.bookHighlightMesh.visible = false;
     this.furnitureHighlightGroup.visible = false;
+    if (this.bookcaseFrameHighlight) this.bookcaseFrameHighlight.visible = false;
+    if (this.lightSwitchHighlight) this.lightSwitchHighlight.visible = false;
     if (this.bedsidePhone) this.bedsidePhone.highlightMesh.visible = false;
     if (this.goalsPlaque) this.goalsPlaque.highlightMesh.visible = false;
     this.callbacks.onEditableHover?.(null);
@@ -3707,6 +3793,8 @@ export class RoomThreeController {
     this.figureHighlightRing.visible = false;
     this.bookHighlightMesh.visible = false;
     this.furnitureHighlightGroup.visible = false;
+    if (this.bookcaseFrameHighlight) this.bookcaseFrameHighlight.visible = false;
+    if (this.lightSwitchHighlight) this.lightSwitchHighlight.visible = false;
     if (this.bedsidePhone) this.bedsidePhone.highlightMesh.visible = false;
     if (this.goalsPlaque) this.goalsPlaque.highlightMesh.visible = false;
 
@@ -3993,6 +4081,22 @@ export class RoomThreeController {
       }
     }
 
+    // 4b. Interruptor 3D de luz ao lado da porta
+    if (this.lightSwitchHitMesh) {
+      const swHits = this.raycaster.intersectObject(this.lightSwitchHitMesh, false);
+      if (swHits.length > 0) {
+        if (this.lightSwitchHighlight) this.lightSwitchHighlight.visible = true;
+        this.renderer.domElement.style.cursor = "pointer";
+        this.callbacks.onEditableHover?.({
+          kind: "light-switch",
+          label: "💡 Interruptor · Clique pra controlar a luz e a cor do quarto!",
+          screenX,
+          screenY,
+        });
+        return;
+      }
+    }
+
     // 5. Tábua da prateleira (escrever, divisória, esticar estante, mudar estilo ou colocar nova estante!)
     if (this.plankMeshes.length > 0) {
       const plankHits = this.raycaster.intersectObjects(this.plankMeshes, false);
@@ -4024,7 +4128,7 @@ export class RoomThreeController {
           this.shelfTopHighlight.visible = true;
           this.callbacks.onEditableHover?.({
             kind: "shelf-top",
-            label: "Prateleira editável · Divisória · Esticar estante · Nova estante",
+            label: "Prateleira editável · Colocar divisória ou adesivo",
             screenX,
             screenY,
           });
@@ -4045,6 +4149,30 @@ export class RoomThreeController {
             screenY,
           });
         }
+        return;
+      }
+    }
+
+    // 5a. Estrutura da estante (laterais, topo, fundo ou base -> editar LED, estilo e nova estante!)
+    if (this.bookcaseFrameMeshes.length > 0) {
+      const frameHits = this.raycaster.intersectObjects(this.bookcaseFrameMeshes, false);
+      if (frameHits.length > 0) {
+        const hit = frameHits[0]!;
+        const bcId = Number(hit.object.userData.bookcaseIndex ?? 0);
+        const bc = this.getBookcase(bcId);
+        const bcH = getBookcaseHeight(bc.shelfCount);
+        const bcNum = Math.max(1, this.bookcases.findIndex((b) => b.id === bc.id) + 1);
+        this.bookcaseFrameHighlight.position.set(bc.x, FLOOR_Y + bcH / 2, bc.z);
+        this.bookcaseFrameHighlight.rotation.y = bc.rotY;
+        this.bookcaseFrameHighlight.scale.set(bc.width + 0.05, bcH + 0.04, BOOKCASE_D + 0.05);
+        this.bookcaseFrameHighlight.visible = true;
+        this.renderer.domElement.style.cursor = "pointer";
+        this.callbacks.onEditableHover?.({
+          kind: "bookcase-frame",
+          label: `Estante ${bcNum} · Clique pra editar LED, estilo ou colocar nova estante`,
+          screenX,
+          screenY,
+        });
         return;
       }
     }
@@ -4126,6 +4254,7 @@ export class RoomThreeController {
     this.ledBookcaseEntries = [];
     this.shelfPlanes = [];
     this.plankMeshes = [];
+    this.bookcaseFrameMeshes = [];
     this.dragFrontPlanes = [];
     this.bookcaseTopMeshes = [];
 
@@ -4199,31 +4328,41 @@ export class RoomThreeController {
       leftSide.position.set(-w / 2 + SIDE_THICK / 2, bookcaseH / 2 - 0.06, 0);
       leftSide.castShadow = true;
       leftSide.receiveShadow = true;
+      leftSide.userData.bookcaseIndex = bc.id;
       unit.add(leftSide);
+      this.bookcaseFrameMeshes.push(leftSide);
 
       const rightSide = new THREE.Mesh(sideGeo, mats.side);
       rightSide.position.set(w / 2 - SIDE_THICK / 2, bookcaseH / 2 - 0.06, 0);
       rightSide.castShadow = true;
       rightSide.receiveShadow = true;
+      rightSide.userData.bookcaseIndex = bc.id;
       unit.add(rightSide);
+      this.bookcaseFrameMeshes.push(rightSide);
 
       const backPanel = new THREE.Mesh(backPanelGeo, mats.back);
       backPanel.position.set(0, bookcaseH / 2 - 0.06, -BOOKCASE_D / 2 + 0.015);
       backPanel.receiveShadow = true;
+      backPanel.userData.bookcaseIndex = bc.id;
       unit.add(backPanel);
+      this.bookcaseFrameMeshes.push(backPanel);
 
       const topCap = new THREE.Mesh(topCapGeo, mats.plank);
       topCap.position.set(0, bookcaseH - 0.06, 0.01);
       topCap.castShadow = true;
       topCap.receiveShadow = true;
       topCap.userData.figureSurface = "bookcase-top";
+      topCap.userData.bookcaseIndex = bc.id;
       unit.add(topCap);
       this.bookcaseTopMeshes.push(topCap);
+      this.bookcaseFrameMeshes.push(topCap);
 
       const plinth = new THREE.Mesh(plinthGeo, mats.side);
       plinth.position.set(0, -0.02, 0.005);
       plinth.receiveShadow = true;
+      plinth.userData.bookcaseIndex = bc.id;
       unit.add(plinth);
+      this.bookcaseFrameMeshes.push(plinth);
 
       // Plano frontal invisível por estante (acompanha a rotação da estante!)
       const dragPlane = new THREE.Mesh(dragPlaneGeo, invisibleMat);
@@ -4344,32 +4483,64 @@ export class RoomThreeController {
 
   private applyLightingLevels() {
     const rt = Math.max(0, Math.min(1, this.roomBrightness / 100));
-    const lt = Math.max(0, Math.min(1, this.ledBrightness / 100));
+    const globalLt = Math.max(0, Math.min(1, this.ledBrightness / 100));
+
+    const ambCol = new THREE.Color(this.roomLightColor || "#fff4e0");
+    const softKeyCol = ambCol.clone().lerp(new THREE.Color(0xffffff), 0.22);
+    const fillTint = ambCol.clone().lerp(new THREE.Color(0x99bbff), 0.35);
+
+    this.hemiLight.color.copy(ambCol);
+    this.keyLight.color.copy(softKeyCol);
+    this.fillLight.color.copy(fillTint);
+    this.ceilLight.color.copy(ambCol);
 
     this.hemiLight.intensity = 0.06 + rt * 1.18;
     this.keyLight.intensity = 0.05 + rt * 1.65;
     this.fillLight.intensity = 0.03 + rt * 0.62;
     this.ceilLight.intensity = rt * 2.25;
-    this.ceilDiffuserMat.color.setRGB(
-      0.22 + rt * 0.78,
-      0.19 + rt * 0.75,
-      0.15 + rt * 0.65,
-    );
+    this.ceilDiffuserMat.color.copy(ambCol).multiplyScalar(0.22 + rt * 0.78);
     this.renderer.toneMappingExposure = 0.86 + rt * 0.42;
 
-    const baseIntensity = (this.bookcases.length === 1 ? 0.68 : 0.92) * lt;
-    for (const light of this.ledLights) {
-      light.intensity = this.currentLedOn ? baseIntensity : 0;
+    if (this.lightSwitchRocker) {
+      this.lightSwitchRocker.rotation.x = rt > 0.01 ? -0.22 : 0.22;
     }
-    this.roomWallGlow.intensity = this.currentLedOn
-      ? (this.isMobile && this.mobileTier !== "high" ? 2.85 : 2.2) * lt
+    if (this.lightSwitchLedMat) {
+      this.lightSwitchLedMat.color.copy(rt > 0.01 ? ambCol : new THREE.Color(0xef4444));
+    }
+
+    const baseScale = this.bookcases.length === 1 ? 0.68 : 0.92;
+    if (this.ledBookcaseEntries.length > 0) {
+      for (const entry of this.ledBookcaseEntries) {
+        const bc = this.getBookcase(entry.bookcaseId);
+        const bcLedOn = bc.ledOn ?? this.currentLedOn;
+        const bcLt = Math.max(0, Math.min(1, (bc.ledBrightness ?? this.ledBrightness) / 100));
+        const intensity = bcLedOn ? baseScale * bcLt : 0;
+        for (const l of entry.lights) {
+          l.intensity = intensity;
+        }
+      }
+    } else {
+      for (const light of this.ledLights) {
+        light.intensity = this.currentLedOn ? baseScale * globalLt : 0;
+      }
+    }
+
+    const primaryBc = this.bookcases[0];
+    const primaryLedOn = primaryBc?.ledOn ?? this.currentLedOn;
+    const primaryLt = Math.max(
+      0,
+      Math.min(1, (primaryBc?.ledBrightness ?? this.ledBrightness) / 100),
+    );
+    this.roomWallGlow.intensity = primaryLedOn
+      ? (this.isMobile && this.mobileTier !== "high" ? 2.85 : 2.2) * primaryLt
       : 0.12 * rt;
     if (this.isMobile) {
-      const ledColor =
-        ROOM_LEDS.find((l) => l.key === this.currentLedKey)?.hex ?? 0xffb627;
+      const ledColorHex = primaryBc?.ledColor
+        ? new THREE.Color(primaryBc.ledColor).getHex()
+        : (ROOM_LEDS.find((l) => l.key === this.currentLedKey)?.hex ?? 0xffb627);
       const useEmissiveShelf = this.mobileTier !== "high";
-      this.woodBackMat.emissive.setHex(this.currentLedOn && useEmissiveShelf ? ledColor : 0x000000);
-      this.woodBackMat.emissiveIntensity = this.currentLedOn && useEmissiveShelf ? 0.16 * lt : 0;
+      this.woodBackMat.emissive.setHex(primaryLedOn && useEmissiveShelf ? ledColorHex : 0x000000);
+      this.woodBackMat.emissiveIntensity = primaryLedOn && useEmissiveShelf ? 0.16 * primaryLt : 0;
     }
   }
 
@@ -5984,8 +6155,10 @@ export class RoomThreeController {
     }
     if (this.ledBookcaseEntries.length > 0) {
       for (const entry of this.ledBookcaseEntries) {
+        const bc = this.getBookcase(entry.bookcaseId);
+        const bcLedOn = bc.ledOn ?? enabled;
         const col = bcColorMap.get(entry.bookcaseId) ?? globalColor;
-        entry.mat.color.copy(enabled ? col : offColor);
+        entry.mat.color.copy(bcLedOn ? col : offColor);
         for (const l of entry.lights) l.color.copy(col);
       }
     } else {
@@ -6003,9 +6176,12 @@ export class RoomThreeController {
     this.applyLightingLevels();
   }
 
-  public setRoomLighting(roomBrightness: number, ledBrightness: number) {
+  public setRoomLighting(roomBrightness: number, ledBrightness: number, roomLightColor?: string) {
     this.roomBrightness = Math.max(0, Math.min(100, roomBrightness));
     this.ledBrightness = Math.max(0, Math.min(100, ledBrightness));
+    if (roomLightColor) {
+      this.roomLightColor = roomLightColor;
+    }
     this.applyLightingLevels();
   }
 
@@ -7001,6 +7177,15 @@ export class RoomThreeController {
       }
     }
 
+    // 2b. Interruptor 3D de luz ao lado da porta -> controlar luz ambiente e cor do quarto!
+    if (this.lightSwitchHitMesh) {
+      const swHits = this.raycaster.intersectObject(this.lightSwitchHitMesh, false);
+      if (swHits.length > 0) {
+        this.callbacks.onLightSwitchClick?.();
+        return;
+      }
+    }
+
     // 3. Pôster / quadro já pendurado na parede ou porta
     if (this.postersGroup.children.length > 0) {
       const pHits = this.raycaster.intersectObjects(this.postersGroup.children, true);
@@ -7029,6 +7214,17 @@ export class RoomThreeController {
           x: localX,
           surface: isTop ? "top" : "front",
         });
+        return;
+      }
+    }
+
+    // 4a. Estrutura externa da estante (laterais, topo, fundo ou base -> editar LED, estilo e nova estante!)
+    if (this.bookcaseFrameMeshes.length > 0) {
+      const frameHits = this.raycaster.intersectObjects(this.bookcaseFrameMeshes, false);
+      if (frameHits.length > 0) {
+        const hit = frameHits[0]!;
+        const bookcase = Number(hit.object.userData.bookcaseIndex ?? 0);
+        this.callbacks.onBookcaseClick?.(bookcase);
         return;
       }
     }
