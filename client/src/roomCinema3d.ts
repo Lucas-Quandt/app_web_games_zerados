@@ -259,28 +259,57 @@ export function buildCinemaComplex3D(
     bbR.position.set(roomHalfW - 0.02, floorY + 0.07, corridorMidZ);
     root.add(bbR);
 
-    // Parede esquerda recortada no vão do elevador (largura 1.44m × altura 2.26m)
+    // Helper de UV proporcional para paredes recortadas (papel de parede 100% contínuo sem encolher sobre portas/elevador!)
+    const remapPlaneUv = (
+      geo: THREE.PlaneGeometry,
+      uMin: number,
+      uMax: number,
+      vMin: number,
+      vMax: number,
+    ) => {
+      const uv = geo.attributes.uv as THREE.BufferAttribute;
+      for (let i = 0; i < uv.count; i++) {
+        const u = uv.getX(i);
+        const v = uv.getY(i);
+        uv.setXY(i, uMin + u * (uMax - uMin), vMin + v * (vMax - vMin));
+      }
+      uv.needsUpdate = true;
+      return geo;
+    };
+
+    // Parede esquerda recortada no vão do elevador (largura 1.44m × altura 2.26m) com UV contínua!
     const elevHalfW = 0.72;
     const elevH = 2.26;
     const sideSegLen = Math.max(0.15, (corridorLen - elevHalfW * 2) / 2);
     for (const sz of [-1, 1]) {
+      const zCenter = corridorMidZ + sz * (elevHalfW + sideSegLen / 2);
+      const z0 = zCenter - sideSegLen / 2;
+      const z1 = zCenter + sideSegLen / 2;
+      const uMin = (CORRIDOR_END_Z - z1) / corridorLen;
+      const uMax = (CORRIDOR_END_Z - z0) / corridorLen;
       const seg = new THREE.Mesh(
-        trackGeo(new THREE.PlaneGeometry(sideSegLen, corridorH)),
+        trackGeo(remapPlaneUv(new THREE.PlaneGeometry(sideSegLen, corridorH), uMin, uMax, 0, 1)),
         corridorWallMat,
       );
       seg.rotation.y = Math.PI / 2;
-      seg.position.set(
-        -roomHalfW,
-        floorY + corridorH / 2,
-        corridorMidZ + sz * (elevHalfW + sideSegLen / 2),
-      );
+      seg.position.set(-roomHalfW, floorY + corridorH / 2, zCenter);
       seg.userData.roomWall = "corridor-left" satisfies RoomWallId;
       root.add(seg);
       corridorWallMeshes.push({ wall: "corridor-left", mesh: seg });
     }
     const topSegH = Math.max(0.2, corridorH - elevH);
+    const elevU0 = (CORRIDOR_END_Z - (corridorMidZ + elevHalfW)) / corridorLen;
+    const elevU1 = (CORRIDOR_END_Z - (corridorMidZ - elevHalfW)) / corridorLen;
     const topSeg = new THREE.Mesh(
-      trackGeo(new THREE.PlaneGeometry(elevHalfW * 2, topSegH)),
+      trackGeo(
+        remapPlaneUv(
+          new THREE.PlaneGeometry(elevHalfW * 2, topSegH),
+          elevU0,
+          elevU1,
+          elevH / corridorH,
+          1,
+        ),
+      ),
       corridorWallMat,
     );
     topSeg.rotation.y = Math.PI / 2;
@@ -290,7 +319,25 @@ export function buildCinemaComplex3D(
     corridorWallMeshes.push({ wall: "corridor-left", mesh: topSeg });
   }
 
-  // Parede sólida do lado do corredor voltada para o Quarto (fecha completamente a vista, deixando só o vão da porta em X=2.55!)
+  // Parede sólida do lado do corredor voltada para o Quarto (fecha completamente a vista, deixando só o vão da porta em X=2.55 com UV contínua!)
+  const remapNorthUv = (
+    geo: THREE.PlaneGeometry,
+    x0: number,
+    x1: number,
+    y0: number,
+    y1: number,
+  ) => {
+    const uMin = (x0 - -roomHalfW) / roomW;
+    const uMax = (x1 - -roomHalfW) / roomW;
+    const vMin = (y0 - floorY) / corridorH;
+    const vMax = (y1 - floorY) / corridorH;
+    const uv = geo.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, uMin + uv.getX(i) * (uMax - uMin), vMin + uv.getY(i) * (vMax - vMin));
+    }
+    uv.needsUpdate = true;
+    return geo;
+  };
   const bedDoorX = 2.55;
   const bedDoorHalfW = 0.47;
   const bedDoorH = 2.16;
@@ -299,7 +346,15 @@ export function buildCinemaComplex3D(
   const bedTopH = Math.max(0.2, corridorH - bedDoorH);
 
   const corrNorthLeft = new THREE.Mesh(
-    trackGeo(new THREE.PlaneGeometry(bedLeftW, corridorH)),
+    trackGeo(
+      remapNorthUv(
+        new THREE.PlaneGeometry(bedLeftW, corridorH),
+        -roomHalfW,
+        bedDoorX - bedDoorHalfW,
+        floorY,
+        floorY + corridorH,
+      ),
+    ),
     corridorWallMat,
   );
   corrNorthLeft.position.set(-roomHalfW + bedLeftW / 2, floorY + corridorH / 2, CORRIDOR_NORTH_FACE_Z);
@@ -308,7 +363,15 @@ export function buildCinemaComplex3D(
   corridorWallMeshes.push({ wall: "corridor-north", mesh: corrNorthLeft });
 
   const corrNorthRight = new THREE.Mesh(
-    trackGeo(new THREE.PlaneGeometry(bedRightW, corridorH)),
+    trackGeo(
+      remapNorthUv(
+        new THREE.PlaneGeometry(bedRightW, corridorH),
+        bedDoorX + bedDoorHalfW,
+        roomHalfW,
+        floorY,
+        floorY + corridorH,
+      ),
+    ),
     corridorWallMat,
   );
   corrNorthRight.position.set(
@@ -321,7 +384,15 @@ export function buildCinemaComplex3D(
   corridorWallMeshes.push({ wall: "corridor-north", mesh: corrNorthRight });
 
   const corrNorthTop = new THREE.Mesh(
-    trackGeo(new THREE.PlaneGeometry(bedDoorHalfW * 2, bedTopH)),
+    trackGeo(
+      remapNorthUv(
+        new THREE.PlaneGeometry(bedDoorHalfW * 2, bedTopH),
+        bedDoorX - bedDoorHalfW,
+        bedDoorX + bedDoorHalfW,
+        floorY + bedDoorH,
+        floorY + corridorH,
+      ),
+    ),
     corridorWallMat,
   );
   corrNorthTop.position.set(

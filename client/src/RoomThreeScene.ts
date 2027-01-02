@@ -2945,68 +2945,81 @@ export class RoomThreeController {
     this.scene.add(backWall);
     this.wallMeshes.push({ wall: "back", mesh: backWall });
 
-    // Parede oposta (atrás do jogador quando olha pras estantes) — COM VÃO REAL RECORTADO PRA PORTA!
+    // Helper para mapear UVs proporcionais à parede inteira — garante papel de parede 100% CONTÍNUO sem emendas nem partes encolhidas ao redor de portas e janelas!
+    const remapPlaneUv = (
+      geo: THREE.PlaneGeometry,
+      uMin: number,
+      uMax: number,
+      vMin: number,
+      vMax: number,
+    ) => {
+      const uv = geo.attributes.uv as THREE.BufferAttribute;
+      for (let i = 0; i < uv.count; i++) {
+        const u = uv.getX(i);
+        const v = uv.getY(i);
+        uv.setXY(i, uMin + u * (uMax - uMin), vMin + v * (vMax - vMin));
+      }
+      uv.needsUpdate = true;
+      return geo;
+    };
+
+    // Parede oposta (atrás do jogador quando olha pras estantes) — COM VÃO REAL RECORTADO PRA PORTA e UV contínua!
     const doorHoleHalfW = 0.47;
     const doorHoleH = 2.16;
     const doorLeftX = DOOR_CENTER_X - doorHoleHalfW; // 2.08
     const doorRightX = DOOR_CENTER_X + doorHoleHalfW; // 3.02
 
-    const leftSegW = doorLeftX - -ROOM_HALF_W;
-    const frontWallLeft = new THREE.Mesh(new THREE.PlaneGeometry(leftSegW, wallH), wallMat);
-    frontWallLeft.rotation.y = Math.PI;
-    frontWallLeft.position.set(-ROOM_HALF_W + leftSegW / 2, wallCenterY, ROOM_FRONT_Z);
-    frontWallLeft.receiveShadow = true;
-    frontWallLeft.userData.roomWall = "front" satisfies RoomWallId;
-    this.scene.add(frontWallLeft);
-    this.wallMeshes.push({ wall: "front", mesh: frontWallLeft });
+    const addFrontWallSeg = (x0: number, x1: number, y0: number, y1: number) => {
+      const segW = Math.max(0.05, x1 - x0);
+      const segH = Math.max(0.05, y1 - y0);
+      // rotation.y = Math.PI -> local -X = +X (u=0 em ROOM_HALF_W, u=1 em -ROOM_HALF_W)
+      const uMin = (ROOM_HALF_W - x1) / roomW;
+      const uMax = (ROOM_HALF_W - x0) / roomW;
+      const vMin = (y0 - FLOOR_Y) / wallH;
+      const vMax = (y1 - FLOOR_Y) / wallH;
+      const m = new THREE.Mesh(
+        remapPlaneUv(new THREE.PlaneGeometry(segW, segH), uMin, uMax, vMin, vMax),
+        wallMat,
+      );
+      m.rotation.y = Math.PI;
+      m.position.set((x0 + x1) / 2, (y0 + y1) / 2, ROOM_FRONT_Z);
+      m.receiveShadow = true;
+      m.userData.roomWall = "front" satisfies RoomWallId;
+      this.scene.add(m);
+      this.wallMeshes.push({ wall: "front", mesh: m });
+    };
+    addFrontWallSeg(-ROOM_HALF_W, doorLeftX, FLOOR_Y, ROOM_CEIL_Y);
+    addFrontWallSeg(doorRightX, ROOM_HALF_W, FLOOR_Y, ROOM_CEIL_Y);
+    addFrontWallSeg(doorLeftX, doorRightX, FLOOR_Y + doorHoleH, ROOM_CEIL_Y);
 
-    const rightSegW = ROOM_HALF_W - doorRightX;
-    const frontWallRight = new THREE.Mesh(new THREE.PlaneGeometry(rightSegW, wallH), wallMat);
-    frontWallRight.rotation.y = Math.PI;
-    frontWallRight.position.set(doorRightX + rightSegW / 2, wallCenterY, ROOM_FRONT_Z);
-    frontWallRight.receiveShadow = true;
-    frontWallRight.userData.roomWall = "front" satisfies RoomWallId;
-    this.scene.add(frontWallRight);
-    this.wallMeshes.push({ wall: "front", mesh: frontWallRight });
-
-    const transomH = Math.max(0.2, ROOM_CEIL_Y - (FLOOR_Y + doorHoleH));
-    const frontWallTop = new THREE.Mesh(
-      new THREE.PlaneGeometry(doorHoleHalfW * 2, transomH),
-      wallMat,
-    );
-    frontWallTop.rotation.y = Math.PI;
-    frontWallTop.position.set(
-      DOOR_CENTER_X,
-      FLOOR_Y + doorHoleH + transomH / 2,
-      ROOM_FRONT_Z,
-    );
-    frontWallTop.receiveShadow = true;
-    frontWallTop.userData.roomWall = "front" satisfies RoomWallId;
-    this.scene.add(frontWallTop);
-    this.wallMeshes.push({ wall: "front", mesh: frontWallTop });
-
-    // Parede esquerda (com vão real recortado na Janela 3D em Z=2.85, Y=1.62 pra as portinhas abrirem pra FORA!)
+    // Parede esquerda (com vão real recortado na Janela 3D em Z=2.85, Y=1.62 e UV 100% contínua!)
     const winHoleZ0 = 2.85 - 0.77;
     const winHoleZ1 = 2.85 + 0.77;
     const winHoleY0 = 1.62 - 0.6;
     const winHoleY1 = 1.62 + 0.6;
-    const addLeftWallSeg = (segW: number, segH: number, cy: number, cz: number) => {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(segW, segH), sideWallMat);
+    const addLeftWallSeg = (z0: number, z1: number, y0: number, y1: number) => {
+      const segW = Math.max(0.05, z1 - z0);
+      const segH = Math.max(0.05, y1 - y0);
+      // rotation.y = +Math.PI/2 -> local -X = +Z (u=0 em ROOM_FRONT_Z, u=1 em ROOM_BACK_Z)
+      const uMin = (ROOM_FRONT_Z - z1) / roomD;
+      const uMax = (ROOM_FRONT_Z - z0) / roomD;
+      const vMin = (y0 - FLOOR_Y) / wallH;
+      const vMax = (y1 - FLOOR_Y) / wallH;
+      const m = new THREE.Mesh(
+        remapPlaneUv(new THREE.PlaneGeometry(segW, segH), uMin, uMax, vMin, vMax),
+        sideWallMat,
+      );
       m.rotation.y = Math.PI / 2;
-      m.position.set(-ROOM_HALF_W, cy, cz);
+      m.position.set(-ROOM_HALF_W, (y0 + y1) / 2, (z0 + z1) / 2);
       m.receiveShadow = true;
       m.userData.roomWall = "left" satisfies RoomWallId;
       this.scene.add(m);
       this.wallMeshes.push({ wall: "left", mesh: m });
     };
-    const lwBackLen = Math.max(0.2, winHoleZ0 - ROOM_BACK_Z);
-    addLeftWallSeg(lwBackLen, wallH, wallCenterY, ROOM_BACK_Z + lwBackLen / 2);
-    const lwFrontLen = Math.max(0.2, ROOM_FRONT_Z - winHoleZ1);
-    addLeftWallSeg(lwFrontLen, wallH, wallCenterY, winHoleZ1 + lwFrontLen / 2);
-    const lwBotH = Math.max(0.1, winHoleY0 - FLOOR_Y);
-    addLeftWallSeg(winHoleZ1 - winHoleZ0, lwBotH, FLOOR_Y + lwBotH / 2, 2.85);
-    const lwTopH = Math.max(0.1, ROOM_CEIL_Y - winHoleY1);
-    addLeftWallSeg(winHoleZ1 - winHoleZ0, lwTopH, winHoleY1 + lwTopH / 2, 2.85);
+    addLeftWallSeg(ROOM_BACK_Z, winHoleZ0, FLOOR_Y, ROOM_CEIL_Y);
+    addLeftWallSeg(winHoleZ1, ROOM_FRONT_Z, FLOOR_Y, ROOM_CEIL_Y);
+    addLeftWallSeg(winHoleZ0, winHoleZ1, FLOOR_Y, winHoleY0);
+    addLeftWallSeg(winHoleZ0, winHoleZ1, winHoleY1, ROOM_CEIL_Y);
 
     // Parede direita
     const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(roomD, wallH), sideWallMat);
