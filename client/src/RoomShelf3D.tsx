@@ -893,8 +893,35 @@ function RoomShelf3DInner({
   const [windowLookMode, setWindowLookMode] = useState(false);
   const [windowHeadingOffset, setWindowHeadingOffset] = useState(0);
   const [windowPitchOffset, setWindowPitchOffset] = useState(0);
-  const [windowDragDelta, setWindowDragDelta] = useState<{ dh: number; dp: number } | null>(null);
-  const windowDragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [windowResetSeq, setWindowResetSeq] = useState(0);
+  const [windowUrlPaste, setWindowUrlPaste] = useState("");
+
+  function stepGeoCoords(lat: number, lng: number, bearingDeg: number, meters: number): { lat: number; lng: number } {
+    const rad = (bearingDeg * Math.PI) / 180;
+    const dLat = (meters * Math.cos(rad)) / 111320;
+    const cosLat = Math.max(0.15, Math.cos((lat * Math.PI) / 180));
+    const dLng = (meters * Math.sin(rad)) / (111320 * cosLat);
+    return {
+      lat: Number((lat + dLat).toFixed(6)),
+      lng: Number((lng + dLng).toFixed(6)),
+    };
+  }
+
+  function parseGoogleStreetViewUrl(raw: string): { lat: number; lng: number; heading?: number; pitch?: number } | null {
+    const text = raw.trim();
+    const m = text.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:,([^/?#]+))?/);
+    if (!m) return null;
+    const lat = Number(m[1]);
+    const lng = Number(m[2]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    const extra = m[3] ?? "";
+    const hMatch = extra.match(/(\d+(?:\.\d+)?)h/);
+    const tMatch = extra.match(/(\d+(?:\.\d+)?)t/);
+    const heading = hMatch ? ((Math.round(Number(hMatch[1])) % 360) + 360) % 360 : undefined;
+    // No Google Maps, 90t = horizonte reto (0° pitch); >90t olha pra cima, <90t olha pra baixo
+    const pitch = tMatch ? Math.max(-35, Math.min(35, Math.round(Number(tMatch[1]) - 90))) : undefined;
+    return { lat, lng, heading, pitch };
+  }
 
   const effectiveWindowOpen = readOnly
     ? (visitorWindowOpenOverride ?? Boolean(room.windowOpen))
@@ -918,6 +945,19 @@ function RoomShelf3DInner({
 
   async function handleSearchWindowStreetView() {
     const q = windowAddressInput.trim();
+    const parsedDirect = parseGoogleStreetViewUrl(q);
+    if (parsedDirect) {
+      setWindowSearchError(null);
+      setWindowDraftView({
+        address: "Local do Google Street View",
+        displayName: `${parsedDirect.lat.toFixed(5)}, ${parsedDirect.lng.toFixed(5)}`,
+        lat: parsedDirect.lat,
+        lng: parsedDirect.lng,
+        heading: parsedDirect.heading ?? 0,
+        pitch: parsedDirect.pitch ?? 0,
+      });
+      return;
+    }
     if (q.length < 3) {
       setWindowSearchError("Digite um endereço mais completo (ex.: Rua, número, cidade).");
       return;
@@ -6442,8 +6482,8 @@ function RoomShelf3DInner({
             transformOrigin: "0 0",
             visibility: "hidden",
             opacity: 0,
-            zIndex: 11,
-            pointerEvents: "none",
+            zIndex: windowLookMode ? 36 : 11,
+            pointerEvents: windowLookMode && effectiveWindowOpen ? "auto" : "none",
             overflow: "hidden",
             borderRadius: 2,
             backgroundColor: "#14203c",
@@ -6452,12 +6492,12 @@ function RoomShelf3DInner({
           {effectiveWindowView && (
             <>
               <iframe
-                key={`${effectiveWindowView.lat},${effectiveWindowView.lng},${effectiveWindowView.heading},${effectiveWindowView.pitch}`}
+                key={`${effectiveWindowView.lat},${effectiveWindowView.lng},${effectiveWindowView.heading},${effectiveWindowView.pitch},${windowResetSeq}`}
                 src={buildStreetViewEmbedUrl(effectiveWindowView)}
                 title={`Vista da janela: ${effectiveWindowView.displayName || effectiveWindowView.address}`}
                 loading="lazy"
                 referrerPolicy="no-referrer-when-downgrade"
-                className="pointer-events-none h-full w-full border-0 transition-all duration-500"
+                className={`${windowLookMode && effectiveWindowOpen ? "pointer-events-auto" : "pointer-events-none"} h-full w-full border-0 transition-all duration-500`}
                 style={{
                   transform: "scale(1.24)",
                   filter: effectiveWindowOpen
@@ -12720,142 +12760,70 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* MODO OLHAR PELA JANELA: arraste ou use os botões pra girar a vista de um lado pro outro (100% travado na janela, sem andar no Street View!) */}
+        {/* MODO OLHAR PELA JANELA: giro 100% contínuo (60 FPS) direto arrastando dentro da janela aberta! */}
         {windowLookMode && effectiveWindowView && !windowEditorOpen && !peepholeOpen && (
           <div className="pointer-events-none absolute inset-0 z-40">
-            {/* Área central invisível para arrastar e girar a vista sem sair da janela */}
-            <div
-              className="pointer-events-auto absolute inset-x-[14%] top-16 bottom-32 cursor-grab active:cursor-grabbing"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                e.currentTarget.setPointerCapture(e.pointerId);
-                windowDragStartRef.current = { x: e.clientX, y: e.clientY };
-                setWindowDragDelta({ dh: 0, dp: 0 });
-              }}
-              onPointerMove={(e) => {
-                if (!windowDragStartRef.current) return;
-                const dx = e.clientX - windowDragStartRef.current.x;
-                const dy = e.clientY - windowDragStartRef.current.y;
-                const dh = Math.round(-dx * 0.28);
-                const dp = Math.round(dy * 0.14);
-                setWindowDragDelta({ dh, dp });
-              }}
-              onPointerUp={(e) => {
-                if (!windowDragStartRef.current) return;
-                const dx = e.clientX - windowDragStartRef.current.x;
-                const dy = e.clientY - windowDragStartRef.current.y;
-                windowDragStartRef.current = null;
-                setWindowDragDelta(null);
-                if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
-                  const dh = Math.round(-dx * 0.28);
-                  const dp = Math.round(dy * 0.14);
-                  setWindowHeadingOffset((prev) => Math.max(-85, Math.min(85, prev + dh)));
-                  setWindowPitchOffset((prev) => Math.max(-20, Math.min(20, prev + dp)));
-                }
-              }}
-            >
-              {windowDragDelta && (Math.abs(windowDragDelta.dh) > 3 || Math.abs(windowDragDelta.dp) > 3) && (
-                <div className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/85 px-4 py-2 text-xs font-extrabold text-amber-300 shadow-2xl ring-1 ring-amber-400/50">
-                  🧭 Girando vista:{" "}
-                  {((Math.round(effectiveWindowView.heading + windowDragDelta.dh) % 360) + 360) % 360}°
-                </div>
-              )}
-            </div>
-
             {/* Aviso superior discreto */}
             <div className="pointer-events-auto absolute top-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/85 px-4 py-1.5 text-[11px] font-extrabold text-amber-200 shadow-2xl ring-1 ring-amber-400/45 backdrop-blur-md">
-              <span>🔒 Preso na sua janela (sem andar na rua) · Arraste ou use os botões pra olhar pros lados!</span>
+              <span>🪟 Arraste dentro da janela pra girar a rua continuamente! (Se clicar no chão sem querer, use “Voltar pra janela”)</span>
             </div>
 
-            {/* Barra inferior de giro livre da vista (esquerda / direita / cima / baixo / salvar / sair) */}
-            <div className="pointer-events-auto absolute bottom-5 left-1/2 flex w-[min(94%,580px)] -translate-x-1/2 flex-col gap-2 rounded-3xl border border-amber-300/35 bg-[#101422]/92 px-4 py-3 text-white shadow-2xl backdrop-blur-md">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setWindowHeadingOffset((v) => Math.max(-85, v - 22))}
-                    className="rounded-xl bg-white/12 px-2.5 py-1.5 text-xs font-extrabold hover:bg-white/22"
-                  >
-                    ◀ Esquerda
-                  </button>
+            {/* Barra inferior compacta */}
+            <div className="pointer-events-auto absolute bottom-5 left-1/2 flex w-[min(94%,560px)] -translate-x-1/2 flex-wrap items-center justify-between gap-2 rounded-full border border-amber-300/35 bg-[#101422]/92 px-4 py-2.5 text-white shadow-2xl backdrop-blur-md">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWindowHeadingOffset(0);
+                    setWindowPitchOffset(0);
+                    setWindowResetSeq((s) => s + 1);
+                  }}
+                  className="rounded-full bg-amber-400/20 px-3 py-1.5 text-xs font-extrabold text-amber-200 ring-1 ring-amber-400/45 hover:bg-amber-400/35"
+                >
+                  ↺ Voltar pra minha janela
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWindowHeadingOffset((v) => v - 25)}
+                  className="rounded-full bg-white/12 px-2.5 py-1.5 text-xs font-extrabold hover:bg-white/22"
+                >
+                  ◀
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWindowHeadingOffset((v) => v + 25)}
+                  className="rounded-full bg-white/12 px-2.5 py-1.5 text-xs font-extrabold hover:bg-white/22"
+                >
+                  ▶
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {!readOnly && (windowHeadingOffset !== 0 || windowPitchOffset !== 0) && (
                   <button
                     type="button"
                     onClick={() => {
+                      if (!effectiveWindowView) return;
+                      setRoom((prev) => ({
+                        ...prev,
+                        windowView: effectiveWindowView,
+                      }));
                       setWindowHeadingOffset(0);
                       setWindowPitchOffset(0);
+                      setRoomToast("🧭 Novo ângulo padrão da janela salvo!");
                     }}
-                    className="rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-bold text-amber-200 hover:bg-white/20"
+                    className="rounded-full bg-emerald-400 px-3 py-1.5 text-xs font-extrabold text-[#0b1713] shadow hover:brightness-105"
                   >
-                    ↺ Frente
+                    💾 Salvar ângulo
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setWindowHeadingOffset((v) => Math.min(85, v + 22))}
-                    className="rounded-xl bg-white/12 px-2.5 py-1.5 text-xs font-extrabold hover:bg-white/22"
-                  >
-                    Direita ▶
-                  </button>
-                  <button
-                    type="button"
-                    title="Olhar mais pra cima"
-                    onClick={() => setWindowPitchOffset((v) => Math.min(20, v + 8))}
-                    className="rounded-xl bg-white/10 px-2 py-1.5 text-xs font-bold hover:bg-white/20"
-                  >
-                    ▲
-                  </button>
-                  <button
-                    type="button"
-                    title="Olhar mais pra baixo"
-                    onClick={() => setWindowPitchOffset((v) => Math.max(-20, v - 8))}
-                    className="rounded-xl bg-white/10 px-2 py-1.5 text-xs font-bold hover:bg-white/20"
-                  >
-                    ▼
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  {!readOnly && (windowHeadingOffset !== 0 || windowPitchOffset !== 0) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!effectiveWindowView) return;
-                        setRoom((prev) => ({
-                          ...prev,
-                          windowView: effectiveWindowView,
-                        }));
-                        setWindowHeadingOffset(0);
-                        setWindowPitchOffset(0);
-                        setRoomToast("🧭 Novo ângulo da janela salvo!");
-                      }}
-                      className="rounded-xl bg-emerald-400 px-3 py-1.5 text-xs font-extrabold text-[#0b1713] shadow hover:brightness-105"
-                    >
-                      💾 Salvar ângulo
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setWindowLookMode(false)}
-                    className="inline-flex items-center gap-1 rounded-xl bg-white px-3 py-1.5 text-xs font-extrabold text-[#141a38] shadow hover:bg-amber-200"
-                  >
-                    <X size={13} /> Voltar pro quarto
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 text-[10.5px] font-bold text-white/70">
-                <span>◀ -85°</span>
-                <input
-                  type="range"
-                  min={-85}
-                  max={85}
-                  value={windowHeadingOffset}
-                  onChange={(e) => setWindowHeadingOffset(Number(e.target.value))}
-                  className="flex-1 accent-amber-400"
-                />
-                <span>+85° ▶</span>
-                <span className="rounded-md bg-black/50 px-1.5 py-0.5 font-mono text-amber-300">
-                  {effectiveWindowView.heading}°
-                </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setWindowLookMode(false)}
+                  className="inline-flex items-center gap-1 rounded-full bg-white px-3.5 py-1.5 text-xs font-extrabold text-[#141a38] shadow hover:bg-amber-200"
+                >
+                  <X size={13} /> Voltar pro quarto
+                </button>
               </div>
             </div>
           </div>
@@ -12918,30 +12886,89 @@ function RoomShelf3DInner({
               )}
 
               {windowDraftView ? (
-                <div className="space-y-2.5">
+                <div className="max-h-[62vh] space-y-2.5 overflow-y-auto pr-0.5">
                   <div className="relative aspect-[16/10] w-full overflow-hidden rounded-2xl border-2 border-amber-400/35 bg-black shadow-inner">
                     <iframe
                       key={`preview-${windowDraftView.lat},${windowDraftView.lng},${windowDraftView.heading},${windowDraftView.pitch}`}
                       src={buildStreetViewEmbedUrl(windowDraftView)}
                       title="Prévia da vista da janela no Street View"
                       referrerPolicy="no-referrer-when-downgrade"
-                      className="pointer-events-none h-full w-full border-0"
-                      style={{ transform: "scale(1.16)" }}
+                      className="h-full w-full border-0"
                     />
-                    <div className="pointer-events-none absolute right-2 bottom-2 rounded-full bg-black/75 px-2.5 py-1 text-[10px] font-bold text-amber-200">
-                      🧭 {windowDraftView.heading}° · Olhando pra rua
+                    <div className="pointer-events-none absolute right-2 bottom-2 rounded-full bg-black/80 px-2.5 py-1 text-[10px] font-bold text-amber-200">
+                      🧭 {windowDraftView.heading}° · Arraste pra olhar ao redor
                     </div>
                   </div>
 
                   <p className="truncate text-[11px] text-white/70">
-                    📍 {windowDraftView.displayName}
+                    📍 {windowDraftView.displayName} ({windowDraftView.lat.toFixed(5)}, {windowDraftView.lng.toFixed(5)})
                   </p>
 
-                  {/* Ajuste fino caso a casa esteja do outro lado da calçada ou numa esquina */}
+                  {/* Controles de CAMINHAR PELA RUA (salvam exatamente o novo ponto onde você parar!) + GIRAR ÂNGULO */}
                   <div className="space-y-2 rounded-2xl bg-black/35 p-2.5 ring-1 ring-white/10">
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-[11px] font-extrabold text-sky-300">
+                        🚶 Caminhar pela rua (salva a posição exata):
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWindowDraftView((v) => {
+                              if (!v) return v;
+                              const next = stepGeoCoords(v.lat, v.lng, (v.heading - 90 + 360) % 360, 12);
+                              return { ...v, ...next };
+                            })
+                          }
+                          className="rounded-lg bg-sky-500/20 px-2 py-1 text-[10.5px] font-extrabold text-sky-200 ring-1 ring-sky-400/35 hover:bg-sky-500/35"
+                        >
+                          ⬅️ Rua esq.
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWindowDraftView((v) => {
+                              if (!v) return v;
+                              const next = stepGeoCoords(v.lat, v.lng, v.heading, 12);
+                              return { ...v, ...next };
+                            })
+                          }
+                          className="rounded-lg bg-sky-500/20 px-2 py-1 text-[10.5px] font-extrabold text-sky-200 ring-1 ring-sky-400/35 hover:bg-sky-500/35"
+                        >
+                          ⬆️ Frente
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWindowDraftView((v) => {
+                              if (!v) return v;
+                              const next = stepGeoCoords(v.lat, v.lng, (v.heading + 180) % 360, 12);
+                              return { ...v, ...next };
+                            })
+                          }
+                          className="rounded-lg bg-sky-500/20 px-2 py-1 text-[10.5px] font-extrabold text-sky-200 ring-1 ring-sky-400/35 hover:bg-sky-500/35"
+                        >
+                          ⬇️ Trás
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWindowDraftView((v) => {
+                              if (!v) return v;
+                              const next = stepGeoCoords(v.lat, v.lng, (v.heading + 90) % 360, 12);
+                              return { ...v, ...next };
+                            })
+                          }
+                          className="rounded-lg bg-sky-500/20 px-2 py-1 text-[10.5px] font-extrabold text-sky-200 ring-1 ring-sky-400/35 hover:bg-sky-500/35"
+                        >
+                          Rua dir. ➡️
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-white/10 pt-2">
                       <span className="text-[11px] font-bold text-white/80">
-                        Ajustar direção da janela (pra não ver sua casa):
+                        🧭 Direção inicial da janela (pra não ver sua casa):
                       </span>
                       <div className="flex items-center gap-1">
                         <button
@@ -12964,7 +12991,7 @@ function RoomShelf3DInner({
                           }
                           className="rounded-lg bg-amber-400/20 px-2 py-1 text-[10.5px] font-extrabold text-amber-200 ring-1 ring-amber-400/40 hover:bg-amber-400/30"
                         >
-                          ↻ Virar pro outro lado
+                          ↻ Virar 180°
                         </button>
                         <button
                           type="button"
@@ -12990,6 +13017,55 @@ function RoomShelf3DInner({
                       }}
                       className="w-full accent-amber-400"
                     />
+
+                    {/* Opcional: abrir no Google Street View, andar até o ponto exato e colar o link aqui */}
+                    <div className="space-y-1.5 border-t border-white/10 pt-2">
+                      <div className="flex items-center justify-between gap-2 text-[10.5px] text-white/65">
+                        <span>Quer escolher o ponto exato andando no Google Maps?</span>
+                        <a
+                          href={`https://www.google.com/maps/@${windowDraftView.lat},${windowDraftView.lng},3a,75y,${windowDraftView.heading}h,90t/data=!3m6!1e1!3m4!1s!2e0!7i16384!8i8192`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex shrink-0 items-center gap-1 font-bold text-amber-300 hover:underline"
+                        >
+                          <ExternalLink size={11} /> Abrir Street View
+                        </a>
+                      </div>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={windowUrlPaste}
+                          onChange={(e) => setWindowUrlPaste(e.target.value)}
+                          placeholder="Cole o link do Google Street View aqui pra pegar local + ângulo exatos..."
+                          className="flex-1 rounded-lg border border-white/15 bg-black/45 px-2.5 py-1.5 text-[11px] text-white placeholder:text-white/40 focus:border-amber-400 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const parsed = parseGoogleStreetViewUrl(windowUrlPaste);
+                            if (!parsed) {
+                              setWindowSearchError(
+                                "Link inválido: abra o Street View, caminhe até o ponto exato e copie o endereço da barra do navegador (que contém @lat,lng).",
+                              );
+                              return;
+                            }
+                            setWindowSearchError(null);
+                            setWindowDraftView((v) => ({
+                              address: v?.address || "Local personalizado",
+                              displayName: v?.displayName || `${parsed.lat}, ${parsed.lng}`,
+                              lat: parsed.lat,
+                              lng: parsed.lng,
+                              heading: parsed.heading ?? v?.heading ?? 0,
+                              pitch: parsed.pitch ?? v?.pitch ?? 0,
+                            }));
+                            setWindowUrlPaste("");
+                          }}
+                          className="rounded-lg bg-white/15 px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-white/25"
+                        >
+                          Usar link
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
               ) : (
