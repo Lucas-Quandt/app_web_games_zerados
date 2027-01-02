@@ -118,6 +118,7 @@ import {
   type GlobalOnlinePeer,
 } from "./roomMultiplayer";
 import { RoomShelf3D } from "./RoomShelf3D";
+import type { WishlistGame } from "./roomShelfStore";
 import { FriendsSocialModal, ProfileAvatar, ProfileEditModal } from "./SocialModals";
 import type { BoxFormatKey, MediaType, RoomInviteEntry, UserProfile } from "./supabaseApi";
 
@@ -3040,6 +3041,11 @@ export function App({
   const [filterCinemaOnly, setFilterCinemaOnly] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [formGame, setFormGame] = useState<Game | "new" | null>(null);
+  const [promotingWishlist, setPromotingWishlist] = useState<{
+    wishlist: WishlistGame;
+    mediaType: MediaType;
+    onComplete: (newGameId: number) => void;
+  } | null>(null);
   const [notice, setNotice] = useState("");
 
   function switchMediaType(next: MediaType) {
@@ -3824,6 +3830,13 @@ export function App({
                 setVisitingProfile(targetProf);
                 setTab("quarto");
               }}
+              onPromoteWishlistToGrid={
+                isVisiting
+                  ? undefined
+                  : (payload) => {
+                      setPromotingWishlist(payload);
+                    }
+              }
               onSendFriendRequest={
                 visitingProfile
                   ? async () => {
@@ -3862,6 +3875,36 @@ export function App({
                 exitVisiting();
               }}
             />
+            {/* Ficha oficial do Grid montada dentro do container de tela cheia do Quarto 3D pra cadastrar item consumido sem sair da tela cheia! */}
+            {!isVisiting && promotingWishlist && (
+              <GameForm
+                key={`promote-${promotingWishlist.wishlist.id}`}
+                game={null}
+                games={allGames}
+                mediaType={promotingWishlist.mediaType}
+                defaultSection="zerados"
+                zClassName="z-[9995]"
+                wishlistDraft={{
+                  title: promotingWishlist.wishlist.title,
+                  platform: promotingWishlist.wishlist.platform || null,
+                  boxFormat: promotingWishlist.wishlist.boxFormat ?? null,
+                  coverUrl: promotingWishlist.wishlist.coverUrl ?? null,
+                  backCoverUrl: promotingWishlist.wishlist.backCoverUrl ?? null,
+                  readingExcerpt: promotingWishlist.wishlist.readingExcerpt ?? null,
+                  mediaType: promotingWishlist.mediaType,
+                }}
+                onClose={() => setPromotingWishlist(null)}
+                onSaved={(msg, savedGameId) => {
+                  const done = promotingWishlist.onComplete;
+                  setPromotingWishlist(null);
+                  setNotice(msg);
+                  invalidate();
+                  if (savedGameId != null) {
+                    done(savedGameId);
+                  }
+                }}
+              />
+            )}
           </div>
         ) : (
           <>
@@ -5285,13 +5328,15 @@ function Sheet({
   title,
   onClose,
   children,
+  zClassName = "z-50",
 }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
+  zClassName?: string;
 }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center">
+    <div className={`fixed inset-0 ${zClassName} flex items-end justify-center sm:items-center`}>
       {/* Sem desfoque de fundo: blur em tela cheia sobre a caixa 3D
           girando derrubava a pintura da ficha no celular do Lucas. */}
       <button
@@ -7995,6 +8040,8 @@ function GameForm({
   games,
   mediaType,
   defaultSection,
+  wishlistDraft = null,
+  zClassName = "z-50",
   onClose,
   onSaved,
 }: {
@@ -8002,10 +8049,23 @@ function GameForm({
   games: Game[];
   mediaType: MediaType;
   defaultSection: SectionKey;
+  wishlistDraft?: {
+    title: string;
+    platform: string | null;
+    boxFormat: BoxFormatKey | null;
+    coverUrl: string | null;
+    backCoverUrl: string | null;
+    readingExcerpt: string | null;
+    mediaType: MediaType;
+  } | null;
+  zClassName?: string;
   onClose: () => void;
-  onSaved: (msg: string) => void;
+  onSaved: (msg: string, savedGameId?: number) => void;
 }) {
-  const niche = nicheOf(game?.mediaType ?? mediaType);
+  const [selectedMediaType, setSelectedMediaType] = useState<MediaType>(
+    game?.mediaType ?? wishlistDraft?.mediaType ?? mediaType,
+  );
+  const niche = nicheOf(selectedMediaType);
   const effectiveMediaType: MediaType = niche.key;
   const isGames = effectiveMediaType === "games";
   const safeDefaultSection: SectionKey = niche.sections.some(
@@ -8015,12 +8075,12 @@ function GameForm({
     : "zerados";
 
   const [section, setSection] = useState<SectionKey>(safeDefaultSection);
-  const [title, setTitle] = useState(game?.title ?? "");
+  const [title, setTitle] = useState(game?.title ?? wishlistDraft?.title ?? "");
   const [finishedOn, setFinishedOn] = useState(game?.finishedOn ?? "");
   const [hours, setHours] = useState(
     game?.hoursSeconds != null ? fmtHoursFull(game.hoursSeconds) : "",
   );
-  const [platform, setPlatform] = useState(game?.platform ?? "");
+  const [platform, setPlatform] = useState(game?.platform ?? wishlistDraft?.platform ?? "");
   const [rating, setRating] = useState<number | null>(game?.rating ?? null);
   const [genre, setGenre] = useState(game?.genre ?? "");
   const [developer, setDeveloper] = useState(game?.developer ?? "");
@@ -8047,7 +8107,9 @@ function GameForm({
     game?.totalSeasons ?? null,
   );
   const [totalPages, setTotalPages] = useState<number | null>(game?.totalPages ?? null);
-  const [readingExcerpt, setReadingExcerpt] = useState<string>(game?.readingExcerpt ?? "");
+  const [readingExcerpt, setReadingExcerpt] = useState<string>(
+    game?.readingExcerpt ?? wishlistDraft?.readingExcerpt ?? "",
+  );
   const [issueNumber, setIssueNumber] = useState<string>(game?.issueNumber ?? "");
   const [readingCompleted, setReadingCompleted] = useState<boolean>(
     game ? game.seasonsWatched === "all" : true,
@@ -8060,13 +8122,30 @@ function GameForm({
         !niche.genrePresets.some((p) => p.toLowerCase() === initial.toLowerCase()),
     );
   });
-  const [coverUrl, setCoverUrl] = useState("");
-  const [coverBackUrl, setCoverBackUrl] = useState("");
+  const initialFrontIsData = Boolean(wishlistDraft?.coverUrl?.startsWith("data:image/"));
+  const initialBackIsData = Boolean(wishlistDraft?.backCoverUrl?.startsWith("data:image/"));
+  const [prefilledFrontDataUrl] = useState<string | null>(
+    initialFrontIsData ? (wishlistDraft?.coverUrl ?? null) : null,
+  );
+  const [coverUrl, setCoverUrl] = useState(
+    wishlistDraft?.coverUrl && !initialFrontIsData ? wishlistDraft.coverUrl : "",
+  );
+  const [coverBackUrl, setCoverBackUrl] = useState(
+    wishlistDraft?.backCoverUrl && !initialBackIsData ? wishlistDraft.backCoverUrl : "",
+  );
   const [coverBackFile, setCoverBackFile] = useState<{
     base64: string;
     previewUrl: string;
     fileName: string;
-  } | null>(null);
+  } | null>(
+    initialBackIsData && wishlistDraft?.backCoverUrl
+      ? {
+          base64: wishlistDraft.backCoverUrl,
+          previewUrl: wishlistDraft.backCoverUrl,
+          fileName: "contracapa-quarto-3d.jpg",
+        }
+      : null,
+  );
   const coverBackFileInputRef = useRef<HTMLInputElement | null>(null);
   const [backdropUrl, setBackdropUrl] = useState("");
   const [themeUrl, setThemeUrl] = useState(game?.themeUrl ?? "");
@@ -8075,7 +8154,9 @@ function GameForm({
   const [themeNote, setThemeNote] = useState("");
   const [themeError, setThemeError] = useState("");
   // "" = automático pela plataforma; senão, formato escolhido na mão.
-  const [boxFormat, setBoxFormat] = useState<string>(game?.boxFormat ?? "");
+  const [boxFormat, setBoxFormat] = useState<string>(
+    game?.boxFormat ?? wishlistDraft?.boxFormat ?? "",
+  );
   const [titleError, setTitleError] = useState("");
   const [hoursError, setHoursError] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -8719,7 +8800,7 @@ function GameForm({
         );
         return;
       }
-      onSaved(`${base}${reused}`);
+      onSaved(`${base}${reused}`, result.id);
     },
     onError: () => setSaveError("Não consegui salvar agora. Tenta de novo."),
   });
@@ -8830,7 +8911,8 @@ function GameForm({
     const backdropWillUse =
       Boolean(backdropUrl.trim()) ||
       (Boolean(selectedBackdrop) && (backdropExplicit || !knownMatch));
-    let coverImageData: string | null = null;
+    let coverImageData: string | null =
+      !coverUrl.trim() && !selectedArt && prefilledFrontDataUrl ? prefilledFrontDataUrl : null;
     let coverBackImageData: string | null = coverBackFile?.base64 ?? null;
     let backdropImageData: string | null = null;
     const downloads: Array<{
@@ -8936,13 +9018,14 @@ function GameForm({
       backdropImageData,
       // Origem da foto: só a que a busca marcou sozinha ("auto") pode
       // ser trocada pela arte real já conhecida desse jogo.
-      coverChoice: coverUrl.trim()
-        ? "manual"
-        : selectedArt
-          ? artExplicit
-            ? "search"
-            : "auto"
-          : null,
+      coverChoice:
+        coverUrl.trim() || (!selectedArt && prefilledFrontDataUrl)
+          ? "manual"
+          : selectedArt
+            ? artExplicit
+              ? "search"
+              : "auto"
+            : null,
       coverBackChoice:
         coverBackFile || coverBackUrl.trim()
           ? "manual"
@@ -8993,13 +9076,19 @@ function GameForm({
 
   return (
     <Sheet
-      title={game ? `Editar ${game.title}` : niche.addButtonLabel}
+      title={game ? `Editar ${game.title}` : wishlistDraft ? `Cadastrar ${wishlistDraft.title}` : niche.addButtonLabel}
       onClose={onClose}
+      zClassName={zClassName}
     >
       <form onSubmit={submit} className="px-5 pt-6 pb-6" noValidate>
         <div className="flex items-start justify-between gap-3">
           <h2 className="font-[family-name:var(--font-display)] text-2xl font-extrabold">
-            {niche.emoji} {game ? `Editar ${niche.itemSingular}` : niche.addButtonLabel}
+            {niche.emoji}{" "}
+            {game
+              ? `Editar ${niche.itemSingular}`
+              : wishlistDraft
+                ? "Cadastrar como consumido"
+                : niche.addButtonLabel}
           </h2>
           <button
             type="button"
@@ -9010,6 +9099,46 @@ function GameForm({
             <X size={19} />
           </button>
         </div>
+
+        {wishlistDraft && (
+          <div className="mt-3 space-y-2 rounded-2xl border border-amber-400/35 bg-amber-400/10 p-3">
+            <p className="text-xs font-bold text-amber-200">
+              ✨ Os dados e capas do Quarto 3D já vieram preenchidos! Escolha a categoria/aba abaixo e complete a ficha pra entrar no seu Grid:
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {MEDIA_NICHES.map((m) => (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => {
+                    setSelectedMediaType(m.key);
+                    if (!m.sections.some((sec) => sec.key === section)) {
+                      setSection(m.sections[0]?.key ?? "zerados");
+                    }
+                  }}
+                  className={`rounded-xl px-2.5 py-1 text-xs font-extrabold transition ${
+                    selectedMediaType === m.key
+                      ? "bg-amber-400 text-[#141a38] shadow"
+                      : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  {m.emoji} {m.label}
+                </button>
+              ))}
+            </div>
+            {(prefilledFrontDataUrl || coverUrl) && (
+              <div className="flex items-center gap-2 pt-0.5 text-[11px] font-semibold text-emerald-300">
+                <img
+                  src={prefilledFrontDataUrl || coverUrl}
+                  alt="Capa trazida do Quarto 3D"
+                  className="h-10 w-8 rounded object-cover ring-1 ring-white/20"
+                  referrerPolicy="no-referrer"
+                />
+                <span>Capa da caixinha já anexada (você pode manter ou trocar abaixo).</span>
+              </div>
+            )}
+          </div>
+        )}
 
         <div
           className={`mt-4 grid gap-1.5 ${niche.sections.length === 4 ? "grid-cols-4" : "grid-cols-2"}`}

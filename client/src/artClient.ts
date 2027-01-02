@@ -17,6 +17,13 @@
 // site não precisa de CORS) e o download pra guardar é direto da
 // fonte; se a fonte bloquear a leitura no navegador, o servidor do
 // próprio app tenta baixar pela URL ao salvar.
+import {
+  blobToDataUrl,
+  bytesLookLikeGif,
+  fileToRawGifDataUrl,
+  isGifFile,
+  isGifUrlOrData,
+} from "./animatedGif3d";
 import leafGreenBackCover from "./assets/covers/pokemon-leafgreen-back.jpg";
 import leafGreenFrontCover from "./assets/covers/pokemon-leafgreen.jpg";
 import leafGreenBackdrop from "./assets/backdrops/pokemon-leafgreen.jpg";
@@ -920,7 +927,12 @@ export async function fileToArtJpeg(
   maxDimension = 1000,
 ): Promise<{ base64: string; previewUrl: string }> {
   if (!file.type.startsWith("image/")) {
-    throw new Error("Escolhe um arquivo de imagem (JPG, PNG, WebP ou AVIF).");
+    throw new Error("Escolhe um arquivo de imagem (JPG, PNG, WebP, GIF ou AVIF).");
+  }
+  if (isGifFile(file)) {
+    const dataUrl = await fileToRawGifDataUrl(file);
+    const base64 = dataUrl.replace(/^data:image\/gif;base64,/i, "");
+    return { base64, previewUrl: dataUrl };
   }
   const base64 = await blobToJpegBase64(file, maxDimension);
   return {
@@ -1455,7 +1467,10 @@ async function blobToHdFigureCutoutPng(
 
 export async function fileToHdFigureCutout(file: File): Promise<string> {
   if (!file.type.startsWith("image/")) {
-    throw new Error("Escolhe um arquivo de imagem (JPG, PNG, WebP ou AVIF).");
+    throw new Error("Escolhe um arquivo de imagem (JPG, PNG, WebP, GIF ou AVIF).");
+  }
+  if (isGifFile(file)) {
+    return await fileToRawGifDataUrl(file);
   }
   return await blobToHdFigureCutoutPng(file, 1024);
 }
@@ -1465,6 +1480,7 @@ export async function urlToHdFigureCutout(
   proxyFetch?: (targetUrl: string) => Promise<Blob | null>,
 ): Promise<string> {
   const trimmed = url.trim();
+  if (/^data:image\/gif\b/i.test(trimmed)) return trimmed;
   if (!trimmed.startsWith("data:image/") && !isPublicHttpUrl(trimmed)) {
     throw new Error("Cola um link público válido de imagem (https:// ou http://).");
   }
@@ -1478,6 +1494,11 @@ export async function urlToHdFigureCutout(
   }
   if (!blob) {
     throw new Error("Não consegui baixar a imagem desse link. Tenta outra foto ou envia do PC/celular.");
+  }
+  const headerBytes = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+  if (blob.type === "image/gif" || isGifUrlOrData(trimmed) || bytesLookLikeGif(headerBytes)) {
+    const gifBlob = blob.type === "image/gif" ? blob : new Blob([await blob.arrayBuffer()], { type: "image/gif" });
+    return await blobToDataUrl(gifBlob);
   }
   return await blobToHdFigureCutoutPng(blob, 1024);
 }

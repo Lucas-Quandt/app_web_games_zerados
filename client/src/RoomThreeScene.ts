@@ -13,6 +13,14 @@
  */
 
 import * as THREE from "three";
+import {
+  cancelAnimatedGifOwner,
+  cancelAnimatedGifPrefix,
+  clearAllAnimatedGifs,
+  loadImageOrAnimatedGif,
+  tickAllAnimatedGifs,
+  type DrawableImageSource,
+} from "./animatedGif3d";
 import { buildActionFigureGroup } from "./actionFigures3d";
 import { api } from "./api";
 import { realCaseDimensions3D, type BoxFormatSpec } from "./boxFormats";
@@ -109,6 +117,8 @@ export interface SceneItemData {
   backCoverUrl: string | null;
   badge: string;
   badgeColor: string;
+  /** Selinho de canto em vermelho na capa (ex.: "QUERO JOGAR", "QUERO ASSISTIR", "QUERO LER") para itens da Wishlist! */
+  wishlistSealLabel?: string | null;
   collectionGameId?: number;
   discCount?: number;
   discLabels?: string[];
@@ -590,10 +600,18 @@ function computeMatrix3dFromQuad(
   return `matrix3d(${a!.toFixed(6)},${d!.toFixed(6)},0,${g!.toFixed(8)},${b!.toFixed(6)},${e!.toFixed(6)},0,${hh!.toFixed(8)},0,0,1,0,${c!.toFixed(3)},${f!.toFixed(3)},0,1)`;
 }
 
+function sourceDims(src: DrawableImageSource | null): { w: number; h: number } {
+  if (!src) return { w: 0, h: 0 };
+  if (src instanceof HTMLImageElement) {
+    return { w: src.naturalWidth || src.width, h: src.naturalHeight || src.height };
+  }
+  return { w: src.width, h: src.height };
+}
+
 function drawPosterCanvas(
   canvas: HTMLCanvasElement,
   poster: WallPoster,
-  img: HTMLImageElement | null,
+  img: DrawableImageSource | null,
   isMobile = false,
 ) {
   const sz = getPosterDimensions(poster);
@@ -614,10 +632,11 @@ function drawPosterCanvas(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
 
-  if (img && img.naturalWidth > 0) {
-    const sc = Math.max(W / img.naturalWidth, H / img.naturalHeight);
-    const dw = img.naturalWidth * sc;
-    const dh = img.naturalHeight * sc;
+  const srcSz = sourceDims(img);
+  if (img && srcSz.w > 0) {
+    const sc = Math.max(W / srcSz.w, H / srcSz.h);
+    const dw = srcSz.w * sc;
+    const dh = srcSz.h * sc;
     ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
     return;
   }
@@ -685,7 +704,7 @@ function getUserLocalClock(): { time: string; date: string; key: string } {
 
 function drawPcScreenCanvas(
   canvas: HTMLCanvasElement,
-  wallpaperImg: HTMLImageElement | null,
+  wallpaperImg: DrawableImageSource | null,
   _glowColor: string,
   showTaskbar: boolean,
   isMobile = false,
@@ -698,10 +717,11 @@ function drawPcScreenCanvas(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
 
-  if (wallpaperImg && wallpaperImg.naturalWidth > 0) {
-    const sc = Math.max(W / wallpaperImg.naturalWidth, H / wallpaperImg.naturalHeight);
-    const dw = wallpaperImg.naturalWidth * sc;
-    const dh = wallpaperImg.naturalHeight * sc;
+  const wpSz = sourceDims(wallpaperImg);
+  if (wallpaperImg && wpSz.w > 0) {
+    const sc = Math.max(W / wpSz.w, H / wpSz.h);
+    const dw = wpSz.w * sc;
+    const dh = wpSz.h * sc;
     ctx.drawImage(wallpaperImg, (W - dw) / 2, (H - dh) / 2, dw, dh);
   } else {
     // Papel de parede icônico Windows 11 Bloom (azul safira + pétalas luminosas dobradas!)
@@ -982,7 +1002,7 @@ function hueOf(text: string): number {
 function drawCoverCanvas(
   canvas: HTMLCanvasElement,
   item: SceneItemData,
-  img: HTMLImageElement | null,
+  img: DrawableImageSource | null,
   isBack: boolean,
   isMobile = false,
 ) {
@@ -1006,10 +1026,11 @@ function drawCoverCanvas(
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, H);
 
-  if (img && img.naturalWidth > 0) {
-    const sc = Math.max(W / img.naturalWidth, H / img.naturalHeight);
-    const dw = img.naturalWidth * sc;
-    const dh = img.naturalHeight * sc;
+  const srcSz = sourceDims(img);
+  if (img && srcSz.w > 0) {
+    const sc = Math.max(W / srcSz.w, H / srcSz.h);
+    const dw = srcSz.w * sc;
+    const dh = srcSz.h * sc;
     ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
   } else {
     ctx.fillStyle = "rgba(255,255,255,0.94)";
@@ -1047,16 +1068,52 @@ function drawCoverCanvas(
   }
 
   const band = item.spec.band;
+  let bandH = 0;
   if (band) {
     const pct = parseFloat(band.height) / 100 || 0.1;
-    const bh = Math.round(H * pct);
+    bandH = Math.round(H * pct);
     ctx.fillStyle = band.bg ?? "#141824";
-    ctx.fillRect(0, 0, W, bh);
+    ctx.fillRect(0, 0, W, bandH);
     ctx.fillStyle = band.color;
-    ctx.font = `${band.italic ? "italic " : ""}900 ${Math.round(bh * 0.56)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.font = `${band.italic ? "italic " : ""}900 ${Math.round(bandH * 0.56)}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = band.align === "left" ? "left" : "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(band.text, band.align === "left" ? 40 : W / 2, bh / 2 + 2);
+    ctx.fillText(band.text, band.align === "left" ? 40 : W / 2, bandH / 2 + 2);
+  }
+
+  // Selinho de canto em vermelho na capa de itens "Quero Jogar" / "Quero Assistir" / "Quero Ler"!
+  if (!isBack && item.wishlistSealLabel) {
+    const sealText = item.wishlistSealLabel.toUpperCase();
+    ctx.save();
+    const fontSize = Math.round(W * 0.044);
+    ctx.font = `900 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
+    const tw = ctx.measureText(sealText).width;
+    const padX = Math.round(W * 0.032);
+    const padY = Math.round(W * 0.018);
+    const sw = tw + padX * 2;
+    const sh = fontSize + padY * 2;
+    const margin = Math.round(W * 0.042);
+    const topY = Math.max(margin, bandH + Math.round(W * 0.025));
+    const cx = W - margin - sw / 2;
+    const cy = topY + sh / 2;
+    ctx.translate(cx, cy);
+    ctx.rotate(-0.085); // leve inclinação de selo colado na capa!
+    ctx.shadowColor = "rgba(0,0,0,0.48)";
+    ctx.shadowBlur = Math.round(W * 0.022);
+    ctx.shadowOffsetY = Math.round(W * 0.008);
+    ctx.fillStyle = "rgba(255, 250, 250, 0.96)";
+    ctx.beginPath();
+    ctx.roundRect(-sw / 2, -sh / 2, sw, sh, Math.round(sh * 0.28));
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.lineWidth = Math.max(3, Math.round(W * 0.009));
+    ctx.strokeStyle = "#dc2626";
+    ctx.stroke();
+    ctx.fillStyle = "#dc2626";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(sealText, 0, 1);
+    ctx.restore();
   }
 }
 
@@ -1223,8 +1280,8 @@ function drawDiscFaceCanvas(
   item: SceneItemData,
   discIndex: number,
   discCount: number,
-  customDiscImg: HTMLImageElement | null,
-  fallbackFrontImg: HTMLImageElement | null,
+  customDiscImg: DrawableImageSource | null,
+  fallbackFrontImg: DrawableImageSource | null,
 ) {
   const S = 512;
   canvas.width = S;
@@ -1233,10 +1290,11 @@ function drawDiscFaceCanvas(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
 
-  if (customDiscImg && customDiscImg.naturalWidth > 0) {
-    const sc = Math.max(S / customDiscImg.naturalWidth, S / customDiscImg.naturalHeight);
-    const dw = customDiscImg.naturalWidth * sc;
-    const dh = customDiscImg.naturalHeight * sc;
+  const customSz = sourceDims(customDiscImg);
+  if (customDiscImg && customSz.w > 0) {
+    const sc = Math.max(S / customSz.w, S / customSz.h);
+    const dw = customSz.w * sc;
+    const dh = customSz.h * sc;
     ctx.drawImage(customDiscImg, (S - dw) / 2, (S - dh) / 2, dw, dh);
     if (discCount > 1) {
       // Discreta faixa identificadora se o usuário usou a mesma imagem pra múltiplos discos
@@ -1263,10 +1321,11 @@ function drawDiscFaceCanvas(
   const isPs1 = item.spec.key === "ps1";
   const isPs2 = item.spec.key === "ps2";
 
-  if (fallbackFrontImg && fallbackFrontImg.naturalWidth > 0) {
-    const sc = Math.max(S / fallbackFrontImg.naturalWidth, S / fallbackFrontImg.naturalHeight);
-    const dw = fallbackFrontImg.naturalWidth * sc;
-    const dh = fallbackFrontImg.naturalHeight * sc;
+  const fbSz = sourceDims(fallbackFrontImg);
+  if (fallbackFrontImg && fbSz.w > 0) {
+    const sc = Math.max(S / fbSz.w, S / fbSz.h);
+    const dw = fbSz.w * sc;
+    const dh = fbSz.h * sc;
     ctx.drawImage(fallbackFrontImg, (S - dw) / 2, (S - dh) / 2, dw, dh);
     if (discCount > 1) {
       ctx.fillStyle = pal[0]!;
@@ -1779,10 +1838,10 @@ function buildCaseObject(
   const manualTex = createManualTexture(item, maxAniso);
   disposables.push(spineTex, manualTex);
 
-  let loadedFrontImg: HTMLImageElement | null = null;
+  let loadedFrontImg: DrawableImageSource | null = null;
   const discSlots: DiscSlotEntry[] = [];
   const extraDiscTextures = new Map<number, THREE.CanvasTexture>();
-  const discCustomImages = new Map<number, HTMLImageElement>();
+  const discCustomImages = new Map<number, DrawableImageSource>();
 
   const redrawAllDiscFaces = () => {
     for (const slot of discSlots) {
@@ -1799,32 +1858,30 @@ function buildCaseObject(
   };
 
   if (item.coverUrl) {
-    const img = new Image();
-    if (!item.coverUrl.startsWith("data:")) img.crossOrigin = "anonymous";
-    img.onload = () => {
-      try {
-        loadedFrontImg = img;
-        drawCoverCanvas(frontCanvas, item, img, false, isMobile);
+    let firstFrameDone = false;
+    loadImageOrAnimatedGif(
+      item.coverUrl,
+      (src) => {
+        loadedFrontImg = src;
+        drawCoverCanvas(frontCanvas, item, src, false, isMobile);
         frontTex.needsUpdate = true;
-        redrawAllDiscFaces();
-      } catch {
-        // mantém gerada se CORS bloquear
-      }
-    };
-    img.src = item.coverUrl;
+        if (!firstFrameDone) {
+          firstFrameDone = true;
+          redrawAllDiscFaces();
+        }
+      },
+      { ownerKey: `case:${item.uid}:front` },
+    );
   }
   if (item.backCoverUrl) {
-    const img = new Image();
-    if (!item.backCoverUrl.startsWith("data:")) img.crossOrigin = "anonymous";
-    img.onload = () => {
-      try {
-        drawCoverCanvas(backCanvas, item, img, true, isMobile);
+    loadImageOrAnimatedGif(
+      item.backCoverUrl,
+      (src) => {
+        drawCoverCanvas(backCanvas, item, src, true, isMobile);
         backTex.needsUpdate = true;
-      } catch {
-        // ignora
-      }
-    };
-    img.src = item.backCoverUrl;
+      },
+      { ownerKey: `case:${item.uid}:back` },
+    );
   }
 
   const edgeColor = isPs2 ? "#1e4cc4" : item.spec.edge;
@@ -2589,7 +2646,7 @@ export class RoomThreeController {
   private pcWallpaperUrl: string | null = null;
   private pcGlowColor = "#38bdf8";
   private pcShowTaskbar = true;
-  private pcLoadedImg: HTMLImageElement | null = null;
+  private pcLoadedImg: DrawableImageSource | null = null;
   private pcLastClockKey = "";
   private pcClockCheckAccum = 0;
   private pcYoutubeOverlayEl: HTMLElement | null = null;
@@ -5456,6 +5513,7 @@ export class RoomThreeController {
   }
 
   private rebuildWallPosters() {
+    cancelAnimatedGifPrefix("poster:");
     while (this.postersGroup.children.length > 0) {
       this.postersGroup.remove(this.postersGroup.children[0]!);
     }
@@ -5480,17 +5538,15 @@ export class RoomThreeController {
       this.postersDisposables.push(artTex);
 
       if (poster.imageUrl) {
-        const img = new Image();
-        if (!poster.imageUrl.startsWith("data:")) img.crossOrigin = "anonymous";
-        img.onload = () => {
-          try {
-            drawPosterCanvas(artCanvas, poster, img, this.isMobile);
+        loadImageOrAnimatedGif(
+          poster.imageUrl,
+          (src) => {
+            if (this.disposed) return;
+            drawPosterCanvas(artCanvas, poster, src, this.isMobile);
             artTex.needsUpdate = true;
-          } catch {
-            // mantém arte gerada se CORS bloquear
-          }
-        };
-        img.src = poster.imageUrl;
+          },
+          { ownerKey: `poster:${poster.id}` },
+        );
       }
 
       const pStyle = poster.posterStyle ?? (poster.framed ? "black-modern" : "frameless");
@@ -6003,22 +6059,31 @@ export class RoomThreeController {
         if (prev && prev !== tex) prev.dispose();
       };
       if (ov.style === "custom" && ov.customUrl) {
-        const img = new Image();
-        if (!ov.customUrl.startsWith("data:")) img.crossOrigin = "anonymous";
-        img.onload = () => {
-          if (this.disposed) return;
-          const t = new THREE.Texture(img);
-          t.colorSpace = THREE.SRGBColorSpace;
-          t.wrapS = THREE.RepeatWrapping;
-          t.wrapT = THREE.ClampToEdgeWrapping;
-          t.minFilter = THREE.LinearMipmapLinearFilter;
-          t.magFilter = THREE.LinearFilter;
-          t.anisotropy = this.maxAniso;
-          t.needsUpdate = true;
-          applyLocalTex(t);
-        };
-        img.src = ov.customUrl;
+        let localWallTex: THREE.Texture | null = null;
+        loadImageOrAnimatedGif(
+          ov.customUrl,
+          (src) => {
+            if (this.disposed) return;
+            if (!localWallTex) {
+              const t = new THREE.Texture(src);
+              t.colorSpace = THREE.SRGBColorSpace;
+              t.wrapS = THREE.RepeatWrapping;
+              t.wrapT = THREE.ClampToEdgeWrapping;
+              t.minFilter = THREE.LinearMipmapLinearFilter;
+              t.magFilter = THREE.LinearFilter;
+              t.anisotropy = this.maxAniso;
+              t.needsUpdate = true;
+              localWallTex = t;
+              applyLocalTex(t);
+            } else {
+              localWallTex.image = src;
+              localWallTex.needsUpdate = true;
+            }
+          },
+          { ownerKey: `perwall:${wKey}` },
+        );
       } else {
+        cancelAnimatedGifOwner(`perwall:${wKey}`);
         const { tex } = createRoomWallTexture(ov.style, this.maxAniso, ov.color || "#1b1c26");
         applyLocalTex(tex);
       }
@@ -6230,28 +6295,39 @@ export class RoomThreeController {
     };
 
     if (style === "custom" && customUrl) {
-      const img = new Image();
-      if (!customUrl.startsWith("data:")) img.crossOrigin = "anonymous";
-      img.onload = () => {
-        if (this.disposed) return;
-        const t = new THREE.Texture(img);
-        t.colorSpace = THREE.SRGBColorSpace;
-        t.wrapS = THREE.RepeatWrapping;
-        t.wrapT = THREE.ClampToEdgeWrapping;
-        t.minFilter = THREE.LinearMipmapLinearFilter;
-        t.magFilter = THREE.LinearFilter;
-        t.anisotropy = this.maxAniso;
-        t.needsUpdate = true;
-        applyTex(t);
-      };
-      img.onerror = () => {
-        const { tex } = createRoomWallTexture("dark-slate", this.maxAniso);
-        applyTex(tex);
-      };
-      img.src = customUrl;
+      let wallTex: THREE.Texture | null = null;
+      loadImageOrAnimatedGif(
+        customUrl,
+        (src) => {
+          if (this.disposed) return;
+          if (!wallTex) {
+            const t = new THREE.Texture(src);
+            t.colorSpace = THREE.SRGBColorSpace;
+            t.wrapS = THREE.RepeatWrapping;
+            t.wrapT = THREE.ClampToEdgeWrapping;
+            t.minFilter = THREE.LinearMipmapLinearFilter;
+            t.magFilter = THREE.LinearFilter;
+            t.anisotropy = this.maxAniso;
+            t.needsUpdate = true;
+            wallTex = t;
+            applyTex(t);
+          } else {
+            wallTex.image = src;
+            wallTex.needsUpdate = true;
+          }
+        },
+        {
+          ownerKey: "room-wall-main",
+          onError: () => {
+            const { tex } = createRoomWallTexture("dark-slate", this.maxAniso);
+            applyTex(tex);
+          },
+        },
+      );
       return;
     }
 
+    cancelAnimatedGifOwner("room-wall-main");
     const { tex } = createRoomWallTexture(style, this.maxAniso, solidColor);
     applyTex(tex);
   }
@@ -6274,28 +6350,39 @@ export class RoomThreeController {
     };
 
     if (style === "custom" && customUrl) {
-      const img = new Image();
-      if (!customUrl.startsWith("data:")) img.crossOrigin = "anonymous";
-      img.onload = () => {
-        if (this.disposed) return;
-        const t = new THREE.Texture(img);
-        t.colorSpace = THREE.SRGBColorSpace;
-        t.wrapS = THREE.ClampToEdgeWrapping;
-        t.wrapT = THREE.ClampToEdgeWrapping;
-        t.minFilter = THREE.LinearMipmapLinearFilter;
-        t.magFilter = THREE.LinearFilter;
-        t.anisotropy = this.maxAniso;
-        t.needsUpdate = true;
-        applyTex(t, 0.5);
-      };
-      img.onerror = () => {
-        const { tex, roughness } = createRoomFloorTexture("wood-dark", this.maxAniso);
-        applyTex(tex, roughness);
-      };
-      img.src = customUrl;
+      let floorTex: THREE.Texture | null = null;
+      loadImageOrAnimatedGif(
+        customUrl,
+        (src) => {
+          if (this.disposed) return;
+          if (!floorTex) {
+            const t = new THREE.Texture(src);
+            t.colorSpace = THREE.SRGBColorSpace;
+            t.wrapS = THREE.ClampToEdgeWrapping;
+            t.wrapT = THREE.ClampToEdgeWrapping;
+            t.minFilter = THREE.LinearMipmapLinearFilter;
+            t.magFilter = THREE.LinearFilter;
+            t.anisotropy = this.maxAniso;
+            t.needsUpdate = true;
+            floorTex = t;
+            applyTex(t, 0.5);
+          } else {
+            floorTex.image = src;
+            floorTex.needsUpdate = true;
+          }
+        },
+        {
+          ownerKey: "room-floor-main",
+          onError: () => {
+            const { tex, roughness } = createRoomFloorTexture("wood-dark", this.maxAniso);
+            applyTex(tex, roughness);
+          },
+        },
+      );
       return;
     }
 
+    cancelAnimatedGifOwner("room-floor-main");
     const { tex, roughness } = createRoomFloorTexture(style, this.maxAniso, solidColor);
     applyTex(tex, roughness);
   }
@@ -6962,12 +7049,15 @@ export class RoomThreeController {
     const mesh = new THREE.Mesh(geo, mat);
     this.pendingStickerDisposables.push(tex, mat, geo);
     if (sticker.imageUrl) {
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => {
-        if (!this.disposed) refreshWithImage(img);
-      };
-      img.src = sticker.imageUrl;
+      loadImageOrAnimatedGif(
+        sticker.imageUrl,
+        (src) => {
+          if (!this.disposed) refreshWithImage(src);
+        },
+        { ownerKey: "pending-sticker" },
+      );
+    } else {
+      cancelAnimatedGifOwner("pending-sticker");
     }
     this.pendingStickerMesh = mesh;
     this.scene.add(mesh);
@@ -7057,6 +7147,7 @@ export class RoomThreeController {
   }
 
   private rebuildShelfStickers() {
+    cancelAnimatedGifPrefix("sticker:");
     while (this.stickersGroup.children.length > 0) {
       this.stickersGroup.remove(this.stickersGroup.children[0]!);
     }
@@ -7158,12 +7249,13 @@ export class RoomThreeController {
       this.stickersGroup.add(mesh);
 
       if (st.imageUrl) {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.onload = () => {
-          if (!this.disposed) refreshWithImage(img);
-        };
-        img.src = st.imageUrl;
+        loadImageOrAnimatedGif(
+          st.imageUrl,
+          (src) => {
+            if (!this.disposed) refreshWithImage(src);
+          },
+          { ownerKey: `sticker:${st.id}` },
+        );
       }
     }
   }
@@ -7862,22 +7954,31 @@ export class RoomThreeController {
     };
 
     if (style === "custom" && customUrl) {
-      const img = new Image();
-      if (!customUrl.startsWith("data:")) img.crossOrigin = "anonymous";
-      img.onload = () => {
-        if (this.disposed) return;
-        const t = new THREE.Texture(img);
-        t.colorSpace = THREE.SRGBColorSpace;
-        t.wrapS = THREE.RepeatWrapping;
-        t.wrapT = THREE.RepeatWrapping;
-        t.repeat.set(zone === "cinema" ? 3 : 2, zone === "cinema" ? 3 : 1);
-        t.anisotropy = this.maxAniso;
-        t.needsUpdate = true;
-        applyTex(t, 0.62);
-      };
-      img.src = customUrl;
+      let zoneTex: THREE.Texture | null = null;
+      loadImageOrAnimatedGif(
+        customUrl,
+        (src) => {
+          if (this.disposed) return;
+          if (!zoneTex) {
+            const t = new THREE.Texture(src);
+            t.colorSpace = THREE.SRGBColorSpace;
+            t.wrapS = THREE.RepeatWrapping;
+            t.wrapT = THREE.RepeatWrapping;
+            t.repeat.set(zone === "cinema" ? 3 : 2, zone === "cinema" ? 3 : 1);
+            t.anisotropy = this.maxAniso;
+            t.needsUpdate = true;
+            zoneTex = t;
+            applyTex(t, 0.62);
+          } else {
+            zoneTex.image = src;
+            zoneTex.needsUpdate = true;
+          }
+        },
+        { ownerKey: `zone-floor:${zone}` },
+      );
       return;
     }
+    cancelAnimatedGifOwner(`zone-floor:${zone}`);
     const { tex, roughness } = createRoomFloorTexture(
       style,
       this.maxAniso,
@@ -7912,6 +8013,7 @@ export class RoomThreeController {
     if (this.pcBiasStripMat) this.pcBiasStripMat.color.copy(col);
 
     if (!wallpaperUrl) {
+      cancelAnimatedGifOwner("pc-wallpaper");
       this.pcLoadedImg = null;
       drawPcScreenCanvas(
         this.pcScreenCanvas,
@@ -7936,24 +8038,22 @@ export class RoomThreeController {
       return;
     }
 
-    const img = new Image();
-    if (!wallpaperUrl.startsWith("data:")) img.crossOrigin = "anonymous";
-    img.onload = () => {
-      try {
-        this.pcLoadedImg = img;
+    loadImageOrAnimatedGif(
+      wallpaperUrl,
+      (src) => {
+        if (this.disposed) return;
+        this.pcLoadedImg = src;
         drawPcScreenCanvas(
           this.pcScreenCanvas,
-          img,
+          src,
           this.pcGlowColor,
           this.pcShowTaskbar,
           this.isMobile,
         );
         this.pcScreenTex.needsUpdate = true;
-      } catch {
-        // ignora se CORS bloquear
-      }
-    };
-    img.src = wallpaperUrl;
+      },
+      { ownerKey: "pc-wallpaper" },
+    );
   }
 
   public setModes(opts: { placingNew: boolean }) {
@@ -11012,6 +11112,8 @@ export class RoomThreeController {
     const dt = Math.min((now - this.lastTime) / 1000, 0.06);
     this.lastTime = now;
     const damp = 1 - Math.exp(-dt * 10);
+    // Avança todos os GIFs animados em quadros, adesivos, papéis de parede, tela do PC, tapete e edredom!
+    tickAllAnimatedGifs(dt * 1000);
 
     // Atualiza o relógio em tempo real do usuário na telinha do PC gamer!
     if (this.pcShowTaskbar && this.pcScreenCanvas && this.pcScreenTex) {
@@ -11748,6 +11850,7 @@ export class RoomThreeController {
   public dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    clearAllAnimatedGifs();
     cancelAnimationFrame(this.raf);
     this.unbindEvents();
     this.localMirrorAvatar?.dispose();

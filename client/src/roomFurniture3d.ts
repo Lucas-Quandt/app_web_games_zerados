@@ -5,6 +5,11 @@
 
 import * as THREE from "three";
 import {
+  cancelAnimatedGifOwner,
+  loadImageOrAnimatedGif,
+  type DrawableImageSource,
+} from "./animatedGif3d";
+import {
   STICKER_PRESETS,
   type BedBlanketStyleKey,
   type BedsideMusicState,
@@ -2192,11 +2197,19 @@ function applyPlushCarpetFibersOverlay(
   ctx.restore();
 }
 
+function imgSize(src: DrawableImageSource | null): { w: number; h: number } {
+  if (!src) return { w: 0, h: 0 };
+  if (src instanceof HTMLImageElement) {
+    return { w: src.naturalWidth || src.width, h: src.naturalHeight || src.height };
+  }
+  return { w: src.width, h: src.height };
+}
+
 function drawPlushRugPatternCanvas(
   canvas: HTMLCanvasElement,
   style: RugStyleKey,
   solidColor: string,
-  customImg: HTMLImageElement | null,
+  customImg: DrawableImageSource | null,
 ): number {
   const W = 768;
   const H = 768;
@@ -2206,11 +2219,12 @@ function drawPlushRugPatternCanvas(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
 
-  if (style === "custom" && customImg && customImg.naturalWidth > 0) {
+  const customSz = imgSize(customImg);
+  if (style === "custom" && customImg && customSz.w > 0) {
     // Desenha a foto da internet cobrindo o tapete sem distorcer e mistura fibras fofinhas de carpete!
-    const sc = Math.max(W / customImg.naturalWidth, H / customImg.naturalHeight);
-    const dw = customImg.naturalWidth * sc;
-    const dh = customImg.naturalHeight * sc;
+    const sc = Math.max(W / customSz.w, H / customSz.h);
+    const dw = customSz.w * sc;
+    const dh = customSz.h * sc;
     ctx.drawImage(customImg, (W - dw) / 2, (H - dh) / 2, dw, dh);
     // Suaviza levemente o brilho de foto lisa para parecer tinta tecida em algodão/lã felpuda
     ctx.fillStyle = "rgba(28, 22, 34, 0.08)";
@@ -2486,23 +2500,27 @@ export function buildPlushShagRug3D(aniso = 4): PlushRug3DHandle {
     imageUrl: string | null,
   ) => {
     const reqId = ++activeReq;
+    cancelAnimatedGifOwner("room-rug");
     if (style === "custom" && imageUrl) {
-      const img = new Image();
-      if (!imageUrl.startsWith("data:")) img.crossOrigin = "anonymous";
-      img.onload = () => {
-        if (reqId !== activeReq) return;
-        const fringeHex = drawPlushRugPatternCanvas(rugCanvas, "custom", color || "#31284a", img);
-        fringeMat.color.setHex(fringeHex);
-        rugTex.needsUpdate = true;
-        rugMat.needsUpdate = true;
-      };
-      img.onerror = () => {
-        if (reqId !== activeReq) return;
-        const fringeHex = drawPlushRugPatternCanvas(rugCanvas, "plush-purple", color || "#31284a", null);
-        fringeMat.color.setHex(fringeHex);
-        rugTex.needsUpdate = true;
-      };
-      img.src = imageUrl;
+      loadImageOrAnimatedGif(
+        imageUrl,
+        (src) => {
+          if (reqId !== activeReq) return;
+          const fringeHex = drawPlushRugPatternCanvas(rugCanvas, "custom", color || "#31284a", src);
+          fringeMat.color.setHex(fringeHex);
+          rugTex.needsUpdate = true;
+          rugMat.needsUpdate = true;
+        },
+        {
+          ownerKey: "room-rug",
+          onError: () => {
+            if (reqId !== activeReq) return;
+            const fringeHex = drawPlushRugPatternCanvas(rugCanvas, "plush-purple", color || "#31284a", null);
+            fringeMat.color.setHex(fringeHex);
+            rugTex.needsUpdate = true;
+          },
+        },
+      );
       return;
     }
     const fringeHex = drawPlushRugPatternCanvas(rugCanvas, style, color || "#31284a", null);
@@ -2551,7 +2569,7 @@ function drawComforterCanvas(
   canvas: HTMLCanvasElement,
   style: BedBlanketStyleKey,
   solidColor: string,
-  customImg: HTMLImageElement | null,
+  customImg: DrawableImageSource | null,
 ) {
   const W = 768;
   const H = 768;
@@ -2561,10 +2579,11 @@ function drawComforterCanvas(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
 
-  if (style === "custom" && customImg && customImg.naturalWidth > 0) {
-    const sc = Math.max(W / customImg.naturalWidth, H / customImg.naturalHeight);
-    const dw = customImg.naturalWidth * sc;
-    const dh = customImg.naturalHeight * sc;
+  const customSz = imgSize(customImg);
+  if (style === "custom" && customImg && customSz.w > 0) {
+    const sc = Math.max(W / customSz.w, H / customSz.h);
+    const dw = customSz.w * sc;
+    const dh = customSz.h * sc;
     ctx.drawImage(customImg, (W - dw) / 2, (H - dh) / 2, dw, dh);
   } else if (style === "minimal-cream") {
     const g = ctx.createLinearGradient(0, 0, W, H);
@@ -2795,20 +2814,24 @@ export function buildPlushComforter3D(aniso = 4): PlushComforter3DHandle {
     imageUrl: string | null,
   ) => {
     const reqId = ++reqSeq;
+    cancelAnimatedGifOwner("room-bed-blanket");
     if (style === "custom" && imageUrl) {
-      const img = new Image();
-      if (!imageUrl.startsWith("data:")) img.crossOrigin = "anonymous";
-      img.onload = () => {
-        if (reqId !== reqSeq) return;
-        drawComforterCanvas(canvas, "custom", color || "#1e294a", img);
-        tex.needsUpdate = true;
-      };
-      img.onerror = () => {
-        if (reqId !== reqSeq) return;
-        drawComforterCanvas(canvas, "navy-plush", color || "#1e294a", null);
-        tex.needsUpdate = true;
-      };
-      img.src = imageUrl;
+      loadImageOrAnimatedGif(
+        imageUrl,
+        (src) => {
+          if (reqId !== reqSeq) return;
+          drawComforterCanvas(canvas, "custom", color || "#1e294a", src);
+          tex.needsUpdate = true;
+        },
+        {
+          ownerKey: "room-bed-blanket",
+          onError: () => {
+            if (reqId !== reqSeq) return;
+            drawComforterCanvas(canvas, "navy-plush", color || "#1e294a", null);
+            tex.needsUpdate = true;
+          },
+        },
+      );
       return;
     }
     drawComforterCanvas(canvas, style, color || "#1e294a", null);
@@ -3179,7 +3202,7 @@ export function buildGiftBox3D(
 export function createStickerCanvasTexture(
   sticker: Pick<ShelfSticker, "preset" | "label" | "imageUrl">,
   aniso = 4,
-): { tex: THREE.CanvasTexture; refreshWithImage: (img: HTMLImageElement) => void } {
+): { tex: THREE.CanvasTexture; refreshWithImage: (img: DrawableImageSource) => void } {
   const c = document.createElement("canvas");
   c.width = 256;
   c.height = 256;
@@ -3222,15 +3245,16 @@ export function createStickerCanvasTexture(
 
   return {
     tex,
-    refreshWithImage(img: HTMLImageElement) {
+    refreshWithImage(img: DrawableImageSource) {
       ctx.clearRect(0, 0, 256, 256);
       // Borda branca suave estilo adesivo die-cut
       ctx.save();
       ctx.shadowColor = "#ffffff";
       ctx.shadowBlur = 0;
-      const scale = Math.min(220 / Math.max(1, img.naturalWidth), 220 / Math.max(1, img.naturalHeight));
-      const dw = img.naturalWidth * scale;
-      const dh = img.naturalHeight * scale;
+      const sz = imgSize(img);
+      const scale = Math.min(220 / Math.max(1, sz.w), 220 / Math.max(1, sz.h));
+      const dw = sz.w * scale;
+      const dh = sz.h * scale;
       const dx = (256 - dw) / 2;
       const dy = (256 - dh) / 2;
       // Halo branco de borda de vinil ao redor da imagem recortada

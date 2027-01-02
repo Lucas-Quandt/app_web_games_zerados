@@ -10,6 +10,7 @@ import {
   ArrowUp,
   Bell,
   BookOpen,
+  Check,
   ChevronLeft,
   ChevronRight,
   Cloud,
@@ -67,6 +68,7 @@ import {
   X,
   Youtube,
 } from "lucide-react";
+import { fetchGifAsDataUrl, isGifUrlOrData } from "./animatedGif3d";
 import { api } from "./api";
 import {
   downloadArtImage,
@@ -374,6 +376,11 @@ export interface RoomShelf3DProps {
   onGoToMyRoom?: () => void;
   onVisitFriendRoom?: (friendProfile: UserProfile) => void;
   onElevatorNavigate?: (targetProfile: UserProfile | null) => void;
+  onPromoteWishlistToGrid?: (payload: {
+    wishlist: WishlistGame;
+    mediaType: MediaType;
+    onComplete: (newGameId: number) => void;
+  }) => void;
   onlineUsers?: Map<string, GlobalOnlinePeer>;
 }
 
@@ -453,6 +460,7 @@ function RoomShelf3DInner({
   onGoToMyRoom,
   onVisitFriendRoom,
   onElevatorNavigate,
+  onPromoteWishlistToGrid,
   onlineUsers,
   enterViaDoorway,
   onLeaveDoor,
@@ -1226,6 +1234,10 @@ function RoomShelf3DInner({
   const [wishBackResults, setWishBackResults] = useState<Array<{ label: string; url: string }>>([]);
   const [wishDiscResults, setWishDiscResults] = useState<Array<{ label: string; url: string }>>([]);
   const [wishError, setWishError] = useState<string | null>(null);
+  const [wishGoogleBusyTarget, setWishGoogleBusyTarget] = useState<"front" | "back" | "disc" | null>(null);
+  const [wishFrontGoogleQuery, setWishFrontGoogleQuery] = useState("");
+  const [wishBackGoogleQuery, setWishBackGoogleQuery] = useState("");
+  const [wishDiscGoogleQuery, setWishDiscGoogleQuery] = useState("");
   const wishFileRef = useRef<HTMLInputElement | null>(null);
   const wishBackFileRef = useRef<HTMLInputElement | null>(null);
   const wishDiscFileRef = useRef<HTMLInputElement | null>(null);
@@ -1960,10 +1972,10 @@ function RoomShelf3DInner({
         const wk: WishlistKind = w.wishKind ?? "zerar";
         const wishBadge =
           wk === "assistir"
-            ? { label: "Quero assistir", color: "#38bdf8" }
+            ? { label: "Quero assistir", color: "#38bdf8", seal: "QUERO ASSISTIR" }
             : wk === "ler"
-              ? { label: "Quero ler", color: "#34d399" }
-              : { label: "Quero zerar", color: "#fb7185" };
+              ? { label: "Quero ler", color: "#34d399", seal: "QUERO LER" }
+              : { label: "Quero jogar", color: "#fb7185", seal: "QUERO JOGAR" };
         out.push({
           uid: placement.uid,
           title: w.title,
@@ -1973,6 +1985,7 @@ function RoomShelf3DInner({
           backCoverUrl: w.backCoverUrl,
           badge: wishBadge.label,
           badgeColor: wishBadge.color,
+          wishlistSealLabel: wishBadge.seal,
           discCount: w.discCount ?? intel?.discCount ?? 1,
           discLabels: w.discLabels ?? intel?.discLabels,
           discArtUrls: w.discArtUrls?.length ? w.discArtUrls : intel?.discArtUrls,
@@ -5506,6 +5519,10 @@ function RoomShelf3DInner({
       if (!clean) return null;
       if (clean.startsWith("data:")) return clean;
       if (!isPublicHttpUrl(clean)) return clean;
+      if (isGifUrlOrData(clean)) {
+        const gifData = await fetchGifAsDataUrl(clean, (u) => api.baixarImagemExterna(u));
+        if (gifData) return gifData;
+      }
       try {
         const b64 = await downloadArtImage(clean, maxDim);
         return `data:image/jpeg;base64,${b64}`;
@@ -5530,7 +5547,9 @@ function RoomShelf3DInner({
     }
 
     const finalDiscArt =
-      activeKind === "zerar" ? await toLocalDataUrl(wishDiscArtUrl, 512) : null;
+      activeKind === "zerar" || activeKind === "assistir"
+        ? await toLocalDataUrl(wishDiscArtUrl, 512)
+        : null;
     const discArtUrls = finalDiscArt ? [finalDiscArt] : undefined;
 
     if (editingWishlistId) {
@@ -5631,6 +5650,151 @@ function RoomShelf3DInner({
     setRoomToast(
       `✋ “${created.title}” está na sua mão! Ande pelo quarto e clique na estante, prateleira ou mesa pra guardar onde quiser!`,
     );
+  }
+
+  async function handleSearchWishGoogle(target: "front" | "back" | "disc") {
+    const customQ =
+      target === "front"
+        ? wishFrontGoogleQuery.trim()
+        : target === "back"
+          ? wishBackGoogleQuery.trim()
+          : wishDiscGoogleQuery.trim();
+    const baseTitle = wishTitle.trim();
+    const plat = wishPlatform.trim();
+    const fallbackSuffix =
+      target === "front"
+        ? "capa cover"
+        : target === "back"
+          ? "back cover contracapa"
+          : wishFormat === "vhs"
+            ? "fita vhs label"
+            : ["snes", "n64", "gba", "gbc", "gb", "nes", "mega-drive", "megadrive", "master-system", "atari", "ds", "3ds", "switch"].includes(String(wishFormat))
+              ? "cartridge cartucho label"
+              : "disc label cd dvd";
+    const q = customQ || [baseTitle, plat, fallbackSuffix].filter(Boolean).join(" ").trim();
+    if (q.length < 2) {
+      setWishError("Digita o nome do título ou termo de busca antes de procurar no Google.");
+      return;
+    }
+    setWishGoogleBusyTarget(target);
+    setWishError(null);
+    try {
+      const res = await api.buscarImagensGoogle(q, false);
+      const list = (res.results ?? []).slice(0, 9).map((r) => ({
+        label: r.label || q,
+        url: r.url,
+      }));
+      if (target === "front") {
+        setWishResults(list);
+        if (list[0]?.url && !wishCoverUrl.trim()) setWishCoverUrl(list[0].url);
+      } else if (target === "back") {
+        setWishBackResults(list);
+        if (list[0]?.url && !wishBackCoverUrl.trim()) {
+          setWishBackCoverUrl(list[0].url);
+          setWishBackIsAi(false);
+        }
+      } else {
+        setWishDiscResults(list);
+        if (list[0]?.url && !wishDiscArtUrl.trim()) setWishDiscArtUrl(list[0].url);
+      }
+      if (list.length === 0) {
+        setWishError("Não encontrei resultados no Google pra esse termo. Tenta outro termo ou cola o link!");
+      }
+    } catch {
+      setWishError("Erro ao buscar no Google agora. Tenta novamente ou cola o link da imagem!");
+    } finally {
+      setWishGoogleBusyTarget(null);
+    }
+  }
+
+  async function handleAutoSearchWishDisc() {
+    const title = wishTitle.trim();
+    if (!title) {
+      setWishError("Digita o título primeiro pra buscar a arte do disco/fita automaticamente.");
+      return;
+    }
+    setWishGoogleBusyTarget("disc");
+    setWishError(null);
+    try {
+      const platform = wishPlatform.trim() || null;
+      const detected = detectBoxFormat(platform);
+      const boxFormat: BoxFormatKey = wishFormat === "auto" ? detected.key : wishFormat;
+      const intel = await researchGameDiscIntel({
+        title,
+        platform,
+        format: boxFormat,
+        searchDiscArt: true,
+      });
+      setWishDetectedDiscCount(intel.discCount);
+      setWishDiscLabels(intel.discLabels ?? []);
+      setWishDiscNote(intel.note);
+      const discList = (intel.discArtUrls ?? []).map((url, idx) => ({
+        label: `Arte da mídia ${idx + 1}`,
+        url,
+      }));
+      if (discList.length > 0) {
+        setWishDiscResults(discList);
+        setWishDiscArtUrl(discList[0]!.url);
+      } else {
+        await handleSearchWishGoogle("disc");
+      }
+    } catch {
+      setWishError("Não achei arte automática da mídia agora. Usa o botão Google, link ou foto do PC!");
+    } finally {
+      setWishGoogleBusyTarget(null);
+    }
+  }
+
+  function inferWishlistMediaType(w: WishlistGame): MediaType {
+    const wk: WishlistKind = w.wishKind ?? "zerar";
+    if (wk === "ler") return "livros";
+    if (wk === "assistir") {
+      const pLow = (w.platform ?? "").toLowerCase();
+      if (pLow.includes("anime")) return "animes";
+      if (pLow.includes("dorama")) return "doramas";
+      if (pLow.includes("série") || pLow.includes("serie")) return "series";
+      return "filmes";
+    }
+    return "games";
+  }
+
+  function handlePromoteWishlistItem(w: WishlistGame) {
+    if (!onPromoteWishlistToGrid) return;
+    const inferredMedia = inferWishlistMediaType(w);
+    setInspectingUid(null);
+    setHandCaseOpen(false);
+    setHandMediaPulled(false);
+    setDrawerOpen(false);
+    onPromoteWishlistToGrid({
+      wishlist: w,
+      mediaType: inferredMedia,
+      onComplete: (newGameId: number) => {
+        if (w.discArtUrls?.length || (w.discCount && w.discCount > 1)) {
+          const spec = boxFormatSpec(w.boxFormat);
+          const key = discCacheKey(w.title, spec.key);
+          const carried: DiscIntel = {
+            discCount: w.discCount ?? 1,
+            discLabels: w.discLabels,
+            discArtUrls: w.discArtUrls,
+            summary: null,
+            source: "manual",
+            note: "Arte da mídia mantida do item promovido da lista de desejos.",
+          };
+          saveDiscIntelEntry(key, carried);
+          setDiscIntelMap((prev) => ({ ...prev, [key]: carried }));
+        }
+        setRoom((prev) => ({
+          ...prev,
+          wishlist: prev.wishlist.filter((x) => x.id !== w.id),
+          placements: prev.placements.map((p) =>
+            p.source === "wishlist" && p.wishlistId === w.id
+              ? { ...p, source: "collection", gameId: newGameId, wishlistId: undefined }
+              : p,
+          ),
+        }));
+        setRoomToast(`✅ “${w.title}” cadastrado no seu Grid e atualizado na estante 3D!`);
+      },
+    });
   }
 
   function handleStartEditWishlist(w: WishlistGame) {
@@ -10250,11 +10414,12 @@ function RoomShelf3DInner({
                       <button
                         key={r.url}
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
+                          const resolved = await enhanceImageToHD(r.url, { targetMaxDim: 1200, sharpen: 0.4 });
                           setRoom((prev) => ({
                             ...prev,
                             bedBlanketStyle: "custom",
-                            bedBlanketImageUrl: r.url,
+                            bedBlanketImageUrl: resolved,
                           }));
                           setRoomToast("🛏️ Desenho aplicado no edredom fofinho!");
                         }}
@@ -10698,18 +10863,34 @@ function RoomShelf3DInner({
                   !handCaseOpen &&
                   inspectingItem.placement.source === "wishlist" &&
                   inspectingItem.placement.wishlistId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const w = room.wishlist.find(
-                          (x) => x.id === inspectingItem.placement.wishlistId,
-                        );
-                        if (w) handleStartEditWishlist(w);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-sky-400/20 px-3 py-2 text-xs font-extrabold text-sky-200 ring-1 ring-sky-400/45 hover:bg-sky-400/30"
-                    >
-                      <Pencil size={13} /> Editar caixinha
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const w = room.wishlist.find(
+                            (x) => x.id === inspectingItem.placement.wishlistId,
+                          );
+                          if (w) handleStartEditWishlist(w);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-sky-400/20 px-3 py-2 text-xs font-extrabold text-sky-200 ring-1 ring-sky-400/45 hover:bg-sky-400/30"
+                      >
+                        <Pencil size={13} /> Editar caixinha
+                      </button>
+                      {onPromoteWishlistToGrid && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const w = room.wishlist.find(
+                              (x) => x.id === inspectingItem.placement.wishlistId,
+                            );
+                            if (w) handlePromoteWishlistItem(w);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-amber-400 px-3.5 py-2 text-xs font-extrabold text-[#141a38] shadow hover:bg-amber-300"
+                        >
+                          <Check size={14} /> Cadastrar como consumido
+                        </button>
+                      )}
+                    </>
                   )}
 
                 {!handCaseOpen && (
@@ -15126,45 +15307,66 @@ function RoomShelf3DInner({
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={wishSearching}
-                        onClick={() => void handleSearchWishCover()}
-                        className="inline-flex items-center gap-1 rounded-xl bg-[#ffb627] px-3 py-1.5 text-xs font-extrabold text-[#141a38] disabled:opacity-60"
-                      >
-                        <Search size={13} />
-                        {wishSearching
-                          ? "Pesquisando IA..."
-                          : drawerTab === "zerar"
-                            ? "Buscar capa, contracapa e disco (IA)"
-                            : "Buscar capa e contracapa (IA)"}
-                      </button>
-                      <input
-                        ref={wishFileRef}
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => void handleWishFileUpload(e.target.files?.[0] ?? null, "front")}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => wishFileRef.current?.click()}
-                        className="inline-flex items-center gap-1 rounded-xl bg-[var(--surface)] px-2.5 py-1.5 text-xs font-bold ring-1 ring-[var(--border)]"
-                      >
-                        <ImagePlus size={13} /> Subir capa
-                      </button>
-                    </div>
+                    {/* Seção Capa frontal: Automático + Google + Link + Próprio PC */}
+                    <div className="space-y-2 rounded-xl bg-[var(--surface)]/70 p-2.5 ring-1 ring-[var(--border)]/50">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <p className="text-[11px] font-extrabold text-[var(--text)]">Capa frontal</p>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={wishSearching}
+                            onClick={() => void handleSearchWishCover()}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#ffb627] px-2.5 py-1 text-[11px] font-extrabold text-[#141a38] disabled:opacity-60"
+                          >
+                            <Sparkles size={11} />
+                            {wishSearching ? "Buscando..." : "Automático (IA)"}
+                          </button>
+                          <input
+                            ref={wishFileRef}
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => void handleWishFileUpload(e.target.files?.[0] ?? null, "front")}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => wishFileRef.current?.click()}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2 py-1 text-[11px] font-bold ring-1 ring-[var(--border)]"
+                          >
+                            <ImagePlus size={11} /> Do PC
+                          </button>
+                        </div>
+                      </div>
 
-                    {wishDiscNote && (
-                      <p className="rounded-xl bg-[#ffb627]/12 px-2.5 py-1.5 text-[11px] font-bold text-[#ffd166] ring-1 ring-[#ffb627]/35">
-                        {wishDiscNote}
-                      </p>
-                    )}
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={wishFrontGoogleQuery}
+                          onChange={(e) => setWishFrontGoogleQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void handleSearchWishGoogle("front");
+                          }}
+                          placeholder="Buscar capa no Google (ou deixe vazio pra usar o título)"
+                          className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1 text-[11px] outline-none focus:border-sky-400"
+                        />
+                        <button
+                          type="button"
+                          disabled={wishGoogleBusyTarget === "front"}
+                          onClick={() => void handleSearchWishGoogle("front")}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-sky-400 px-2.5 py-1 text-[11px] font-extrabold text-[#0b1326] disabled:opacity-55"
+                        >
+                          <Globe size={11} />
+                          {wishGoogleBusyTarget === "front" ? "..." : "Google"}
+                        </button>
+                      </div>
 
-                    {wishResults.length > 0 && (
-                      <div>
-                        <p className="mb-1 text-[11px] font-bold text-[var(--dim)]">Capa frontal:</p>
+                      {wishDiscNote && (
+                        <p className="rounded-lg bg-[#ffb627]/12 px-2 py-1 text-[11px] font-bold text-[#ffd166] ring-1 ring-[#ffb627]/35">
+                          {wishDiscNote}
+                        </p>
+                      )}
+
+                      {wishResults.length > 0 && (
                         <div className="grid grid-cols-3 gap-1.5">
                           {wishResults.map((r) => (
                             <button
@@ -15186,18 +15388,30 @@ function RoomShelf3DInner({
                             </button>
                           ))}
                         </div>
-                      </div>
-                    )}
+                      )}
 
-                    <input
-                      type="url"
-                      value={wishCoverUrl}
-                      onChange={(e) => setWishCoverUrl(e.target.value)}
-                      placeholder="Link da capa frontal (ou use os botões acima)"
-                      className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs outline-none focus:border-[#fb7185]"
-                    />
+                      {wishCoverUrl && (
+                        <div className="flex items-center gap-2">
+                          <img
+                            src={wishCoverUrl}
+                            alt="Prévia da capa"
+                            className="h-14 w-11 rounded-md object-cover ring-1 ring-white/20"
+                            referrerPolicy="no-referrer"
+                          />
+                          <span className="text-[11px] text-[var(--dim)]">Capa selecionada (com selinho vermelho na estante).</span>
+                        </div>
+                      )}
 
-                    {/* Seção Contracapa: busca real + gerar com IA + upload do dispositivo + link */}
+                      <input
+                        type="url"
+                        value={wishCoverUrl.startsWith("data:") ? "" : wishCoverUrl}
+                        onChange={(e) => setWishCoverUrl(e.target.value)}
+                        placeholder="Ou cola o link da capa frontal (https://...)"
+                        className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs outline-none focus:border-[#fb7185]"
+                      />
+                    </div>
+
+                    {/* Seção Contracapa: Automático/IA + Google + Link + Próprio PC */}
                     <div className="space-y-2 rounded-xl bg-[var(--surface)]/70 p-2.5 ring-1 ring-[var(--border)]/50">
                       <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <p className="text-[11px] font-extrabold text-[var(--text)]">
@@ -15211,7 +15425,7 @@ function RoomShelf3DInner({
                             className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/25 px-2 py-1 text-[11px] font-bold text-indigo-200 ring-1 ring-indigo-400/40 hover:bg-indigo-500/35 disabled:opacity-50"
                           >
                             <Sparkles size={11} />
-                            {wishGeneratingBack ? "Criando..." : "Criar com IA"}
+                            {wishGeneratingBack ? "Criando..." : "Automático (IA)"}
                           </button>
                           <input
                             ref={wishBackFileRef}
@@ -15227,9 +15441,31 @@ function RoomShelf3DInner({
                             onClick={() => wishBackFileRef.current?.click()}
                             className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2 py-1 text-[11px] font-bold ring-1 ring-[var(--border)]"
                           >
-                            <ImagePlus size={11} /> Subir foto
+                            <ImagePlus size={11} /> Do PC
                           </button>
                         </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={wishBackGoogleQuery}
+                          onChange={(e) => setWishBackGoogleQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void handleSearchWishGoogle("back");
+                          }}
+                          placeholder="Buscar contracapa no Google (ou deixe vazio)"
+                          className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1 text-[11px] outline-none focus:border-sky-400"
+                        />
+                        <button
+                          type="button"
+                          disabled={wishGoogleBusyTarget === "back"}
+                          onClick={() => void handleSearchWishGoogle("back")}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-sky-400 px-2.5 py-1 text-[11px] font-extrabold text-[#0b1326] disabled:opacity-55"
+                        >
+                          <Globe size={11} />
+                          {wishGoogleBusyTarget === "back" ? "..." : "Google"}
+                        </button>
                       </div>
 
                       {wishBackResults.length > 0 && (
@@ -15282,18 +15518,52 @@ function RoomShelf3DInner({
                           setWishBackCoverUrl(e.target.value);
                           setWishBackIsAi(false);
                         }}
-                        placeholder="Ou cola link da contracapa (opcional)"
+                        placeholder="Ou cola o link da contracapa (https://...)"
                         className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs outline-none focus:border-[#fb7185]"
                       />
                     </div>
 
-                    {/* Seção Mídia / Discos (somente para Quero zerar — jogos!) */}
-                    {drawerTab === "zerar" && (
+                    {/* Seção Mídia / Disco / Fita / Cartucho (Jogos e Filmes/Séries/Animes/Doramas!) */}
+                    {(drawerTab === "zerar" || drawerTab === "assistir") && (
                     <div className="space-y-2 rounded-xl bg-[var(--surface)]/70 p-2.5 ring-1 ring-[var(--border)]/50">
                       <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <p className="flex items-center gap-1 text-[11px] font-extrabold text-[var(--text)]">
-                          <Disc3 size={12} /> Discos & Arte do CD/DVD
+                          <Disc3 size={12} />{" "}
+                          {wishFormat === "vhs"
+                            ? "Arte da Fita VHS"
+                            : ["snes", "n64", "gba", "gbc", "gb", "nes", "mega-drive", "megadrive", "master-system", "atari", "ds", "3ds", "switch"].includes(String(wishFormat))
+                              ? "Arte do Cartucho / Fita"
+                              : "Arte do Disco / CD / DVD / Blu-ray"}
                         </p>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={wishGoogleBusyTarget === "disc"}
+                            onClick={() => void handleAutoSearchWishDisc()}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#ffb627]/25 px-2 py-1 text-[11px] font-bold text-[#ffd166] ring-1 ring-[#ffb627]/40 hover:bg-[#ffb627]/35 disabled:opacity-50"
+                          >
+                            <Sparkles size={11} /> Automático
+                          </button>
+                          <input
+                            ref={wishDiscFileRef}
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) =>
+                              void handleWishFileUpload(e.target.files?.[0] ?? null, "disc")
+                            }
+                          />
+                          <button
+                            type="button"
+                            onClick={() => wishDiscFileRef.current?.click()}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2 py-1 text-[11px] font-bold ring-1 ring-[var(--border)]"
+                          >
+                            <ImagePlus size={11} /> Do PC
+                          </button>
+                        </div>
+                      </div>
+
+                      {drawerTab === "zerar" && (
                         <select
                           value={String(wishDiscCount)}
                           onChange={(e) =>
@@ -15303,10 +15573,10 @@ function RoomShelf3DInner({
                                 : (Number(e.target.value) as 1 | 2 | 3 | 4),
                             )
                           }
-                          className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1 text-[11px] font-bold outline-none"
+                          className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1 text-[11px] font-bold outline-none"
                         >
                           <option value="auto">
-                            Automático IA ({wishDetectedDiscCount}{" "}
+                            Quantidade automática ({wishDetectedDiscCount}{" "}
                             {wishDetectedDiscCount === 1 ? "disco" : "discos"})
                           </option>
                           <option value="1">1 disco (caixa fina/padrão)</option>
@@ -15314,6 +15584,28 @@ function RoomShelf3DInner({
                           <option value="3">3 discos (PS1 dupla)</option>
                           <option value="4">4 discos (PS1 dupla)</option>
                         </select>
+                      )}
+
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={wishDiscGoogleQuery}
+                          onChange={(e) => setWishDiscGoogleQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void handleSearchWishGoogle("disc");
+                          }}
+                          placeholder="Buscar disco, fita ou cartucho no Google..."
+                          className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1 text-[11px] outline-none focus:border-sky-400"
+                        />
+                        <button
+                          type="button"
+                          disabled={wishGoogleBusyTarget === "disc"}
+                          onClick={() => void handleSearchWishGoogle("disc")}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-sky-400 px-2.5 py-1 text-[11px] font-extrabold text-[#0b1326] disabled:opacity-55"
+                        >
+                          <Globe size={11} />
+                          {wishGoogleBusyTarget === "disc" ? "..." : "Google"}
+                        </button>
                       </div>
 
                       {wishDiscResults.length > 0 && (
@@ -15340,31 +15632,25 @@ function RoomShelf3DInner({
                         </div>
                       )}
 
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="url"
-                          value={wishDiscArtUrl.startsWith("data:") ? "" : wishDiscArtUrl}
-                          onChange={(e) => setWishDiscArtUrl(e.target.value)}
-                          placeholder="Link da arte do CD/DVD (opcional)"
-                          className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs outline-none focus:border-[#fb7185]"
-                        />
-                        <input
-                          ref={wishDiscFileRef}
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={(e) =>
-                            void handleWishFileUpload(e.target.files?.[0] ?? null, "disc")
-                          }
-                        />
-                        <button
-                          type="button"
-                          onClick={() => wishDiscFileRef.current?.click()}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2 py-1.5 text-[11px] font-bold ring-1 ring-[var(--border)]"
-                        >
-                          <ImagePlus size={11} /> Foto disco
-                        </button>
-                      </div>
+                      {wishDiscArtUrl && (
+                        <div className="flex items-center gap-2">
+                          <img
+                            src={wishDiscArtUrl}
+                            alt="Prévia da mídia"
+                            className="h-11 w-11 rounded-full object-cover ring-1 ring-white/20"
+                            referrerPolicy="no-referrer"
+                          />
+                          <span className="text-[11px] text-[var(--dim)]">Arte do disco/fita selecionada!</span>
+                        </div>
+                      )}
+
+                      <input
+                        type="url"
+                        value={wishDiscArtUrl.startsWith("data:") ? "" : wishDiscArtUrl}
+                        onChange={(e) => setWishDiscArtUrl(e.target.value)}
+                        placeholder="Ou cola o link da imagem do disco / fita / cartucho (https://...)"
+                        className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs outline-none focus:border-[#fb7185]"
+                      />
                     </div>
                     )}
 
@@ -15423,7 +15709,7 @@ function RoomShelf3DInner({
                             key={w.id}
                             className="flex items-center gap-3 rounded-2xl bg-[var(--surface-2)]/70 p-2.5 ring-1 ring-[var(--border)]/40"
                           >
-                            <div className="h-14 w-11 shrink-0 overflow-hidden rounded-lg bg-[#141a38]">
+                            <div className="relative h-14 w-11 shrink-0 overflow-hidden rounded-lg bg-[#141a38]">
                               {w.coverUrl ? (
                                 <img src={w.coverUrl} alt="" className="h-full w-full object-cover" />
                               ) : (
@@ -15431,6 +15717,13 @@ function RoomShelf3DInner({
                                   <Eye size={16} />
                                 </div>
                               )}
+                              <span className="pointer-events-none absolute top-0.5 right-0.5 rounded border border-red-600 bg-white/95 px-1 py-[1px] text-[6px] leading-none font-black tracking-tight text-red-600 shadow">
+                                {(w.wishKind ?? "zerar") === "assistir"
+                                  ? "QUERO ASSISTIR"
+                                  : (w.wishKind ?? "zerar") === "ler"
+                                    ? "QUERO LER"
+                                    : "QUERO JOGAR"}
+                              </span>
                             </div>
                             <div className="min-w-0 flex-1">
                               <p className="truncate text-sm font-bold">{w.title}</p>
@@ -15482,6 +15775,17 @@ function RoomShelf3DInner({
                                 }`}
                               >
                                 Colocar
+                              </button>
+                            )}
+                            {!readOnly && onPromoteWishlistToGrid && (
+                              <button
+                                type="button"
+                                aria-label={`Cadastrar ${w.title} como consumido`}
+                                title="Cadastrar como consumido no Grid"
+                                onClick={() => handlePromoteWishlistItem(w)}
+                                className="rounded-xl bg-amber-400/20 p-1.5 text-amber-300 ring-1 ring-amber-400/45 hover:bg-amber-400/35"
+                              >
+                                <Check size={14} />
                               </button>
                             )}
                             <button

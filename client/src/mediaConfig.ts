@@ -3,6 +3,7 @@
 // de personalizações da mídia física 3D.
 
 import { api } from "./api";
+import { fetchGifAsDataUrl, isGifUrlOrData } from "./animatedGif3d";
 import { downloadArtImage, fileToArtJpeg, isPublicHttpUrl } from "./artClient";
 import type { BoxFormatKey } from "./supabaseApi";
 
@@ -385,6 +386,10 @@ export async function searchPhysicalLabelImages(args: {
 export async function importLabelFromUrl(url: string): Promise<string | null> {
   const trimmed = url.trim();
   if (!isPublicHttpUrl(trimmed)) return null;
+  if (isGifUrlOrData(trimmed)) {
+    const gifData = await fetchGifAsDataUrl(trimmed, (u) => api.baixarImagemExterna(u));
+    if (gifData) return gifData;
+  }
   try {
     const base64 = await downloadArtImage(trimmed, 512);
     return `data:image/jpeg;base64,${base64}`;
@@ -394,7 +399,9 @@ export async function importLabelFromUrl(url: string): Promise<string | null> {
   try {
     const blob = await api.baixarImagemExterna(trimmed);
     if (!blob) return null;
-    const file = new File([blob], "label.png", { type: blob.type || "image/png" });
+    const file = new File([blob], blob.type === "image/gif" ? "label.gif" : "label.png", {
+      type: blob.type || "image/png",
+    });
     const converted = await fileToArtJpeg(file, 512);
     return converted.previewUrl;
   } catch {

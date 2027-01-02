@@ -6,6 +6,7 @@
 // - Gera contracapa estilo varejo realista com sinopse + ficha técnica se
 //   nenhuma contracapa real existir na internet.
 
+import { fetchGifAsDataUrl, isGifUrlOrData } from "./animatedGif3d";
 import { api } from "./api";
 import { downloadArtImage, isPublicHttpUrl, searchArtClient } from "./artClient";
 import { searchPhysicalLabelImages } from "./mediaConfig";
@@ -690,6 +691,14 @@ export async function enhanceImageToHD(
   const trimmed = sourceUrlOrData.trim();
   if (!trimmed) return trimmed;
 
+  // Se for GIF animado, NUNCA passa pelo canvas estático (senão congela no frame 1!) — preserva os quadros!
+  if (isGifUrlOrData(trimmed)) {
+    if (trimmed.startsWith("data:image/gif")) return trimmed;
+    const gifData = await fetchGifAsDataUrl(trimmed, (u) => api.baixarImagemExterna(u));
+    if (gifData) return gifData;
+    return trimmed;
+  }
+
   // 1. Garante Data URL legível em canvas (sem taint de CORS!)
   let safeSrc = trimmed;
   if (!trimmed.startsWith("data:") && isPublicHttpUrl(trimmed)) {
@@ -706,6 +715,7 @@ export async function enhanceImageToHD(
             reader.onerror = () => reject(new Error("read fail"));
             reader.readAsDataURL(blob);
           });
+          if (safeSrc.startsWith("data:image/gif")) return safeSrc;
         }
       } catch {
         return trimmed;
