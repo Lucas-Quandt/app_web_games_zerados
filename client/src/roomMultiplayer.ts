@@ -266,6 +266,7 @@ export class RoomMultiplayerClient {
   private onPeersChange: (peers: RemoteRoomPeer[]) => void;
   private onStatusChange?: (status: "connecting" | "connected" | "error") => void;
   private onDoorbellRing?: (req: DoorbellRequest) => void;
+  private onDoorbellReply?: (allowed: boolean) => void;
   private onDoorOpenSignal?: () => void;
   private onHelperPermission?: (canMoveCases: boolean) => void;
   private onKicked?: () => void;
@@ -292,6 +293,7 @@ export class RoomMultiplayerClient {
     options?: {
       onStatusChange?: (status: "connecting" | "connected" | "error") => void;
       onDoorbellRing?: (req: DoorbellRequest) => void;
+      onDoorbellReply?: (allowed: boolean) => void;
       onDoorOpenSignal?: () => void;
       onHelperPermission?: (canMoveCases: boolean) => void;
       onKicked?: () => void;
@@ -312,6 +314,7 @@ export class RoomMultiplayerClient {
     this.onPeersChange = onPeersChange;
     this.onStatusChange = options?.onStatusChange;
     this.onDoorbellRing = options?.onDoorbellRing;
+    this.onDoorbellReply = options?.onDoorbellReply;
     this.onDoorOpenSignal = options?.onDoorOpenSignal;
     this.onHelperPermission = options?.onHelperPermission;
     this.onKicked = options?.onKicked;
@@ -430,6 +433,13 @@ export class RoomMultiplayerClient {
         playDoorbellChime();
         this.onDoorbellRing?.(req);
       })
+      .on("broadcast", { event: "doorbell_reply" }, ({ payload }) => {
+        if (this.disposed || !payload || typeof payload !== "object") return;
+        const p = payload as { guestUserId?: string; allowed?: boolean };
+        if (p.guestUserId === this.me.userId) {
+          this.onDoorbellReply?.(Boolean(p.allowed));
+        }
+      })
       .on("broadcast", { event: "door_open" }, () => {
         if (this.disposed) return;
         this.onDoorOpenSignal?.();
@@ -522,6 +532,24 @@ export class RoomMultiplayerClient {
       } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
         this.onStatusChange?.("error");
       }
+    });
+  }
+
+  public ringDoorbell() {
+    if (this.disposed || !this.joined) return;
+    playDoorbellChime();
+    const req: DoorbellRequest = {
+      requestId: `db-${Date.now().toString(36)}`,
+      guestUserId: this.me.userId,
+      username: this.me.username,
+      displayName: this.me.displayName,
+      avatarUrl: this.me.avatarUrl,
+      avatarColor: this.me.avatarColor,
+    };
+    void this.channel.send({
+      type: "broadcast",
+      event: "doorbell",
+      payload: req,
     });
   }
 

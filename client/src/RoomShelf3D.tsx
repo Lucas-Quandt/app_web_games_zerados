@@ -117,7 +117,6 @@ import { RoomGoalsShopModal } from "./RoomGoalsShopModal";
 import type { CinemaSeatSpec } from "./roomCinema3d";
 import { GUIDE_BOOK_SPREAD_COUNT } from "./roomFurniture3d";
 import {
-  RoomDoorLobbyClient,
   RoomMultiplayerClient,
   type CinemaSyncPayload,
   type DoorbellRequest,
@@ -375,8 +374,12 @@ export interface RoomShelf3DProps {
 }
 
 export function RoomShelf3D(props: RoomShelf3DProps) {
-  const [entered, setEntered] = useState(Boolean(props.autoEnter));
+  const [entered, setEntered] = useState(Boolean(props.autoEnter || props.arriveViaElevator));
   const [enterViaDoorway, setEnterViaDoorway] = useState(false);
+
+  useEffect(() => {
+    if (props.arriveViaElevator) setEntered(true);
+  }, [props.arriveViaElevator]);
 
   useEffect(() => {
     if (!props.readOnly) {
@@ -472,10 +475,9 @@ function RoomShelf3DInner({
   const [elevatorPanelOpen, setElevatorPanelOpen] = useState(false);
   const [elevatorRidingLabel, setElevatorRidingLabel] = useState<string | null>(null);
   const [peepholeOpen, setPeepholeOpen] = useState(false);
-  const [corridorHostInside, setCorridorHostInside] = useState(false);
   const corridorHostInsideRef = useRef(false);
-  corridorHostInsideRef.current = corridorHostInside;
-  const corridorLobbyRef = useRef<RoomDoorLobbyClient | null>(null);
+  const onlineUsersRef = useRef(onlineUsers);
+  onlineUsersRef.current = onlineUsers;
   const filePickerFullscreenGuardRef = useRef(false);
   const wantNativeFullscreenRef = useRef(false);
   const [wallStyleTargetWall, setWallStyleTargetWall] = useState<RoomWallId | null>(null);
@@ -1201,6 +1203,7 @@ function RoomShelf3DInner({
       },
       (peers) => {
         setRemotePeers(peers);
+        corridorHostInsideRef.current = peers.some((p) => p.userId === hostId);
         controllerRef.current?.syncRemotePeers(peers);
         for (const p of peers) {
           voiceRef.current?.updatePeerPosition(p.userId, p.x, p.y, p.z);
@@ -1215,6 +1218,14 @@ function RoomShelf3DInner({
               : [...prev, req],
           );
           setRoomToast(`🔔 ${req.displayName} (@${req.username}) tocou a campainha!`);
+        },
+        onDoorbellReply: (allowed) => {
+          if (allowed) {
+            controllerRef.current?.unlockVisitorBedroomDoor();
+            setRoomToast("🚪 Seu amigo abriu a porta! Pode entrar no quarto!");
+          } else {
+            setRoomToast("🚪 O dono não pôde abrir agora. Você pode espiar pelo Olho Mágico da porta!");
+          }
         },
         onDoorOpenSignal: () => {
           controllerRef.current?.triggerDoorOpen(5.0);
@@ -2132,12 +2143,14 @@ function RoomShelf3DInner({
             controllerRef.current?.triggerDoorOpen(8);
             return;
           }
-          if (!corridorHostInsideRef.current) {
+          const ownerPeer = roomOwnerUserId ? onlineUsersRef.current?.get(roomOwnerUserId) : undefined;
+          const hostInside = corridorHostInsideRef.current || ownerPeer?.status === "in_own_room";
+          if (!hostInside) {
             controllerRef.current?.unlockVisitorBedroomDoor();
             setRoomToast("🚪 O dono não está no quarto — porta aberta, pode entrar!");
             return;
           }
-          corridorLobbyRef.current?.ringDoorbell();
+          mpRef.current?.ringDoorbell();
           setRoomToast("🔔 Campainha tocada! Aguarde o dono abrir ou olhe pelo Olho Mágico da porta!");
         },
         onWallClick: ({ wall, u, y, screenX, screenY }) => {
@@ -3365,39 +3378,6 @@ function RoomShelf3DInner({
   useEffect(() => {
     controllerRef.current?.setMobileQualityMode(room.mobileQuality);
   }, [room.mobileQuality]);
-
-  // Lobby de campainha ao vivo quando o visitante chega pelo Elevador no corredor de um amigo!
-  useEffect(() => {
-    if (!readOnly || !arriveViaElevator || !roomOwnerUserId || !myProfile) return;
-    const lobby = new RoomDoorLobbyClient(
-      roomOwnerUserId,
-      {
-        userId: myProfile.userId,
-        username: myProfile.username,
-        displayName: myProfile.displayName,
-        avatarUrl: myProfile.avatarUrl,
-        avatarColor: myProfile.avatarColor,
-      },
-      {
-        onLobbyPresence: ({ isHostInside }) => {
-          setCorridorHostInside(isHostInside);
-        },
-        onDoorbellReply: (allowed) => {
-          if (allowed) {
-            controllerRef.current?.unlockVisitorBedroomDoor();
-            setRoomToast("🚪 Seu amigo abriu a porta! Pode entrar no quarto!");
-          } else {
-            setRoomToast("🚪 O dono não pôde abrir agora. Você pode espiar pelo Olho Mágico da porta!");
-          }
-        },
-      },
-    );
-    corridorLobbyRef.current = lobby;
-    return () => {
-      corridorLobbyRef.current = null;
-      lobby.dispose();
-    };
-  }, [readOnly, arriveViaElevator, roomOwnerUserId, myProfile?.userId]);
 
   // Acompanha entrada/saída de Tela Cheia nativa (NÃO sai do fullscreen ao abrir seletor de foto do PC!) + orientação mobile
   useEffect(() => {
