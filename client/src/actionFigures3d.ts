@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import agumonSourceImg from "./assets/agumon-figure.webp";
+import agumonSourceImg from "./assets/action-figure-fixed.png";
 import { buildGiftBox3D } from "./roomFurniture3d";
 import type { ActionFigureItem } from "./roomShelfStore";
 

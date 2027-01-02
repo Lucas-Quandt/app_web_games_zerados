@@ -847,6 +847,188 @@ export function buildRemoteAvatar3D(
   const hairDisposables: Array<{ dispose: () => void }> = [];
   populateHairGroup(hairGroup, peer.hairStyle || "curto", hairMat, mainColor, hairDisposables);
 
+  // Grupo de traços de CRIATURA 3D (Gato, Cachorro, Raposa, ET/Alien, Robô, Urso, Sapo!)
+  const creatureHeadGroup = new THREE.Group();
+  headGroup.add(creatureHeadGroup);
+  const creatureTailGroup = new THREE.Group();
+  creatureTailGroup.position.set(0, 0.72, 0.14);
+  bodyGroup.add(creatureTailGroup);
+  const creatureDisposables: Array<{ dispose: () => void }> = [];
+
+  const populateCreatureFeatures = (speciesRaw?: string | null) => {
+    const sp = speciesRaw || "human";
+    while (creatureHeadGroup.children.length > 0) {
+      creatureHeadGroup.remove(creatureHeadGroup.children[0]!);
+    }
+    while (creatureTailGroup.children.length > 0) {
+      creatureTailGroup.remove(creatureTailGroup.children[0]!);
+    }
+    for (const d of creatureDisposables) d.dispose();
+    creatureDisposables.length = 0;
+
+    hairGroup.visible = sp === "human";
+    if (sp === "human") return;
+
+    const addPart = (
+      parent: THREE.Group,
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      pos: [number, number, number],
+      rot: [number, number, number] = [0, 0, 0],
+    ) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(pos[0], pos[1], pos[2]);
+      m.rotation.set(rot[0], rot[1], rot[2]);
+      m.castShadow = true;
+      parent.add(m);
+      creatureDisposables.push(geo, mat);
+      return m;
+    };
+
+    const accentSkin = new THREE.MeshStandardMaterial({
+      color: skinMat.color.clone().lerp(new THREE.Color(0xffffff), 0.35),
+      roughness: 0.65,
+    });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.25 });
+
+    if (sp === "cat" || sp === "fox") {
+      // Orelhas pontudas + interior rosado/branco + focinho + bigodes + cauda!
+      const innerColor = sp === "fox" ? 0xfef3c7 : 0xf9a8d4;
+      for (const sx of [-1, 1]) {
+        addPart(
+          creatureHeadGroup,
+          new THREE.ConeGeometry(0.055, 0.14, 4),
+          skinMat.clone(),
+          [sx * 0.105, 0.165, -0.01],
+          [0, 0, -sx * 0.28],
+        );
+        addPart(
+          creatureHeadGroup,
+          new THREE.ConeGeometry(0.032, 0.085, 4),
+          new THREE.MeshStandardMaterial({ color: innerColor, roughness: 0.7 }),
+          [sx * 0.102, 0.155, -0.025],
+          [0, 0, -sx * 0.28],
+        );
+      }
+      addPart(
+        creatureHeadGroup,
+        new THREE.SphereGeometry(sp === "fox" ? 0.048 : 0.036, 12, 10),
+        accentSkin.clone(),
+        [0, -0.035, -0.155],
+      );
+      addPart(
+        creatureHeadGroup,
+        new THREE.SphereGeometry(0.015, 10, 8),
+        new THREE.MeshStandardMaterial({ color: sp === "fox" ? 0x111827 : 0xf472b6, roughness: 0.4 }),
+        [0, -0.022, -0.188],
+      );
+      addPart(
+        creatureTailGroup,
+        new THREE.CylinderGeometry(sp === "fox" ? 0.042 : 0.022, 0.028, sp === "fox" ? 0.42 : 0.36, 10),
+        skinMat.clone(),
+        [0, 0.05, 0.16],
+        [0.95, 0, 0],
+      );
+      if (sp === "fox") {
+        addPart(
+          creatureTailGroup,
+          new THREE.SphereGeometry(0.046, 10, 8),
+          new THREE.MeshStandardMaterial({ color: 0xfffbeb, roughness: 0.7 }),
+          [0, 0.16, 0.32],
+        );
+      }
+    } else if (sp === "dog") {
+      // Orelhas caídas laterais + focinho + rabinho
+      for (const sx of [-1, 1]) {
+        addPart(
+          creatureHeadGroup,
+          new THREE.BoxGeometry(0.052, 0.17, 0.075),
+          new THREE.MeshStandardMaterial({
+            color: skinMat.color.clone().multiplyScalar(0.7),
+            roughness: 0.75,
+          }),
+          [sx * 0.165, -0.01, -0.01],
+          [0, 0, sx * 0.18],
+        );
+      }
+      addPart(creatureHeadGroup, new THREE.BoxGeometry(0.095, 0.068, 0.085), accentSkin.clone(), [0, -0.04, -0.155]);
+      addPart(creatureHeadGroup, new THREE.SphereGeometry(0.02, 10, 8), darkMat.clone(), [0, -0.02, -0.2]);
+      addPart(creatureTailGroup, new THREE.CylinderGeometry(0.02, 0.028, 0.24, 10), skinMat.clone(), [0, 0.08, 0.11], [0.75, 0, 0]);
+    } else if (sp === "alien") {
+      // Antenas luminosas neon + olhos grandes brilhantes de ET!
+      const glowOrb = new THREE.MeshBasicMaterial({ color: 0xa3e635 });
+      for (const sx of [-1, 1]) {
+        addPart(
+          creatureHeadGroup,
+          new THREE.CylinderGeometry(0.008, 0.012, 0.16, 8),
+          skinMat.clone(),
+          [sx * 0.075, 0.19, 0],
+          [0, 0, -sx * 0.25],
+        );
+        addPart(
+          creatureHeadGroup,
+          new THREE.SphereGeometry(0.026, 12, 10),
+          glowOrb.clone(),
+          [sx * 0.1, 0.27, 0],
+        );
+        addPart(
+          creatureHeadGroup,
+          new THREE.SphereGeometry(0.046, 14, 12),
+          new THREE.MeshStandardMaterial({ color: 0x05070d, roughness: 0.08, metalness: 0.4 }),
+          [sx * 0.062, 0.01, -0.135],
+        );
+      }
+    } else if (sp === "robot") {
+      // Visor cyber brilhante + antena metálica + laterais
+      addPart(
+        creatureHeadGroup,
+        new THREE.BoxGeometry(0.24, 0.078, 0.06),
+        new THREE.MeshStandardMaterial({
+          color: 0x0f172a,
+          emissive: new THREE.Color(0x38bdf8),
+          emissiveIntensity: 0.9,
+          roughness: 0.15,
+          metalness: 0.7,
+        }),
+        [0, 0.015, -0.145],
+      );
+      addPart(
+        creatureHeadGroup,
+        new THREE.CylinderGeometry(0.008, 0.012, 0.14, 8),
+        new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.25 }),
+        [0, 0.2, 0],
+      );
+      addPart(
+        creatureHeadGroup,
+        new THREE.SphereGeometry(0.022, 10, 8),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+        [0, 0.275, 0],
+      );
+    } else if (sp === "bear") {
+      // Orelhas redondas + focinho fofo de urso
+      for (const sx of [-1, 1]) {
+        addPart(creatureHeadGroup, new THREE.SphereGeometry(0.058, 12, 10), skinMat.clone(), [sx * 0.125, 0.135, 0]);
+        addPart(creatureHeadGroup, new THREE.SphereGeometry(0.032, 10, 8), accentSkin.clone(), [sx * 0.125, 0.135, -0.03]);
+      }
+      addPart(creatureHeadGroup, new THREE.SphereGeometry(0.056, 12, 10), accentSkin.clone(), [0, -0.04, -0.15]);
+      addPart(creatureHeadGroup, new THREE.SphereGeometry(0.018, 10, 8), darkMat.clone(), [0, -0.02, -0.195]);
+    } else if (sp === "frog") {
+      // Olhões de sapo no topo da cabeça!
+      for (const sx of [-1, 1]) {
+        addPart(creatureHeadGroup, new THREE.SphereGeometry(0.062, 14, 12), skinMat.clone(), [sx * 0.088, 0.145, -0.045]);
+        addPart(
+          creatureHeadGroup,
+          new THREE.SphereGeometry(0.036, 12, 10),
+          new THREE.MeshBasicMaterial({ color: 0xffffff }),
+          [sx * 0.088, 0.15, -0.085],
+        );
+        addPart(creatureHeadGroup, new THREE.SphereGeometry(0.02, 10, 8), darkMat.clone(), [sx * 0.088, 0.15, -0.112]);
+      }
+    }
+    creatureDisposables.push(accentSkin, darkMat);
+  };
+  populateCreatureFeatures(peer.species);
+
   // Headset gamer (arco + conchas luminosas!)
   const headband = new THREE.Mesh(
     new THREE.TorusGeometry(0.178, 0.015, 10, 24, Math.PI),
@@ -989,10 +1171,13 @@ export function buildRemoteAvatar3D(
       const bodyChanged =
         next.skinTone !== currentPeer.skinTone ||
         next.gender !== currentPeer.gender ||
+        next.species !== currentPeer.species ||
         next.hairStyle !== currentPeer.hairStyle ||
         next.hairColor !== currentPeer.hairColor;
 
       const hairStyleChanged = next.hairStyle !== currentPeer.hairStyle;
+      const speciesChanged =
+        next.species !== currentPeer.species || next.skinTone !== currentPeer.skinTone;
 
       currentPeer = { ...next };
       targetPos.set(next.x, floorY, next.z);
@@ -1038,6 +1223,10 @@ export function buildRemoteAvatar3D(
             new THREE.Color(next.avatarColor || "#38bdf8"),
             hairDisposables,
           );
+          applyLayerIfSet();
+        }
+        if (speciesChanged) {
+          populateCreatureFeatures(next.species);
           applyLayerIfSet();
         }
       }

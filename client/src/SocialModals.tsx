@@ -26,8 +26,10 @@ import {
   AVATAR_HAIR_COLORS,
   AVATAR_HAIR_STYLES,
   AVATAR_SKIN_TONES,
+  AVATAR_SPECIES,
   type AvatarGender,
   type AvatarHairStyle,
+  type AvatarSpecies,
   type FriendEntry,
   type RoomInviteEntry,
   type UserProfile,
@@ -71,6 +73,7 @@ export function ProfileAvatar({
 function CharacterBuilderPreview({
   skinTone,
   gender,
+  species = "human",
   hairStyle,
   hairColor,
   headsetColor,
@@ -78,6 +81,7 @@ function CharacterBuilderPreview({
 }: {
   skinTone: string;
   gender: AvatarGender;
+  species?: AvatarSpecies;
   hairStyle: AvatarHairStyle;
   hairColor: string;
   headsetColor: string;
@@ -86,12 +90,12 @@ function CharacterBuilderPreview({
   return (
     <div className="flex h-28 w-28 shrink-0 items-center justify-center rounded-2xl bg-[#0d1020] ring-1 ring-white/15">
       <svg viewBox="0 0 120 128" className="h-26 w-26">
-        {/* Cabelo longo atrás (se longo) */}
-        {hairStyle === "longo" && (
+        {/* Cabelo longo atrás (somente humano) */}
+        {species === "human" && hairStyle === "longo" && (
           <path d="M32 48 C30 76 34 94 42 98 L78 98 C86 94 90 76 88 48 Z" fill={hairColor} />
         )}
-        {/* Rabo de cavalo atrás */}
-        {hairStyle === "rabo" && (
+        {/* Rabo de cavalo atrás (somente humano) */}
+        {species === "human" && hairStyle === "rabo" && (
           <ellipse cx="88" cy="58" rx="11" ry="18" transform="rotate(-18 88 58)" fill={hairColor} />
         )}
         {/* Camiseta realista */}
@@ -105,6 +109,53 @@ function CharacterBuilderPreview({
         />
         {/* Pescoço */}
         <rect x="52" y="72" width="16" height="16" rx="6" fill={skinTone} />
+        {/* Orelhas / Antenas de Criaturas */}
+        {(species === "cat" || species === "fox") && (
+          <>
+            <polygon points="36,38 42,14 55,30" fill={skinTone} />
+            <polygon points="84,38 78,14 65,30" fill={skinTone} />
+            <polygon points="40,34 43,21 51,31" fill={species === "fox" ? "#fef3c7" : "#f9a8d4"} />
+            <polygon points="80,34 77,21 69,31" fill={species === "fox" ? "#fef3c7" : "#f9a8d4"} />
+          </>
+        )}
+        {species === "dog" && (
+          <>
+            <ellipse cx="33" cy="55" rx="8" ry="17" fill={skinTone} opacity="0.82" />
+            <ellipse cx="87" cy="55" rx="8" ry="17" fill={skinTone} opacity="0.82" />
+          </>
+        )}
+        {species === "bear" && (
+          <>
+            <circle cx="38" cy="30" r="10" fill={skinTone} />
+            <circle cx="82" cy="30" r="10" fill={skinTone} />
+            <circle cx="38" cy="30" r="5" fill="#fde68a" opacity="0.5" />
+            <circle cx="82" cy="30" r="5" fill="#fde68a" opacity="0.5" />
+          </>
+        )}
+        {species === "alien" && (
+          <>
+            <line x1="46" y1="30" x2="39" y2="12" stroke={skinTone} strokeWidth="3.5" strokeLinecap="round" />
+            <line x1="74" y1="30" x2="81" y2="12" stroke={skinTone} strokeWidth="3.5" strokeLinecap="round" />
+            <circle cx="39" cy="11" r="4.5" fill="#a3e635" />
+            <circle cx="81" cy="11" r="4.5" fill="#a3e635" />
+          </>
+        )}
+        {species === "robot" && (
+          <>
+            <line x1="60" y1="28" x2="60" y2="12" stroke="#94a3b8" strokeWidth="3.5" strokeLinecap="round" />
+            <circle cx="60" cy="11" r="4.5" fill="#38bdf8" />
+          </>
+        )}
+        {species === "frog" && (
+          <>
+            <circle cx="44" cy="31" r="9.5" fill={skinTone} />
+            <circle cx="76" cy="31" r="9.5" fill={skinTone} />
+            <circle cx="44" cy="31" r="5.2" fill="#ffffff" />
+            <circle cx="76" cy="31" r="5.2" fill="#ffffff" />
+            <circle cx="44" cy="31" r="2.8" fill="#111827" />
+            <circle cx="76" cy="31" r="2.8" fill="#111827" />
+          </>
+        )}
         {/* Arco do headset */}
         <path
           d="M32 52 A28 28 0 0 1 88 52"
@@ -118,29 +169,29 @@ function CharacterBuilderPreview({
         {/* Conchas do headset */}
         <rect x="29" y="45" width="8" height="16" rx="4" fill="#181c2b" stroke={headsetColor} strokeWidth="2" />
         <rect x="83" y="45" width="8" height="16" rx="4" fill="#181c2b" stroke={headsetColor} strokeWidth="2" />
-        {/* Cabelo conforme estilo escolhido */}
-        {hairStyle === "curto" && (
+        {/* Cabelo (somente humano) */}
+        {species === "human" && hairStyle === "curto" && (
           <path d="M36 48 C36 26 84 26 84 48 C76 38 44 38 36 48 Z" fill={hairColor} />
         )}
-        {hairStyle === "arrepiado" && (
+        {species === "human" && hairStyle === "arrepiado" && (
           <path
             d="M36 48 L40 24 L50 34 L60 18 L70 34 L80 24 L84 48 C75 38 45 38 36 48 Z"
             fill={hairColor}
           />
         )}
-        {hairStyle === "franja" && (
+        {species === "human" && hairStyle === "franja" && (
           <path d="M36 52 C35 24 85 24 84 52 C74 38 56 46 36 48 Z" fill={hairColor} />
         )}
-        {hairStyle === "longo" && (
+        {species === "human" && hairStyle === "longo" && (
           <path d="M36 48 C36 24 84 24 84 48 C72 36 48 36 36 48 Z" fill={hairColor} />
         )}
-        {hairStyle === "coque" && (
+        {species === "human" && hairStyle === "coque" && (
           <>
             <circle cx="60" cy="20" r="11" fill={hairColor} />
             <path d="M36 48 C36 26 84 26 84 48 C74 38 46 38 36 48 Z" fill={hairColor} />
           </>
         )}
-        {hairStyle === "cacheado" && (
+        {species === "human" && hairStyle === "cacheado" && (
           <g fill={hairColor}>
             <circle cx="42" cy="36" r="10" />
             <circle cx="54" cy="28" r="11" />
@@ -150,15 +201,34 @@ function CharacterBuilderPreview({
             <circle cx="83" cy="48" r="8" />
           </g>
         )}
-        {hairStyle === "rabo" && (
+        {species === "human" && hairStyle === "rabo" && (
           <path d="M36 48 C36 26 84 26 84 48 C74 38 46 38 36 48 Z" fill={hairColor} />
         )}
-        {/* Olhos, cílios/blush (feminino) e sorriso */}
-        <circle cx="51" cy="53" r="3.4" fill="#111827" />
-        <circle cx="69" cy="53" r="3.4" fill="#111827" />
-        <circle cx="50" cy="51.8" r="1.2" fill="#ffffff" />
-        <circle cx="68" cy="51.8" r="1.2" fill="#ffffff" />
-        {gender === "feminino" && (
+        {/* Rosto conforme espécie */}
+        {species === "robot" ? (
+          <rect x="40" y="45" width="40" height="14" rx="5" fill="#0f172a" stroke="#38bdf8" strokeWidth="2.5" />
+        ) : species === "alien" ? (
+          <>
+            <ellipse cx="49" cy="52" rx="6.5" ry="9" transform="rotate(-14 49 52)" fill="#05070d" />
+            <ellipse cx="71" cy="52" rx="6.5" ry="9" transform="rotate(14 71 52)" fill="#05070d" />
+            <circle cx="47" cy="49" r="1.8" fill="#ffffff" />
+            <circle cx="69" cy="49" r="1.8" fill="#ffffff" />
+          </>
+        ) : species !== "frog" ? (
+          <>
+            <circle cx="51" cy="53" r="3.4" fill="#111827" />
+            <circle cx="69" cy="53" r="3.4" fill="#111827" />
+            <circle cx="50" cy="51.8" r="1.2" fill="#ffffff" />
+            <circle cx="68" cy="51.8" r="1.2" fill="#ffffff" />
+          </>
+        ) : null}
+        {(species === "cat" || species === "dog" || species === "fox" || species === "bear") && (
+          <>
+            <ellipse cx="60" cy="60" rx="8" ry="5.5" fill="#ffffff" opacity="0.45" />
+            <circle cx="60" cy="58" r="2.8" fill={species === "cat" ? "#f472b6" : "#111827"} />
+          </>
+        )}
+        {gender === "feminino" && species === "human" && (
           <>
             <line x1="45" y1="49" x2="49" y2="51" stroke="#111827" strokeWidth="1.6" />
             <line x1="75" y1="49" x2="71" y2="51" stroke="#111827" strokeWidth="1.6" />
@@ -166,7 +236,7 @@ function CharacterBuilderPreview({
             <circle cx="76" cy="59" r="3.5" fill="#f472b6" opacity="0.4" />
           </>
         )}
-        <path d="M55 62 Q60 66 65 62" fill="none" stroke="#7c2d12" strokeWidth="2" strokeLinecap="round" />
+        <path d="M55 64 Q60 68 65 64" fill="none" stroke="#7c2d12" strokeWidth="2" strokeLinecap="round" />
       </svg>
     </div>
   );
@@ -188,6 +258,7 @@ export function ProfileEditModal({
   const [avatarColor, setAvatarColor] = useState(profile.avatarColor || "#38bdf8");
   const [skinTone, setSkinTone] = useState(profile.skinTone || "#f3c6a5");
   const [gender, setGender] = useState<AvatarGender>(profile.gender || "masculino");
+  const [species, setSpecies] = useState<AvatarSpecies>(profile.species || "human");
   const [hairStyle, setHairStyle] = useState<AvatarHairStyle>(profile.hairStyle || "curto");
   const [hairColor, setHairColor] = useState(profile.hairColor || "#1c1917");
   const [avatarPreview, setAvatarPreview] = useState<string | null>(profile.avatarUrl);
@@ -222,6 +293,7 @@ export function ProfileEditModal({
         avatarColor,
         skinTone,
         gender,
+        species,
         hairStyle,
         hairColor,
         avatarImageData: avatarData,
@@ -364,6 +436,7 @@ export function ProfileEditModal({
               <CharacterBuilderPreview
                 skinTone={skinTone}
                 gender={gender}
+                species={species}
                 hairStyle={hairStyle}
                 hairColor={hairColor}
                 headsetColor={avatarColor}
@@ -371,8 +444,27 @@ export function ProfileEditModal({
               />
               <div className="flex-1 space-y-2">
                 <p className="text-xs font-extrabold text-[#fde68a]">
-                  🧍 Montar meu Bonequinho 3D
+                  🧍 Montar meu Bonequinho 3D (Humano ou Criatura!)
                 </p>
+                <div className="grid grid-cols-4 gap-1">
+                  {AVATAR_SPECIES.map((sp) => (
+                    <button
+                      key={sp.key}
+                      type="button"
+                      onClick={() => {
+                        setSpecies(sp.key);
+                        setSkinTone(sp.defaultTone);
+                      }}
+                      className={`rounded-lg py-1 text-[10px] font-extrabold transition ${
+                        species === sp.key
+                          ? "bg-emerald-400 text-[#0c1a12]"
+                          : "bg-white/10 text-white/80 hover:bg-white/18"
+                      }`}
+                    >
+                      {sp.icon} {sp.label}
+                    </button>
+                  ))}
+                </div>
                 <div className="grid grid-cols-3 gap-1.5">
                   {AVATAR_GENDERS.map((g) => (
                     <button

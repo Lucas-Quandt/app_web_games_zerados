@@ -26,6 +26,7 @@ import {
   Gamepad2,
   Gift,
   Globe,
+  Hammer,
   Hand,
   HelpCircle,
   Home,
@@ -44,6 +45,7 @@ import {
   PackageOpen,
   Palette,
   Pause,
+  Pencil,
   PhoneOff,
   Play,
   Plus,
@@ -118,6 +120,7 @@ import {
   RoomMultiplayerClient,
   type CinemaSyncPayload,
   type DoorbellRequest,
+  type GlobalOnlinePeer,
   type HeldItemSync,
   type RemoteRoomPeer,
   type RoomChatMessage,
@@ -151,6 +154,7 @@ import {
   parseYouTubeMusicEmbedUrl,
   parseYouTubeVideoId,
   POSE_LABELS,
+  POSTER_FRAME_STYLES,
   POSTER_SIZES,
   presetToTransform,
   ROOM_FLOOR_STYLES,
@@ -168,6 +172,7 @@ import {
   type DividerStyle,
   type MovableFurnitureId,
   type MusicProvider,
+  type PosterFrameStyle,
   type PosterSizeKey,
   type RoomPlacement,
   type RoomState,
@@ -177,6 +182,8 @@ import {
   type ShelfLabelStyle,
   type ShelfPosePreset,
   type ShelfSticker,
+  type ShopFurnitureItem,
+  type ShopFurnitureKind,
   type WallPoster,
   type WallShelfItem,
   type WishlistGame,
@@ -352,6 +359,7 @@ export interface RoomShelf3DProps {
   fullscreenHostRef?: React.RefObject<HTMLDivElement | null>;
   autoEnter?: boolean;
   onGoToMyRoom?: () => void;
+  onlineUsers?: Map<string, GlobalOnlinePeer>;
 }
 
 export function RoomShelf3D(props: RoomShelf3DProps) {
@@ -417,6 +425,7 @@ function RoomShelf3DInner({
   onExitVisit,
   fullscreenHostRef,
   onGoToMyRoom,
+  onlineUsers,
   enterViaDoorway,
   onLeaveDoor,
 }: RoomShelf3DProps & {
@@ -443,6 +452,8 @@ function RoomShelf3DInner({
   // Papel de parede e CHÃO do quarto (sem fundo embaçado! Chão é 100% livre!)
   const [wallStyleOpen, setWallStyleOpen] = useState(false);
   const [wallPanelTarget, setWallPanelTarget] = useState<"walls" | "floor">("walls");
+  const [wallStyleTargetWall, setWallStyleTargetWall] = useState<RoomWallId | null>(null);
+  const [wallStyleScope, setWallStyleScope] = useState<"single" | "all">("all");
   const [wallTab, setWallTab] = useState<"presets" | "color" | "google">("presets");
   const [wallGoogleQuery, setWallGoogleQuery] = useState("");
   const [wallGoogleSearching, setWallGoogleSearching] = useState(false);
@@ -505,7 +516,29 @@ function RoomShelf3DInner({
   const [pendingSticker, setPendingSticker] = useState<ShelfSticker | null>(null);
   const pendingStickerRef = useRef<ShelfSticker | null>(null);
   pendingStickerRef.current = pendingSticker;
+  const [pendingStickerRelocating, setPendingStickerRelocating] = useState(false);
+  const pendingStickerRelocatingRef = useRef(false);
+  pendingStickerRelocatingRef.current = pendingStickerRelocating;
   const [wallRadialMenu, setWallRadialMenu] = useState<WallRadialMenuState | null>(null);
+  const [placingPosterMode, setPlacingPosterMode] = useState(false);
+  const [constructionOpen, setConstructionOpen] = useState<{
+    wall: RoomWallId;
+    u: number;
+    y: number;
+  } | null>(null);
+  const [placingShopFurniture, setPlacingShopFurniture] = useState<{
+    kind: ShopFurnitureKind;
+    movingId?: string;
+    rotY: number;
+  } | null>(null);
+  const [selectedShopFurnitureId, setSelectedShopFurnitureId] = useState<string | null>(null);
+  const [editingWishlistId, setEditingWishlistId] = useState<string | null>(null);
+  const [fsOnlineSignals, setFsOnlineSignals] = useState<
+    Array<{ userId: string; username: string; displayName: string; at: number }>
+  >([]);
+  const [fsOnlineSignalOpen, setFsOnlineSignalOpen] = useState(false);
+  const prevOnlineFriendIdsRef = useRef<Set<string> | null>(null);
+  const fsOnlineHideTimerRef = useRef<number | null>(null);
   const [defaultFigureDeleteWarn, setDefaultFigureDeleteWarn] = useState(false);
   const [stickerPreset, setStickerPreset] = useState<string>(STICKER_PRESETS[0]!.key);
   const [stickerLabel, setStickerLabel] = useState<string>("");
@@ -562,9 +595,24 @@ function RoomShelf3DInner({
       wallShelf: "+1 Prateleira Avulsa desbloqueada!",
       figure: "+1 Action Figure 3D extra desbloqueado!",
       pcYoutube: "📺 YouTube no Monitor do PC liberado pra sempre!",
-      bedsideMusic: "📱 Celular 3D (Spotify & Deezer) liberado pra sempre!",
+      bedsideMusic: "📱 Celular 3D (Spotify, Deezer & YT Music) liberado pra sempre!",
       extraBookcase: "📚 +1 Estante Extra liberada pro quarto!",
+      furnitureSofa: "🛋️ Sofá Gamer 3D comprado! Clique no chão pra posicionar!",
+      furnitureFridge: "🧊 Frigobar LED 3D comprado! Clique no chão pra posicionar!",
+      furniturePlant: "🪴 Planta Monstera 3D comprada! Clique no chão pra posicionar!",
+      furnitureArcade: "🕹️ Fliperama Arcade 3D comprado! Clique no chão pra posicionar!",
     };
+    const shopKindMap: Partial<Record<ShopItemKey, ShopFurnitureKind>> = {
+      furnitureSofa: "sofa-gamer",
+      furnitureFridge: "minifridge",
+      furniturePlant: "plant-monstera",
+      furnitureArcade: "arcade-mini",
+    };
+    const boughtKind = shopKindMap[item];
+    if (boughtKind) {
+      setGoalsModalOpen(false);
+      setPlacingShopFurniture({ kind: boughtKind, rotY: 0 });
+    }
     setRoomToast(`Compra concluída: ${labels[item]}`);
   }
 
@@ -689,6 +737,7 @@ function RoomShelf3DInner({
   const [labelStyleInput, setLabelStyleInput] = useState<ShelfLabelStyle>("gold");
   const [labelAlign, setLabelAlign] = useState<"click" | "left" | "center" | "right">("click");
   const [dividerStyleInput, setDividerStyleInput] = useState<DividerStyle>("wood");
+  const [dividerHeightInput, setDividerHeightInput] = useState<number>(0.26);
   const [newBcStyle, setNewBcStyle] = useState<BookcaseStyleKey>("dark-walnut");
   const [newBcWidth, setNewBcWidth] = useState<number>(BOOKCASE_W);
   const [newBcShelves, setNewBcShelves] = useState<number>(4);
@@ -708,7 +757,8 @@ function RoomShelf3DInner({
   const [posterGoogleSearching, setPosterGoogleSearching] = useState(false);
   const [posterImageUrl, setPosterImageUrl] = useState("");
   const [posterSize, setPosterSize] = useState<PosterSizeKey>("medium");
-  const [posterFramed, setPosterFramed] = useState(true);
+  const [, setPosterFramed] = useState(true);
+  const [posterStyle, setPosterStyle] = useState<PosterFrameStyle>("black-modern");
   const [posterLit, setPosterLit] = useState(true);
   const [posterLightColor, setPosterLightColor] = useState("#ffb627");
   const [posterCustomW, setPosterCustomW] = useState<number | null>(null);
@@ -1095,6 +1145,7 @@ function RoomShelf3DInner({
         pantsImageUrl: myProfile.pantsImageUrl,
         skinTone: myProfile.skinTone,
         gender: myProfile.gender,
+        species: myProfile.species,
         hairStyle: myProfile.hairStyle,
         hairColor: myProfile.hairColor,
       },
@@ -1465,6 +1516,7 @@ function RoomShelf3DInner({
     myProfile?.pantsImageUrl,
     myProfile?.skinTone,
     myProfile?.gender,
+    myProfile?.species,
     myProfile?.hairStyle,
     myProfile?.hairColor,
   ]);
@@ -1547,6 +1599,7 @@ function RoomShelf3DInner({
       pantsImageUrl: prof.pantsImageUrl,
       skinTone: prof.skinTone,
       gender: prof.gender,
+      species: prof.species,
       hairStyle: prof.hairStyle,
       hairColor: prof.hairColor,
       x: 0,
@@ -1579,6 +1632,7 @@ function RoomShelf3DInner({
     myProfile?.pantsImageUrl,
     myProfile?.skinTone,
     myProfile?.gender,
+    myProfile?.species,
     myProfile?.hairStyle,
     myProfile?.hairColor,
   ]);
@@ -1963,6 +2017,14 @@ function RoomShelf3DInner({
           }));
           setRoomToast("Plaquinha reposicionada!");
         },
+        onLabelResize: (labelId, customW) => {
+          setRoom((prev) => ({
+            ...prev,
+            shelfLabels: prev.shelfLabels.map((l) =>
+              l.id === labelId ? { ...l, customW } : l,
+            ),
+          }));
+        },
         onDividerClick: (dividerId) => {
           const found = roomRef.current.shelfDividers.find((d) => d.id === dividerId);
           if (!found) return;
@@ -1970,6 +2032,7 @@ function RoomShelf3DInner({
           setPosterDialog(null);
           setWallRadialMenu(null);
           setDividerStyleInput(found.style);
+          setDividerHeightInput(found.height ?? 0.26);
           setShelfDialog({
             tab: "divider",
             bookcase: found.bookcase,
@@ -2009,9 +2072,30 @@ function RoomShelf3DInner({
           setWallStyleOpen(false);
           setWallRadialMenu({ wall, u, y, screenX, screenY });
         },
+        onPlacePosterAt: ({ wall, u, y }) => {
+          setPlacingPosterMode(false);
+          setPosterMode("search");
+          setPosterQuery("");
+          setPosterAiPrompt("");
+          setPosterAiEngine(null);
+          setPosterImageUrl("");
+          setPosterSize(wall === "door" ? "small" : "medium");
+          setPosterCustomW(null);
+          setPosterCustomH(null);
+          setPosterStyle("black-modern");
+          setPosterFramed(true);
+          setPosterLit(true);
+          setPosterLightColor(
+            ROOM_LEDS.find((l) => l.key === roomRef.current.led)?.color ?? "#ffb627",
+          );
+          setPosterResults([]);
+          setPosterError(null);
+          setPosterDialog({ wall, u, y });
+        },
         onPlaceStickerAt: ({ freePos, freeNormal }) => {
           const st = pendingStickerRef.current;
           if (!st) return;
+          const isReloc = pendingStickerRelocatingRef.current;
           const placed: ShelfSticker = {
             ...st,
             freePos,
@@ -2023,11 +2107,15 @@ function RoomShelf3DInner({
             return {
               ...prev,
               shelfStickers: [...prev.shelfStickers, placed],
-              economy: isUnlimited ? econ : { ...econ, stickersUsed: econ.stickersUsed + 1 },
+              economy:
+                isUnlimited || isReloc
+                  ? econ
+                  : { ...econ, stickersUsed: econ.stickersUsed + 1 },
             };
           });
           setPendingSticker(null);
-          setRoomToast(`🏷️ Adesivo “${placed.label}” colado! Você pode arrastá-lo depois quando quiser.`);
+          setPendingStickerRelocating(false);
+          setRoomToast(`🏷️ Adesivo “${placed.label}” colado! Puxe o cantinho verde pra esticar ou clique nele pra pegar de volta.`);
         },
         onPosterClick: (posterId) => {
           const found = roomRef.current.wallPosters.find((p) => p.id === posterId);
@@ -2044,6 +2132,7 @@ function RoomShelf3DInner({
           const curDims = getPosterDimensions(found);
           setPosterCustomW(curDims.w);
           setPosterCustomH(curDims.h);
+          setPosterStyle(found.posterStyle ?? (found.framed ? "black-modern" : "poster-sheet"));
           setPosterFramed(found.framed);
           setPosterLit(found.lit);
           setPosterLightColor(found.lightColor);
@@ -2232,6 +2321,43 @@ function RoomShelf3DInner({
           }));
           setRoomToast("Adesivo colado na nova superfície!");
         },
+        onStickerResize: (stickerId, size) => {
+          setRoom((prev) => ({
+            ...prev,
+            shelfStickers: prev.shelfStickers.map((s) =>
+              s.id === stickerId ? { ...s, size } : s,
+            ),
+          }));
+        },
+        onShopFurnitureClick: (itemId) => {
+          if (readOnly) return;
+          setHoverInfo(null);
+          setWallRadialMenu(null);
+          setSelectedShopFurnitureId(itemId);
+        },
+        onPlaceShopFurnitureAt: ({ kind, movingId, x, z, rotY }) => {
+          setRoom((prev) => {
+            const list = prev.shopFurniture ?? [];
+            if (movingId) {
+              return {
+                ...prev,
+                shopFurniture: list.map((it) =>
+                  it.id === movingId ? { ...it, x, z, rotY } : it,
+                ),
+              };
+            }
+            const nextItem: ShopFurnitureItem = {
+              id: createUid("furn"),
+              kind,
+              x,
+              z,
+              rotY,
+            };
+            return { ...prev, shopFurniture: [...list, nextItem] };
+          });
+          setPlacingShopFurniture(null);
+          setRoomToast("Móvel colocado no quarto! Clique nele quando quiser mover ou girar.");
+        },
         onWardrobeClick: () => {
           setHoverInfo(null);
           setShelfDialog(null);
@@ -2308,14 +2434,15 @@ function RoomShelf3DInner({
   const unclaimedClothingGiftsRef = useRef(unclaimedClothingGifts);
   unclaimedClothingGiftsRef.current = unclaimedClothingGifts;
 
-  // Sincroniza papel de parede das paredes do quarto 3D!
+  // Sincroniza papel de parede das paredes do quarto 3D (global + individuais por parede)!
   useEffect(() => {
     controllerRef.current?.setRoomWallStyle(
       room.roomWallStyle,
       room.roomWallCustomUrl,
       room.roomWallColor ?? "#1b1c26",
     );
-  }, [room.roomWallStyle, room.roomWallCustomUrl, room.roomWallColor]);
+    controllerRef.current?.setPerWallStyles(room.perWallStyles);
+  }, [room.roomWallStyle, room.roomWallCustomUrl, room.roomWallColor, room.perWallStyles]);
 
   // Sincroniza piso/chão do quarto 3D (100% livre: pré-prontos, cor lisa ou foto do Google HD!)
   useEffect(() => {
@@ -2613,7 +2740,11 @@ function RoomShelf3DInner({
     return () => window.removeEventListener("message", onPhoneYtMsg);
   }, [room.bedsideMusic?.provider, room.bedsideMusic?.url, readOnly]);
 
-  // Sincroniza quadro fantasma na parede (só aparece quando escolhe Quadro no menu circular!)
+  // Sincroniza modo de escolher local do quadro na parede + quadro fantasma!
+  useEffect(() => {
+    controllerRef.current?.setPlacingPosterMode(placingPosterMode);
+  }, [placingPosterMode]);
+
   useEffect(() => {
     if (posterDialog && !posterDialog.editingPosterId) {
       controllerRef.current?.setWallPosterGhost({
@@ -2621,10 +2752,83 @@ function RoomShelf3DInner({
         u: posterDialog.u,
         y: posterDialog.y,
       });
-    } else {
+    } else if (!placingPosterMode) {
       controllerRef.current?.setWallPosterGhost(null);
     }
-  }, [posterDialog]);
+  }, [posterDialog, placingPosterMode]);
+
+  // Sincroniza móveis extras comprados na Lojinha!
+  useEffect(() => {
+    controllerRef.current?.syncShopFurniture(room.shopFurniture ?? []);
+  }, [room.shopFurniture]);
+
+  useEffect(() => {
+    controllerRef.current?.setPlacingShopFurniture(placingShopFurniture);
+  }, [placingShopFurniture]);
+
+  // Aviso sonoro + sinal discreto no canto superior esquerdo (SOMENTE EM TELA CHEIA!) quando um amigo fica online!
+  useEffect(() => {
+    if (!onlineUsers) return;
+    const friendSet = new Map<string, FriendEntry>();
+    for (const f of friends) {
+      if (f.status === "accepted") friendSet.set(f.profile.userId, f);
+    }
+    const currentOnlineFriends = new Set<string>();
+    for (const [uid] of onlineUsers) {
+      if (friendSet.has(uid)) currentOnlineFriends.add(uid);
+    }
+    if (prevOnlineFriendIdsRef.current === null) {
+      prevOnlineFriendIdsRef.current = currentOnlineFriends;
+      return;
+    }
+    const newlyOnline: Array<{ userId: string; username: string; displayName: string; at: number }> = [];
+    for (const uid of currentOnlineFriends) {
+      if (!prevOnlineFriendIdsRef.current.has(uid)) {
+        const f = friendSet.get(uid);
+        const peer = onlineUsers.get(uid);
+        if (f || peer) {
+          newlyOnline.push({
+            userId: uid,
+            username: peer?.username || f?.profile.username || "amigo",
+            displayName: peer?.displayName || f?.profile.displayName || f?.profile.username || "Amigo",
+            at: Date.now(),
+          });
+        }
+      }
+    }
+    prevOnlineFriendIdsRef.current = currentOnlineFriends;
+
+    if (newlyOnline.length > 0 && isFullscreen) {
+      setFsOnlineSignals((prev) => {
+        const merged = [...newlyOnline, ...prev.filter((x) => !newlyOnline.some((n) => n.userId === x.userId))];
+        return merged.slice(0, 5);
+      });
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        try {
+          for (const item of newlyOnline) {
+            const utter = new SpeechSynthesisUtterance(`${item.username} tá online`);
+            utter.lang = "pt-BR";
+            utter.rate = 1.02;
+            utter.volume = 0.9;
+            window.speechSynthesis.speak(utter);
+          }
+        } catch {
+          // ignora se navegador bloquear TTS
+        }
+      }
+    }
+  }, [onlineUsers, friends, isFullscreen]);
+
+  useEffect(() => {
+    if (!isFullscreen) {
+      setFsOnlineSignalOpen(false);
+    }
+    return () => {
+      if (fsOnlineHideTimerRef.current) {
+        window.clearTimeout(fsOnlineHideTimerRef.current);
+      }
+    };
+  }, [isFullscreen]);
 
   // Sincroniza adesivo recém-criado sendo carregado na mão!
   useEffect(() => {
@@ -3229,15 +3433,19 @@ function RoomShelf3DInner({
 
   function handleSaveShelfDivider() {
     if (!shelfDialog) return;
+    const isWall = Boolean(shelfDialog.wallShelfId);
+    const clampedH = Math.max(0.14, Math.min(0.44, dividerHeightInput));
     if (shelfDialog.editingDividerId) {
       const id = shelfDialog.editingDividerId;
       setRoom((prev) => ({
         ...prev,
         shelfDividers: prev.shelfDividers.map((d) =>
-          d.id === id ? { ...d, style: dividerStyleInput } : d,
+          d.id === id
+            ? { ...d, style: dividerStyleInput, height: isWall ? clampedH : d.height }
+            : d,
         ),
       }));
-      setRoomToast("Estilo da divisória atualizado!");
+      setRoomToast("Divisória atualizada!");
     } else {
       const created: ShelfDivider = {
         id: createUid("div"),
@@ -3246,9 +3454,10 @@ function RoomShelf3DInner({
         wallShelfId: shelfDialog.wallShelfId ?? null,
         x: shelfDialog.x,
         style: dividerStyleInput,
+        height: isWall ? clampedH : undefined,
       };
       setRoom((prev) => ({ ...prev, shelfDividers: [...prev.shelfDividers, created] }));
-      setRoomToast("Divisória colocada! Arraste ela pra ajustar a posição.");
+      setRoomToast("Divisória colocada! Clique em qualquer ponto dela e arraste pra ajustar a posição.");
     }
     setShelfDialog(null);
   }
@@ -3320,6 +3529,7 @@ function RoomShelf3DInner({
       setPosterSavingHd(false);
     }
 
+    const computedFramed = posterStyle !== "poster-sheet" && posterStyle !== "frameless";
     if (posterDialog.editingPosterId) {
       const id = posterDialog.editingPosterId;
       setRoom((prev) => ({
@@ -3333,7 +3543,8 @@ function RoomShelf3DInner({
                 size: posterSize,
                 customW: posterCustomW ?? undefined,
                 customH: posterCustomH ?? undefined,
-                framed: posterFramed,
+                framed: computedFramed,
+                posterStyle,
                 lit: posterLit,
                 lightColor: posterLightColor,
               }
@@ -3352,7 +3563,8 @@ function RoomShelf3DInner({
         size: posterSize,
         customW: posterCustomW ?? undefined,
         customH: posterCustomH ?? undefined,
-        framed: posterFramed,
+        framed: computedFramed,
+        posterStyle,
         lit: posterLit,
         lightColor: posterLightColor,
       };
@@ -4819,6 +5031,50 @@ function RoomShelf3DInner({
       activeKind === "zerar" ? await toLocalDataUrl(wishDiscArtUrl, 512) : null;
     const discArtUrls = finalDiscArt ? [finalDiscArt] : undefined;
 
+    if (editingWishlistId) {
+      const editId = editingWishlistId;
+      setRoom((prev) => ({
+        ...prev,
+        wishlist: prev.wishlist.map((w) =>
+          w.id === editId
+            ? {
+                ...w,
+                wishKind: activeKind,
+                title,
+                platform,
+                boxFormat,
+                coverUrl: finalCover,
+                backCoverUrl: finalBack,
+                discCount: resolvedDiscCount,
+                discLabels: resolvedDiscLabels.length ? resolvedDiscLabels : undefined,
+                discArtUrls: discArtUrls ?? w.discArtUrls,
+                readingExcerpt: activeKind === "ler" ? wishExcerpt : w.readingExcerpt,
+              }
+            : w,
+        ),
+      }));
+      setEditingWishlistId(null);
+      setWishTitle("");
+      setWishPlatform("");
+      setWishFormat("auto");
+      setWishCoverUrl("");
+      setWishBackCoverUrl("");
+      setWishBackIsAi(false);
+      setWishDiscCount("auto");
+      setWishDetectedDiscCount(1);
+      setWishDiscLabels([]);
+      setWishDiscArtUrl("");
+      setWishDiscNote(null);
+      setWishSummary(null);
+      setWishIssueNumber("");
+      setWishExcerpt(null);
+      setWishResults([]);
+      setWishBackResults([]);
+      setWishDiscResults([]);
+      setRoomToast(`✏️ “${title}” atualizado no quarto 3D!`);
+      return;
+    }
+
     const created: WishlistGame = {
       id: createUid("wish"),
       wishKind: activeKind,
@@ -4834,7 +5090,23 @@ function RoomShelf3DInner({
       notes: "",
       createdAt: new Date().toISOString(),
     };
-    setRoom((prev) => ({ ...prev, wishlist: [created, ...prev.wishlist] }));
+    const newPlc: RoomPlacement = {
+      uid: createUid("plc"),
+      source: "wishlist",
+      wishlistId: created.id,
+      bookcase: 0,
+      shelf: 0,
+      x: 0,
+      z: 0,
+      rotY: 0,
+      flat: false,
+      stackLevel: 0,
+    };
+    setRoom((prev) => ({
+      ...prev,
+      wishlist: [created, ...prev.wishlist],
+      placements: [...prev.placements, newPlc],
+    }));
     setWishTitle("");
     setWishPlatform("");
     setWishFormat("auto");
@@ -4853,15 +5125,54 @@ function RoomShelf3DInner({
     setWishBackResults([]);
     setWishDiscResults([]);
     setDrawerOpen(false);
-    setPendingNew({
-      source: "wishlist",
-      wishlistId: created.id,
-      title: created.title,
-      preset: "angled",
-    });
+    setCarryingUid(newPlc.uid);
     setRoomToast(
-      `Clica em qualquer ponto da madeira pra colocar “${created.title}”${resolvedDiscCount > 1 ? ` (${resolvedDiscCount} discos)` : ""}!`,
+      `✋ “${created.title}” está na sua mão! Ande pelo quarto e clique na estante, prateleira ou mesa pra guardar onde quiser!`,
     );
+  }
+
+  function handleStartEditWishlist(w: WishlistGame) {
+    const wk: WishlistKind = w.wishKind ?? "zerar";
+    setDrawerTab(wk);
+    setEditingWishlistId(w.id);
+    setWishTitle(w.title);
+    setWishPlatform(w.platform ?? "");
+    if (wk === "ler") {
+      setWishReadSub(
+        w.boxFormat === "manga" || w.boxFormat === "hq" || w.boxFormat === "livro"
+          ? w.boxFormat
+          : "livro",
+      );
+      setWishFormat("auto");
+    } else if (wk === "assistir") {
+      const pLow = (w.platform ?? "").toLowerCase();
+      setWishWatchSub(
+        pLow.includes("anime")
+          ? "animes"
+          : pLow.includes("dorama")
+            ? "doramas"
+            : pLow.includes("série") || pLow.includes("serie")
+              ? "series"
+              : "filmes",
+      );
+      setWishFormat(w.boxFormat);
+    } else {
+      setWishFormat(w.boxFormat);
+    }
+    setWishCoverUrl(w.coverUrl ?? "");
+    setWishBackCoverUrl(w.backCoverUrl ?? "");
+    setWishBackIsAi(false);
+    setWishDiscCount(
+      w.discCount === 2 || w.discCount === 3 || w.discCount === 4 ? w.discCount : "auto",
+    );
+    setWishDetectedDiscCount(w.discCount ?? 1);
+    setWishDiscLabels(w.discLabels ?? []);
+    setWishDiscArtUrl(w.discArtUrls?.[0] ?? "");
+    setWishExcerpt(w.readingExcerpt ?? null);
+    setWishIssueNumber("");
+    setWishError(null);
+    setInspectingUid(null);
+    setDrawerOpen(true);
   }
 
   async function handleWishFileUpload(file: File | null, target: "front" | "back" | "disc" = "front") {
@@ -5189,27 +5500,63 @@ function RoomShelf3DInner({
         targetMaxDim: 1600,
         sharpen: 0.62,
       });
+      const singleWall =
+        wallStyleScope === "single" && wallStyleTargetWall && wallStyleTargetWall !== "door"
+          ? wallStyleTargetWall
+          : null;
       setRoom((prev) => {
         const econ = normalizeRoomEconomy(prev.economy);
+        const nextEcon = isUnlimited ? econ : { ...econ, wallArtUsed: econ.wallArtUsed + 1 };
+        if (singleWall) {
+          return {
+            ...prev,
+            perWallStyles: {
+              ...(prev.perWallStyles ?? {}),
+              [singleWall]: { style: "custom", customUrl: hdUrl, color: prev.roomWallColor },
+            },
+            economy: nextEcon,
+          };
+        }
         return {
           ...prev,
           roomWallStyle: "custom",
           roomWallCustomUrl: hdUrl,
-          economy: isUnlimited ? econ : { ...econ, wallArtUsed: econ.wallArtUsed + 1 },
+          perWallStyles: undefined,
+          economy: nextEcon,
         };
       });
-      setRoomToast("Papel de parede tratado em HD pela IA e aplicado nas paredes!");
+      setRoomToast(
+        singleWall
+          ? `Papel de parede HD aplicado só em “${WALL_NAMES[singleWall]}”!`
+          : "Papel de parede tratado em HD pela IA e aplicado em todas as paredes!",
+      );
     } catch {
+      const singleWall =
+        wallStyleScope === "single" && wallStyleTargetWall && wallStyleTargetWall !== "door"
+          ? wallStyleTargetWall
+          : null;
       setRoom((prev) => {
         const econ = normalizeRoomEconomy(prev.economy);
+        const nextEcon = isUnlimited ? econ : { ...econ, wallArtUsed: econ.wallArtUsed + 1 };
+        if (singleWall) {
+          return {
+            ...prev,
+            perWallStyles: {
+              ...(prev.perWallStyles ?? {}),
+              [singleWall]: { style: "custom", customUrl: clean, color: prev.roomWallColor },
+            },
+            economy: nextEcon,
+          };
+        }
         return {
           ...prev,
           roomWallStyle: "custom",
           roomWallCustomUrl: clean,
-          economy: isUnlimited ? econ : { ...econ, wallArtUsed: econ.wallArtUsed + 1 },
+          perWallStyles: undefined,
+          economy: nextEcon,
         };
       });
-      setRoomToast("Papel de parede aplicado nas paredes do quarto!");
+      setRoomToast("Papel de parede aplicado!");
     } finally {
       setWallEnhancingHd(false);
     }
@@ -5231,16 +5578,36 @@ function RoomShelf3DInner({
         targetMaxDim: 1600,
         sharpen: 0.56,
       });
+      const singleWall =
+        wallStyleScope === "single" && wallStyleTargetWall && wallStyleTargetWall !== "door"
+          ? wallStyleTargetWall
+          : null;
       setRoom((prev) => {
         const econ = normalizeRoomEconomy(prev.economy);
+        const nextEcon = isUnlimited ? econ : { ...econ, wallArtUsed: econ.wallArtUsed + 1 };
+        if (singleWall) {
+          return {
+            ...prev,
+            perWallStyles: {
+              ...(prev.perWallStyles ?? {}),
+              [singleWall]: { style: "custom", customUrl: hdUrl, color: prev.roomWallColor },
+            },
+            economy: nextEcon,
+          };
+        }
         return {
           ...prev,
           roomWallStyle: "custom",
           roomWallCustomUrl: hdUrl,
-          economy: isUnlimited ? econ : { ...econ, wallArtUsed: econ.wallArtUsed + 1 },
+          perWallStyles: undefined,
+          economy: nextEcon,
         };
       });
-      setRoomToast("Foto tratada em HD e aplicada nas paredes do quarto!");
+      setRoomToast(
+        singleWall
+          ? `Foto aplicada em HD só em “${WALL_NAMES[singleWall]}”!`
+          : "Foto tratada em HD e aplicada em todas as paredes do quarto!",
+      );
     } catch {
       setRoomToast("Não consegui ler essa imagem pra parede.");
     } finally {
@@ -5996,19 +6363,71 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* HUD topo esquerdo */}
+        {/* HUD topo esquerdo (+ sinal discreto de amigo online SOMENTE EM TELA CHEIA!) */}
         {!inspectingItem && !inspectingFigure && !readingBook && (
-          <div className="pointer-events-none absolute top-3 left-3 z-20 flex max-w-[68%] items-center gap-1.5 rounded-full bg-black/65 px-3 py-1.5 text-[11px] font-bold text-white/90 ring-1 ring-white/15 backdrop-blur-sm">
-            <Compass size={13} className="shrink-0" style={{ color: ledSpec.color }} />
-            <span className="truncate">
-              {readOnly
-                ? isTouchMobile
-                  ? "Modo visitante · Use as alavancas pra andar e clique nas caixinhas/figures pra ver de perto!"
-                  : "Modo visitante · WASD anda · Arraste pra olhar 360° · Clique nas caixinhas, Livro 3D ou Action Figures!"
-                : isTouchMobile
-                  ? "Alavanca esq. anda · Alavanca dir. gira 360° e olha · Áreas verdes são editáveis!"
-                  : "WASD anda · Arraste fundo olha 360° · Passe o mouse nos locais com destaque verde pra editar"}
-            </span>
+          <div className="absolute top-3 left-3 z-25 flex max-w-[68%] flex-col items-start gap-1.5">
+            {isFullscreen && fsOnlineSignals.length > 0 && (
+              <div className="relative">
+                <button
+                  type="button"
+                  title="Amigo ficou online! Clique pra ver"
+                  onClick={() => {
+                    setFsOnlineSignalOpen((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        if (fsOnlineHideTimerRef.current) {
+                          window.clearTimeout(fsOnlineHideTimerRef.current);
+                        }
+                        fsOnlineHideTimerRef.current = window.setTimeout(() => {
+                          setFsOnlineSignalOpen(false);
+                          setFsOnlineSignals([]);
+                        }, 5500);
+                      }
+                      return next;
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/92 px-2.5 py-1 text-[10.5px] font-extrabold text-[#042111] shadow-lg ring-2 ring-emerald-200/80 backdrop-blur-sm transition hover:scale-105"
+                >
+                  <span className="h-2 w-2 animate-ping rounded-full bg-white" />
+                  <span>
+                    {fsOnlineSignals.length === 1
+                      ? "1 amigo online"
+                      : `${fsOnlineSignals.length} amigos online`}
+                  </span>
+                </button>
+                {fsOnlineSignalOpen && (
+                  <div className="mt-1.5 min-w-[190px] rounded-2xl bg-[#12101e]/95 p-2.5 text-xs text-white shadow-2xl ring-1 ring-emerald-400/50 backdrop-blur-md">
+                    <p className="mb-1 text-[10px] font-extrabold tracking-wide text-emerald-300 uppercase">
+                      Acabou de ficar online
+                    </p>
+                    <ul className="space-y-1">
+                      {fsOnlineSignals.map((sig) => (
+                        <li
+                          key={sig.userId}
+                          className="flex items-center gap-1.5 text-[11px] font-bold"
+                        >
+                          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                          <span className="truncate">{sig.displayName}</span>
+                          <span className="text-[10px] text-white/55">@{sig.username}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="pointer-events-none flex max-w-full items-center gap-1.5 rounded-full bg-black/65 px-3 py-1.5 text-[11px] font-bold text-white/90 ring-1 ring-white/15 backdrop-blur-sm">
+              <Compass size={13} className="shrink-0" style={{ color: ledSpec.color }} />
+              <span className="truncate">
+                {readOnly
+                  ? isTouchMobile
+                    ? "Modo visitante · Use as alavancas pra andar e clique nas caixinhas/figures pra ver de perto!"
+                    : "Modo visitante · WASD anda · Arraste pra olhar 360° · Clique nas caixinhas, Livro 3D ou Action Figures!"
+                  : isTouchMobile
+                    ? "Alavanca esq. anda · Alavanca dir. gira 360° e olha · Áreas verdes são editáveis!"
+                    : "WASD anda · Arraste fundo olha 360° · Passe o mouse nos locais com destaque verde pra editar"}
+              </span>
+            </div>
           </div>
         )}
 
@@ -6052,7 +6471,7 @@ function RoomShelf3DInner({
                   }}
                   className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-2.5 py-1.5 text-[11px] font-extrabold text-[#141a38] shadow"
                 >
-                  <Plus size={13} /> Guardar jogo
+                  <Plus size={13} /> Minha Coleção
                 </button>
               </>
             )}
@@ -6279,12 +6698,12 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* MENU CIRCULAR DE 3 BOTÕES AO CLICAR NA PAREDE: Quadro · Murinho (Parede) · Adesivo */}
+        {/* MENU CIRCULAR DE 4 BOTÕES AO CLICAR NA PAREDE: Quadro · Papel de parede · Construção · Adesivo */}
         {!readOnly && wallRadialMenu && !inspectingItem && !inspectingFigure && !readingBook && (() => {
           const rectW = viewportRef.current?.clientWidth || 900;
           const rectH = viewportRef.current?.clientHeight || 600;
-          const cx = Math.max(96, Math.min(rectW - 96, wallRadialMenu.screenX));
-          const cy = Math.max(96, Math.min(rectH - 96, wallRadialMenu.screenY));
+          const cx = Math.max(115, Math.min(rectW - 115, wallRadialMenu.screenX));
+          const cy = Math.max(115, Math.min(rectH - 115, wallRadialMenu.screenY));
           return (
             <div
               className="absolute inset-0 z-35"
@@ -6295,8 +6714,8 @@ function RoomShelf3DInner({
                 style={{ left: cx, top: cy }}
                 onClick={(e) => e.stopPropagation()}
               >
-                {/* Aro circular translúcido */}
-                <div className="relative h-40 w-40 rounded-full bg-[#12101e]/72 shadow-2xl ring-2 ring-white/20 backdrop-blur-md">
+                {/* Aro circular translúcido (4 direções) */}
+                <div className="relative h-52 w-52 rounded-full bg-[#12101e]/78 shadow-2xl ring-2 ring-white/20 backdrop-blur-md">
                   {/* Botão central de fechar */}
                   <button
                     type="button"
@@ -6307,46 +6726,53 @@ function RoomShelf3DInner({
                     <X size={15} />
                   </button>
 
-                  {/* 1. QUADRO / PÔSTER (topo) */}
+                  {/* 1. QUADRO / PÔSTER (topo) -> ativa quadro flutuante na parede primeiro! */}
                   <button
                     type="button"
-                    title="Colocar Quadro / Pôster nesta parede"
+                    title="Escolher onde colocar o Quadro / Pôster na parede"
                     onClick={() => {
-                      const hit = wallRadialMenu;
                       setWallRadialMenu(null);
-                      setPosterMode("search");
-                      setPosterQuery("");
-                      setPosterAiPrompt("");
-                      setPosterAiEngine(null);
-                      setPosterImageUrl("");
-                      setPosterSize(hit.wall === "door" ? "small" : "medium");
-                      setPosterCustomW(null);
-                      setPosterCustomH(null);
-                      setPosterFramed(true);
-                      setPosterLit(true);
-                      setPosterLightColor(
-                        ROOM_LEDS.find((l) => l.key === roomRef.current.led)?.color ?? "#ffb627",
-                      );
-                      setPosterResults([]);
-                      setPosterError(null);
-                      setPosterDialog({ wall: hit.wall, u: hit.u, y: hit.y });
+                      setPlacingPosterMode(true);
+                      setRoomToast("🖼️ Aponte pra qualquer parede e clique onde deseja colocar o quadro!");
                     }}
-                    className="absolute top-2 left-1/2 flex h-14 w-14 -translate-x-1/2 flex-col items-center justify-center gap-0.5 rounded-full bg-emerald-500/90 text-[#071a11] shadow-lg ring-2 ring-emerald-200/80 transition hover:scale-108 hover:bg-emerald-400"
+                    className="absolute top-2 left-1/2 flex h-15 w-15 -translate-x-1/2 flex-col items-center justify-center gap-0.5 rounded-full bg-emerald-500/92 text-[#071a11] shadow-lg ring-2 ring-emerald-200/80 transition hover:scale-108 hover:bg-emerald-400"
                   >
                     <Frame size={18} />
                     <span className="text-[9px] font-black leading-none">Quadro</span>
                   </button>
 
-                  {/* 2. MURINHO / PAREDE (inferior esquerdo) */}
+                  {/* 2. PAPEL DE PAREDE (direita) -> ícone de rolo / papel de parede */}
                   <button
                     type="button"
-                    title="Editar Parede (cor, papel de parede ou imagem)"
+                    title="Trocar papel de parede ou cor (só nesta parede ou em todas)"
                     onClick={() => {
+                      const targetWall = wallRadialMenu.wall;
                       setWallRadialMenu(null);
+                      setWallStyleTargetWall(targetWall);
+                      setWallStyleScope(targetWall === "door" ? "all" : "single");
                       setWallPanelTarget("walls");
                       setWallStyleOpen(true);
                     }}
-                    className="absolute bottom-3 left-3 flex h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-full bg-sky-500/90 text-[#061321] shadow-lg ring-2 ring-sky-200/80 transition hover:scale-108 hover:bg-sky-400"
+                    className="absolute top-1/2 right-2 flex h-15 w-15 -translate-y-1/2 flex-col items-center justify-center gap-0.5 rounded-full bg-sky-500/92 px-1 text-center text-[#061321] shadow-lg ring-2 ring-sky-200/80 transition hover:scale-108 hover:bg-sky-400"
+                  >
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="4" y="3" width="14" height="6" rx="2" />
+                      <path d="M18 6h2a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-8v3" />
+                      <rect x="10" y="15" width="4" height="6" rx="1" />
+                    </svg>
+                    <span className="text-[8px] font-black leading-[1.05]">Papel de parede</span>
+                  </button>
+
+                  {/* 3. CONSTRUÇÃO (baixo) -> ícone de murinho (prateleira avulsa, estante livre e móveis!) */}
+                  <button
+                    type="button"
+                    title="Construção: Prateleira avulsa, Nova Estante Livre e Móveis"
+                    onClick={() => {
+                      const hit = wallRadialMenu;
+                      setWallRadialMenu(null);
+                      setConstructionOpen({ wall: hit.wall, u: hit.u, y: hit.y });
+                    }}
+                    className="absolute bottom-2 left-1/2 flex h-15 w-15 -translate-x-1/2 flex-col items-center justify-center gap-0.5 rounded-full bg-amber-400/95 text-[#1a1204] shadow-lg ring-2 ring-amber-200/85 transition hover:scale-108 hover:bg-amber-300"
                   >
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                       <rect x="3" y="4" width="18" height="16" rx="2" />
@@ -6356,10 +6782,10 @@ function RoomShelf3DInner({
                       <line x1="15" y1="10" x2="15" y2="15" />
                       <line x1="9" y1="15" x2="9" y2="20" />
                     </svg>
-                    <span className="text-[9px] font-black leading-none">Parede</span>
+                    <span className="text-[8.5px] font-black leading-none">Construção</span>
                   </button>
 
-                  {/* 3. ADESIVO (inferior direito) */}
+                  {/* 4. ADESIVO (esquerda) */}
                   <button
                     type="button"
                     title="Criar Adesivo e carregar na mão pra colar onde quiser!"
@@ -6367,12 +6793,315 @@ function RoomShelf3DInner({
                       setWallRadialMenu(null);
                       setStickerCreatorOpen(true);
                     }}
-                    className="absolute right-3 bottom-3 flex h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-full bg-pink-500/90 text-white shadow-lg ring-2 ring-pink-200/80 transition hover:scale-108 hover:bg-pink-400"
+                    className="absolute top-1/2 left-2 flex h-15 w-15 -translate-y-1/2 flex-col items-center justify-center gap-0.5 rounded-full bg-pink-500/92 text-white shadow-lg ring-2 ring-pink-200/80 transition hover:scale-108 hover:bg-pink-400"
                   >
                     <Sticker size={18} />
                     <span className="text-[9px] font-black leading-none">Adesivo</span>
                   </button>
                 </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* AVISO AO ESCOLHER O LUGAR DO QUADRO FLUTUANTE NA PAREDE */}
+        {!readOnly && placingPosterMode && (
+          <div className="absolute bottom-14 left-1/2 z-35 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-full bg-emerald-500/92 px-4 py-2 text-xs font-extrabold text-[#051c10] shadow-2xl ring-2 ring-emerald-200/85 backdrop-blur-md">
+            <Frame size={15} />
+            <span>
+              Mova o mouse pela parede e clique onde deseja colocar o quadro / pôster!
+            </span>
+            <button
+              type="button"
+              onClick={() => setPlacingPosterMode(false)}
+              className="rounded-full bg-black/25 px-2.5 py-0.5 text-[11px] font-bold text-white hover:bg-black/45"
+            >
+              Cancelar
+            </button>
+          </div>
+        )}
+
+        {/* AVISO AO POSICIONAR MÓVEL DA LOJINHA NO CHÃO */}
+        {!readOnly && placingShopFurniture && (
+          <div className="absolute top-14 right-3 left-3 z-35 mx-auto flex max-w-xl flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#120c09]/92 px-3.5 py-2.5 text-xs text-white shadow-2xl ring-1 ring-emerald-400/55 backdrop-blur-md">
+            <div>
+              <p className="font-extrabold text-emerald-300">
+                Posicionando móvel · Clique em qualquer ponto do chão
+              </p>
+              <p className="text-[11px] text-white/70">
+                Use Q/E ou os botões ao lado pra girar antes de fixar no quarto!
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.rotatePlacingShopFurniture(-Math.PI / 4)}
+                className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold hover:bg-white/25"
+              >
+                <RotateCcw size={12} /> -45°
+              </button>
+              <button
+                type="button"
+                onClick={() => controllerRef.current?.rotatePlacingShopFurniture(Math.PI / 4)}
+                className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold hover:bg-white/25"
+              >
+                <RotateCw size={12} /> +45°
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlacingShopFurniture(null)}
+                className="rounded-full bg-rose-500/25 px-2.5 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-500/40"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* MODAL DE CONSTRUÇÃO (Prateleira Avulsa, Nova Estante Livre e Móveis da Lojinha!) */}
+        {!readOnly && constructionOpen && (
+          <div
+            className="absolute inset-0 z-40 flex items-center justify-center bg-black/55 p-3 backdrop-blur-xs"
+            onClick={() => setConstructionOpen(null)}
+          >
+            <div
+              className="max-h-[90%] w-full max-w-md space-y-3 overflow-y-auto rounded-3xl bg-[#15131f]/95 p-4 text-white shadow-2xl ring-1 ring-amber-400/50"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-base font-extrabold text-amber-300">
+                    <Hammer size={16} /> Construção do Quarto
+                  </h3>
+                  <p className="text-[11px] text-white/60">
+                    Adicione prateleiras avulsas, novas estantes livres ou móveis da Lojinha!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConstructionOpen(null)}
+                  className="rounded-full bg-white/10 p-1 text-white/75 hover:text-white"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={constructionOpen.wall === "door"}
+                  onClick={() => {
+                    const hit = constructionOpen;
+                    if (hit.wall === "door") return;
+                    if (!isUnlimited && economySummary.wallShelvesRemaining <= 0) {
+                      setConstructionOpen(null);
+                      setGoalsModalOpen(true);
+                      setRoomToast("Sem prateleira avulsa livre — desbloqueie na Lojinha!");
+                      return;
+                    }
+                    const created: WallShelfItem = {
+                      id: createUid("ws"),
+                      wall: hit.wall,
+                      u: hit.u,
+                      y: Math.max(0.45, Math.min(2.35, hit.y)),
+                      width: wallShelfWidth,
+                      style: wallShelfStyle,
+                      lit: true,
+                    };
+                    setRoom((prev) => {
+                      const econ = normalizeRoomEconomy(prev.economy);
+                      return {
+                        ...prev,
+                        wallShelves: [...prev.wallShelves, created],
+                        economy: isUnlimited
+                          ? econ
+                          : { ...econ, wallShelvesUsed: econ.wallShelvesUsed + 1 },
+                      };
+                    });
+                    setConstructionOpen(null);
+                    setRoomToast("Prateleira avulsa instalada na parede com LED em cima!");
+                  }}
+                  className="flex flex-col items-start gap-1 rounded-2xl bg-amber-400/15 p-3 text-left ring-1 ring-amber-400/45 transition hover:bg-amber-400/25 disabled:opacity-45"
+                >
+                  <span className="text-xs font-extrabold text-amber-200">
+                    📐 + Prateleira Avulsa
+                  </span>
+                  <span className="text-[10.5px] text-white/65">
+                    Coloca direto neste ponto da parede com LED superior.
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConstructionOpen(null);
+                    handleStartNewBookcasePlacement(newBcStyle, newBcWidth, newBcShelves);
+                  }}
+                  className="flex flex-col items-start gap-1 rounded-2xl bg-emerald-400/15 p-3 text-left ring-1 ring-emerald-400/45 transition hover:bg-emerald-400/25"
+                >
+                  <span className="text-xs font-extrabold text-emerald-200">
+                    📚 + Estante Livre
+                  </span>
+                  <span className="text-[10.5px] text-white/65">
+                    Posicione uma nova estante em qualquer ponto do chão.
+                  </span>
+                </button>
+              </div>
+
+              <div className="space-y-2 border-t border-white/10 pt-2.5">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-extrabold text-white/85">
+                    🛋️ Móveis Extras da Lojinha
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConstructionOpen(null);
+                      setGoalsModalOpen(true);
+                    }}
+                    className="text-[10.5px] font-extrabold text-amber-300 underline"
+                  >
+                    Abrir Lojinha
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      {
+                        kind: "sofa-gamer" as ShopFurnitureKind,
+                        shopKey: "furnitureSofa" as ShopItemKey,
+                        icon: "🛋️",
+                        label: "Sofá Gamer",
+                        price: ECONOMY_PRICES.furnitureSofa,
+                      },
+                      {
+                        kind: "minifridge" as ShopFurnitureKind,
+                        shopKey: "furnitureFridge" as ShopItemKey,
+                        icon: "🧊",
+                        label: "Frigobar LED",
+                        price: ECONOMY_PRICES.furnitureFridge,
+                      },
+                      {
+                        kind: "plant-monstera" as ShopFurnitureKind,
+                        shopKey: "furniturePlant" as ShopItemKey,
+                        icon: "🪴",
+                        label: "Planta Monstera",
+                        price: ECONOMY_PRICES.furniturePlant,
+                      },
+                      {
+                        kind: "arcade-mini" as ShopFurnitureKind,
+                        shopKey: "furnitureArcade" as ShopItemKey,
+                        icon: "🕹️",
+                        label: "Fliperama Arcade",
+                        price: ECONOMY_PRICES.furnitureArcade,
+                      },
+                    ]
+                  ).map((mf) => {
+                    const owned =
+                      isUnlimited || economySummary.unlockedShopFurniture.includes(mf.kind);
+                    return (
+                      <button
+                        key={mf.kind}
+                        type="button"
+                        onClick={() => {
+                          if (owned) {
+                            setConstructionOpen(null);
+                            setPlacingShopFurniture({ kind: mf.kind, rotY: 0 });
+                            setRoomToast(`Clique no chão pra colocar ${mf.label}! Use Q/E pra girar.`);
+                          } else {
+                            setConstructionOpen(null);
+                            handleBuyShopItem(mf.shopKey);
+                          }
+                        }}
+                        className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                          owned
+                            ? "bg-white/10 text-white hover:bg-emerald-500/25 hover:ring-1 hover:ring-emerald-400/50"
+                            : "bg-white/5 text-white/75 ring-1 ring-white/10 hover:bg-amber-400/15"
+                        }`}
+                      >
+                        <span className="truncate">
+                          {mf.icon} {mf.label}
+                        </span>
+                        {owned ? (
+                          <span className="shrink-0 rounded-full bg-emerald-400/25 px-1.5 py-0.5 text-[9.5px] font-extrabold text-emerald-200">
+                            Colocar
+                          </span>
+                        ) : (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[9.5px] font-extrabold text-amber-200">
+                            <CoinIcon size={10} /> {mf.price}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* POPUP RÁPIDO PARA MÓVEL EXTRA DA LOJINHA */}
+        {!readOnly && selectedShopFurnitureId && (() => {
+          const item = (room.shopFurniture ?? []).find((x) => x.id === selectedShopFurnitureId);
+          if (!item) return null;
+          const labelMap: Record<ShopFurnitureKind, string> = {
+            "sofa-gamer": "🛋️ Sofá Gamer",
+            minifridge: "🧊 Frigobar LED",
+            "plant-monstera": "🪴 Planta Monstera",
+            "arcade-mini": "🕹️ Fliperama Arcade",
+          };
+          return (
+            <div className="absolute right-3 bottom-4 left-3 z-40 mx-auto flex max-w-md flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#15131f]/95 px-4 py-3 text-xs text-white shadow-2xl ring-1 ring-emerald-400/50">
+              <div>
+                <p className="font-extrabold text-emerald-300">{labelMap[item.kind]}</p>
+                <p className="text-[11px] text-white/65">Móvel decorativo da Lojinha</p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedShopFurnitureId(null);
+                    setPlacingShopFurniture({ kind: item.kind, movingId: item.id, rotY: item.rotY });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#ffb627] px-2.5 py-1.5 text-[11px] font-extrabold text-[#141a38]"
+                >
+                  <Move size={12} /> Mover
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRoom((prev) => ({
+                      ...prev,
+                      shopFurniture: (prev.shopFurniture ?? []).map((x) =>
+                        x.id === item.id ? { ...x, rotY: x.rotY + Math.PI / 2 } : x,
+                      ),
+                    }))
+                  }
+                  className="inline-flex items-center gap-1 rounded-full bg-white/12 px-2.5 py-1.5 text-[11px] font-bold hover:bg-white/20"
+                >
+                  <RotateCw size={12} /> 90°
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoom((prev) => ({
+                      ...prev,
+                      shopFurniture: (prev.shopFurniture ?? []).filter((x) => x.id !== item.id),
+                    }));
+                    setSelectedShopFurnitureId(null);
+                    setRoomToast("Móvel guardado! Você pode recolocar quando quiser em Construção.");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-rose-500/25 px-2.5 py-1.5 text-[11px] font-bold text-rose-200"
+                >
+                  <Trash2 size={12} /> Guardar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedShopFurnitureId(null)}
+                  className="rounded-full bg-white/10 p-1.5 text-white/75"
+                >
+                  <X size={13} />
+                </button>
               </div>
             </div>
           );
@@ -6387,7 +7116,16 @@ function RoomShelf3DInner({
             </span>
             <button
               type="button"
-              onClick={() => setPendingSticker(null)}
+              onClick={() => {
+                if (pendingStickerRelocating && pendingSticker) {
+                  setRoom((prev) => ({
+                    ...prev,
+                    shelfStickers: [...prev.shelfStickers, pendingSticker],
+                  }));
+                }
+                setPendingSticker(null);
+                setPendingStickerRelocating(false);
+              }}
               className="rounded-full bg-black/35 px-2.5 py-0.5 text-[11px] font-bold hover:bg-black/55"
             >
               Cancelar
@@ -6647,6 +7385,34 @@ function RoomShelf3DInner({
                 </div>
               ) : (
               <>
+              {/* Escopo: Só esta parede OU Todas as paredes do quarto */}
+              {wallStyleTargetWall && wallStyleTargetWall !== "door" && (
+                <div className="grid grid-cols-2 gap-1 rounded-2xl bg-black/30 p-1 ring-1 ring-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setWallStyleScope("single")}
+                    className={`rounded-xl px-2 py-1.5 text-[10.5px] font-extrabold transition ${
+                      wallStyleScope === "single"
+                        ? "bg-sky-400 text-[#071525]"
+                        : "text-white/70 hover:text-white"
+                    }`}
+                  >
+                    🎯 Só esta parede
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWallStyleScope("all")}
+                    className={`rounded-xl px-2 py-1.5 text-[10.5px] font-extrabold transition ${
+                      wallStyleScope === "all"
+                        ? "bg-amber-400 text-[#141a38]"
+                        : "text-white/70 hover:text-white"
+                    }`}
+                  >
+                    🏠 Todas as paredes
+                  </button>
+                </div>
+              )}
+
               {/* 3 Abas das Paredes: Pré-prontos · Cor lisa · Google HD / Foto */}
               <div className="grid grid-cols-3 gap-1">
                 <button
@@ -6708,7 +7474,16 @@ function RoomShelf3DInner({
                         key={ws.key}
                         type="button"
                         onClick={() => {
-                          if (room.roomWallStyle === ws.key) return;
+                          const singleWall =
+                            wallStyleScope === "single" &&
+                            wallStyleTargetWall &&
+                            wallStyleTargetWall !== "door"
+                              ? wallStyleTargetWall
+                              : null;
+                          const curEffective = singleWall
+                            ? room.perWallStyles?.[singleWall]?.style ?? room.roomWallStyle
+                            : room.roomWallStyle;
+                          if (curEffective === ws.key && (!singleWall || room.perWallStyles?.[singleWall])) return;
                           if (!isUnlimited && economySummary.wallArtRemaining <= 0) {
                             setRoomToast(
                               `Troca grátis de papel de parede já foi usada! Compre +1 troca por ${ECONOMY_PRICES.wallArt} moedinhas ou use a aba Cor lisa (grátis!).`,
@@ -6717,17 +7492,35 @@ function RoomShelf3DInner({
                           }
                           setRoom((prev) => {
                             const econ = normalizeRoomEconomy(prev.economy);
+                            const nextEcon = isUnlimited
+                              ? econ
+                              : { ...econ, wallArtUsed: econ.wallArtUsed + 1 };
+                            if (singleWall) {
+                              return {
+                                ...prev,
+                                perWallStyles: {
+                                  ...(prev.perWallStyles ?? {}),
+                                  [singleWall]: {
+                                    style: ws.key,
+                                    customUrl: null,
+                                    color: prev.roomWallColor,
+                                  },
+                                },
+                                economy: nextEcon,
+                              };
+                            }
                             return {
                               ...prev,
                               roomWallStyle: ws.key,
-                              economy: isUnlimited
-                                ? econ
-                                : { ...econ, wallArtUsed: econ.wallArtUsed + 1 },
+                              perWallStyles: undefined,
+                              economy: nextEcon,
                             };
                           });
-                          if (!isUnlimited) {
-                            setRoomToast(`Papel de parede “${ws.label}” aplicado! (Troca consumida!)`);
-                          }
+                          setRoomToast(
+                            singleWall
+                              ? `Papel de parede “${ws.label}” aplicado só em ${WALL_NAMES[singleWall]}!`
+                              : `Papel de parede “${ws.label}” aplicado em todas as paredes!`,
+                          );
                         }}
                         className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-bold transition ${
                           room.roomWallStyle === ws.key
@@ -6763,13 +7556,34 @@ function RoomShelf3DInner({
                           key={c.hex}
                           type="button"
                           title={c.label}
-                          onClick={() =>
-                            setRoom((prev) => ({
-                              ...prev,
-                              roomWallStyle: "solid-color",
-                              roomWallColor: c.hex,
-                            }))
-                          }
+                          onClick={() => {
+                            const singleWall =
+                              wallStyleScope === "single" &&
+                              wallStyleTargetWall &&
+                              wallStyleTargetWall !== "door"
+                                ? wallStyleTargetWall
+                                : null;
+                            setRoom((prev) =>
+                              singleWall
+                                ? {
+                                    ...prev,
+                                    perWallStyles: {
+                                      ...(prev.perWallStyles ?? {}),
+                                      [singleWall]: {
+                                        style: "solid-color",
+                                        customUrl: null,
+                                        color: c.hex,
+                                      },
+                                    },
+                                  }
+                                : {
+                                    ...prev,
+                                    roomWallStyle: "solid-color",
+                                    roomWallColor: c.hex,
+                                    perWallStyles: undefined,
+                                  },
+                            );
+                          }}
                           className={`h-9 w-full rounded-xl transition ${
                             active
                               ? "scale-105 ring-2 ring-[#ffb627] ring-offset-2 ring-offset-[#15131f]"
@@ -6789,13 +7603,35 @@ function RoomShelf3DInner({
                       <input
                         type="color"
                         value={room.roomWallColor ?? "#1b1c26"}
-                        onChange={(e) =>
-                          setRoom((prev) => ({
-                            ...prev,
-                            roomWallStyle: "solid-color",
-                            roomWallColor: e.target.value,
-                          }))
-                        }
+                        onChange={(e) => {
+                          const hex = e.target.value;
+                          const singleWall =
+                            wallStyleScope === "single" &&
+                            wallStyleTargetWall &&
+                            wallStyleTargetWall !== "door"
+                              ? wallStyleTargetWall
+                              : null;
+                          setRoom((prev) =>
+                            singleWall
+                              ? {
+                                  ...prev,
+                                  perWallStyles: {
+                                    ...(prev.perWallStyles ?? {}),
+                                    [singleWall]: {
+                                      style: "solid-color",
+                                      customUrl: null,
+                                      color: hex,
+                                    },
+                                  },
+                                }
+                              : {
+                                  ...prev,
+                                  roomWallStyle: "solid-color",
+                                  roomWallColor: hex,
+                                  perWallStyles: undefined,
+                                },
+                          );
+                        }}
                         className="h-7 w-10 cursor-pointer rounded border border-white/25 bg-transparent"
                       />
                     </span>
@@ -7283,6 +8119,7 @@ function RoomShelf3DInner({
                     onClick={() => {
                       setEditingWallShelfId(null);
                       setDividerStyleInput("wood");
+                      setDividerHeightInput(0.26);
                       setShelfDialog({
                         tab: "divider",
                         bookcase: 0,
@@ -7334,15 +8171,17 @@ function RoomShelf3DInner({
           );
         })()}
 
-        {/* POPUP RÁPIDO PARA REMOVER ADESIVO COLADO NA ESTANTE */}
+        {/* POPUP RÁPIDO PARA PEGAR NA MÃO OU REMOVER ADESIVO COLADO */}
         {selectedStickerId && (() => {
           const stk = room.shelfStickers.find((s) => s.id === selectedStickerId);
           if (!stk) return null;
           return (
-            <div className="absolute right-3 bottom-4 left-3 z-40 mx-auto flex max-w-sm items-center justify-between gap-2 rounded-2xl bg-[#15131f]/95 px-4 py-3 text-xs text-white shadow-2xl ring-1 ring-amber-400/50">
+            <div className="absolute right-3 bottom-4 left-3 z-40 mx-auto flex max-w-md flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#15131f]/95 px-4 py-3 text-xs text-white shadow-2xl ring-1 ring-amber-400/50">
               <div>
                 <p className="font-extrabold text-[#fde68a]">Adesivo: {stk.label}</p>
-                <p className="text-[11px] text-white/65">Colado na estante</p>
+                <p className="text-[11px] text-white/65">
+                  Puxe o cantinho verde pra esticar · se molda à superfície!
+                </p>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
@@ -7353,11 +8192,27 @@ function RoomShelf3DInner({
                       shelfStickers: prev.shelfStickers.filter((s) => s.id !== stk.id),
                     }));
                     setSelectedStickerId(null);
-                    setRoomToast("Adesivo removido da estante.");
+                    setPendingStickerRelocating(true);
+                    setPendingSticker(stk);
+                    setRoomToast(`✋ Adesivo “${stk.label}” na mão! Clique em qualquer superfície pra colar.`);
                   }}
-                  className="inline-flex items-center gap-1 rounded-full bg-rose-500/25 px-3 py-1.5 text-[11px] font-bold text-rose-200"
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-400 px-3 py-1.5 text-[11px] font-extrabold text-[#141a38] hover:bg-amber-300"
                 >
-                  <Trash2 size={12} /> Tirar adesivo
+                  <Hand size={12} /> Pegar na mão
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoom((prev) => ({
+                      ...prev,
+                      shelfStickers: prev.shelfStickers.filter((s) => s.id !== stk.id),
+                    }));
+                    setSelectedStickerId(null);
+                    setRoomToast("Adesivo removido.");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-rose-500/25 px-3 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/40"
+                >
+                  <Trash2 size={12} /> Deletar
                 </button>
                 <button
                   type="button"
@@ -8338,8 +9193,35 @@ function RoomShelf3DInner({
               <p className="text-[11px] text-white/65">
                 {furnitureDialog === "rug"
                   ? "Mude o tapete de lugar, gire ou troque o desenho mantendo ele fofinho!"
-                  : "Mude de lugar pelo quarto ou gire livremente!"}
+                  : furnitureDialog === "desk"
+                    ? "Estique a largura da mesa do PC, mude de lugar ou gire livremente!"
+                    : "Mude de lugar pelo quarto ou gire livremente!"}
               </p>
+              {furnitureDialog === "desk" && (
+                <div className="mt-2 flex items-center gap-2 rounded-xl bg-white/8 px-2.5 py-1.5">
+                  <span className="shrink-0 text-[10.5px] font-bold text-amber-200">
+                    Esticar mesa ({Math.round((room.furniture.desk.width ?? 1.85) * 100)} cm):
+                  </span>
+                  <input
+                    type="range"
+                    min={1.45}
+                    max={3.2}
+                    step={0.05}
+                    value={room.furniture.desk.width ?? 1.85}
+                    onChange={(e) => {
+                      const nextW = Number(e.target.value);
+                      setRoom((prev) => ({
+                        ...prev,
+                        furniture: {
+                          ...prev.furniture,
+                          desk: { ...prev.furniture.desk, width: nextW },
+                        },
+                      }));
+                    }}
+                    className="h-1.5 w-36 cursor-pointer accent-[#ffb627]"
+                  />
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               {furnitureDialog === "rug" && (
@@ -8806,6 +9688,24 @@ function RoomShelf3DInner({
                     <Move size={14} /> Carregar pelo quarto
                   </button>
                 )}
+
+                {!readOnly &&
+                  !handCaseOpen &&
+                  inspectingItem.placement.source === "wishlist" &&
+                  inspectingItem.placement.wishlistId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const w = room.wishlist.find(
+                          (x) => x.id === inspectingItem.placement.wishlistId,
+                        );
+                        if (w) handleStartEditWishlist(w);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-sky-400/20 px-3 py-2 text-xs font-extrabold text-sky-200 ring-1 ring-sky-400/45 hover:bg-sky-400/30"
+                    >
+                      <Pencil size={13} /> Editar caixinha
+                    </button>
+                  )}
 
                 {!handCaseOpen && (
                   <button
@@ -9584,8 +10484,26 @@ function RoomShelf3DInner({
                     </div>
                   </div>
 
+                  {shelfDialog.wallShelfId && (
+                    <label className="block space-y-1 rounded-xl bg-white/6 p-2.5">
+                      <div className="flex items-center justify-between text-[11px] font-bold">
+                        <span className="text-white/75">Altura da divisória na prateleira avulsa</span>
+                        <span className="text-[#ffd166]">{Math.round(dividerHeightInput * 100)} cm</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.14}
+                        max={0.44}
+                        step={0.02}
+                        value={dividerHeightInput}
+                        onChange={(e) => setDividerHeightInput(Number(e.target.value))}
+                        className="h-1.5 w-full cursor-pointer accent-[#ffb627]"
+                      />
+                    </label>
+                  )}
+
                   <p className="rounded-xl bg-white/6 px-3 py-2 text-[11px] text-white/70">
-                    As caixinhas de jogos encostam na divisória sem atravessar. Depois de colocar, você pode arrastar a divisória pro lado ou clicar nela pra remover.
+                    As caixinhas de jogos encostam na divisória sem atravessar. Clique em qualquer ponto da divisória e arraste livremente pela prateleira!
                   </p>
 
                   <div className="flex items-center justify-between gap-2 pt-1">
@@ -10727,20 +11645,39 @@ function RoomShelf3DInner({
                 </p>
               </div>
 
-              {/* Moldura + Iluminação dedicada do pôster */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/6 p-2.5">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setPosterFramed((v) => !v)}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
-                      posterFramed
-                        ? "bg-white text-[#141a38]"
-                        : "bg-white/10 text-white/75"
-                    }`}
-                  >
-                    {posterFramed ? "Quadro c/ moldura" : "Pôster sem moldura"}
-                  </button>
+              {/* Estilo do Pôster / Molduras do Quadro + Iluminação dedicada */}
+              <div className="space-y-2 rounded-xl bg-white/6 p-2.5">
+                <p className="text-[11px] font-bold text-white/75">
+                  Estilo (Folha de Pôster ou Moldura de Quadro):
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                  {POSTER_FRAME_STYLES.map((st) => {
+                    const active = posterStyle === st.key;
+                    return (
+                      <button
+                        key={st.key}
+                        type="button"
+                        onClick={() => {
+                          setPosterStyle(st.key);
+                          setPosterFramed(st.key !== "poster-sheet" && st.key !== "frameless");
+                        }}
+                        className={`flex items-center gap-1.5 rounded-xl px-2 py-1.5 text-left text-[10.5px] font-extrabold transition ${
+                          active
+                            ? "bg-white text-[#141a38] ring-2 ring-[#ffb627]"
+                            : "bg-white/10 text-white/80 hover:bg-white/18"
+                        }`}
+                      >
+                        <span
+                          className="h-3.5 w-3.5 shrink-0 rounded-full ring-1 ring-black/30"
+                          style={{ backgroundColor: st.swatch }}
+                        />
+                        <span className="truncate">{st.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <button
                     type="button"
                     onClick={() => setPosterLit((v) => !v)}
@@ -10752,24 +11689,24 @@ function RoomShelf3DInner({
                   >
                     <Lightbulb size={12} /> {posterLit ? "Iluminado" : "Sem luz"}
                   </button>
-                </div>
 
-                {posterLit && (
-                  <div className="flex items-center gap-1">
-                    {ROOM_LEDS.map((led) => (
-                      <button
-                        key={led.key}
-                        type="button"
-                        title={`Cor da luz: ${led.label}`}
-                        onClick={() => setPosterLightColor(led.color)}
-                        className={`h-4 w-4 rounded-full ${
-                          posterLightColor === led.color ? "scale-115 ring-2 ring-white" : "opacity-70"
-                        }`}
-                        style={{ backgroundColor: led.color }}
-                      />
-                    ))}
-                  </div>
-                )}
+                  {posterLit && (
+                    <div className="flex items-center gap-1">
+                      {ROOM_LEDS.map((led) => (
+                        <button
+                          key={led.key}
+                          type="button"
+                          title={`Cor da luz: ${led.label}`}
+                          onClick={() => setPosterLightColor(led.color)}
+                          className={`h-4 w-4 rounded-full ${
+                            posterLightColor === led.color ? "scale-115 ring-2 ring-white" : "opacity-70"
+                          }`}
+                          style={{ backgroundColor: led.color }}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="flex items-center justify-between gap-2 pt-1">
@@ -10896,12 +11833,12 @@ function RoomShelf3DInner({
               </div>
 
               {selectedFigure?.preset === "agumon" && (
-                <div className="rounded-2xl bg-amber-500/15 p-3 text-xs leading-relaxed text-amber-100 ring-1 ring-amber-400/40">
-                  <p className="font-extrabold text-amber-300">
-                    🦖 Agumon 3D (Exemplo de colecionador!)
+                <div className="rounded-2xl bg-rose-500/15 p-3 text-xs leading-relaxed text-rose-100 ring-1 ring-rose-400/40">
+                  <p className="font-extrabold text-rose-300">
+                    ❗ Action Figure Fixo (Criador de Action Figures)
                   </p>
                   <p className="mt-1 text-[11px] text-white/85">
-                    Esse Agumon fica na mesa do PC pra te lembrar que você pode <b>criar o Action Figure 3D do personagem que quiser</b> e colocar na mesa, nas prateleiras, no criado-mudo ou em cima das estantes!
+                    Este Action Figure fixo pode ser movido pra qualquer lugar do quarto, e clicando nele você pode <b>criar o Action Figure 3D do personagem que quiser</b>!
                   </p>
                 </div>
               )}
@@ -12742,23 +13679,43 @@ function RoomShelf3DInner({
                       <p className="text-xs font-semibold text-rose-400">{wishError}</p>
                     )}
 
-                    <button
-                      type="button"
-                      onClick={() => void handleCreateWishlistGame()}
-                      className={`w-full rounded-xl py-2 text-xs font-extrabold shadow ${
-                        drawerTab === "assistir"
-                          ? "bg-[#38bdf8] text-[#0c1a2e]"
-                          : drawerTab === "ler"
-                            ? "bg-[#34d399] text-[#0c1f16]"
-                            : "bg-[#fb7185] text-[#141a38]"
-                      }`}
-                    >
-                      {drawerTab === "assistir"
-                        ? "Salvar em “Quero assistir” e colocar na estante"
-                        : drawerTab === "ler"
-                          ? "Salvar em “Quero ler” e colocar na estante"
-                          : "Salvar em “Quero zerar” e colocar na estante"}
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {editingWishlistId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingWishlistId(null);
+                            setWishTitle("");
+                            setWishPlatform("");
+                            setWishCoverUrl("");
+                            setWishBackCoverUrl("");
+                            setWishError(null);
+                          }}
+                          className="rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white/80 hover:bg-white/20"
+                        >
+                          Cancelar
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleCreateWishlistGame()}
+                        className={`flex-1 rounded-xl py-2 text-xs font-extrabold shadow ${
+                          drawerTab === "assistir"
+                            ? "bg-[#38bdf8] text-[#0c1a2e]"
+                            : drawerTab === "ler"
+                              ? "bg-[#34d399] text-[#0c1f16]"
+                              : "bg-[#fb7185] text-[#141a38]"
+                        }`}
+                      >
+                        {editingWishlistId
+                          ? "Salvar alterações da caixinha"
+                          : drawerTab === "assistir"
+                            ? "Criar e pegar na mão (“Quero assistir”)"
+                            : drawerTab === "ler"
+                              ? "Criar e pegar na mão (“Quero ler”)"
+                              : "Criar e pegar na mão (“Quero zerar”)"}
+                      </button>
+                    </div>
                   </div>
 
                   {filteredWishlist.length > 0 ? (
@@ -12834,6 +13791,15 @@ function RoomShelf3DInner({
                                 Colocar
                               </button>
                             )}
+                            <button
+                              type="button"
+                              aria-label={`Editar ${w.title}`}
+                              title="Editar título, capa, contracapa ou formato"
+                              onClick={() => handleStartEditWishlist(w)}
+                              className="rounded-xl bg-sky-500/15 p-1.5 text-sky-300 hover:bg-sky-500/30"
+                            >
+                              <Pencil size={14} />
+                            </button>
                             <button
                               type="button"
                               aria-label={`Excluir ${w.title}`}

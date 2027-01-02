@@ -137,6 +137,42 @@ const SHOP_ITEMS: Array<{
     badge: (s) => `Limite: ${s.maxBookcasesAllowed}/4`,
     alreadyMaxed: (s) => s.maxBookcasesAllowed >= 4,
   },
+  {
+    key: "furnitureSofa",
+    icon: "🛋️",
+    title: "Móvel: Sofá Gamer",
+    desc: "Sofá confortável com almofadas pra decorar o quarto 3D!",
+    price: ECONOMY_PRICES.furnitureSofa,
+    badge: (s) => (s.unlockedShopFurniture.includes("sofa-gamer") ? "✅ Liberado" : "Móvel 3D"),
+    alreadyMaxed: (s) => s.unlockedShopFurniture.includes("sofa-gamer"),
+  },
+  {
+    key: "furnitureFridge",
+    icon: "🧊",
+    title: "Móvel: Frigobar LED",
+    desc: "Frigobar gamer com porta de vidro e iluminação neon!",
+    price: ECONOMY_PRICES.furnitureFridge,
+    badge: (s) => (s.unlockedShopFurniture.includes("minifridge") ? "✅ Liberado" : "Móvel 3D"),
+    alreadyMaxed: (s) => s.unlockedShopFurniture.includes("minifridge"),
+  },
+  {
+    key: "furniturePlant",
+    icon: "🌿",
+    title: "Móvel: Planta Monstera",
+    desc: "Vaso estiloso com planta decorativa pro cantinho do quarto!",
+    price: ECONOMY_PRICES.furniturePlant,
+    badge: (s) => (s.unlockedShopFurniture.includes("plant-monstera") ? "✅ Liberado" : "Móvel 3D"),
+    alreadyMaxed: (s) => s.unlockedShopFurniture.includes("plant-monstera"),
+  },
+  {
+    key: "furnitureArcade",
+    icon: "🕹️",
+    title: "Móvel: Fliperama Arcade",
+    desc: "Máquina arcade retrô com tela acesa e controles 3D!",
+    price: ECONOMY_PRICES.furnitureArcade,
+    badge: (s) => (s.unlockedShopFurniture.includes("arcade-mini") ? "✅ Liberado" : "Móvel 3D"),
+    alreadyMaxed: (s) => s.unlockedShopFurniture.includes("arcade-mini"),
+  },
 ];
 
 export function RoomGoalsShopModal({

@@ -177,6 +177,18 @@ export interface FurnitureTransform {
   x: number;
   z: number;
   rotY: number;
+  /** Largura/comprimento esticável (usado na Mesa do PC, padrão 2.08m!). */
+  width?: number;
+}
+
+export type ShopFurnitureKind = "sofa-gamer" | "minifridge" | "plant-monstera" | "arcade-mini";
+
+export interface ShopFurnitureItem {
+  id: string;
+  kind: ShopFurnitureKind;
+  x: number;
+  z: number;
+  rotY: number;
 }
 
 export type RoomFurnitureLayout = Record<MovableFurnitureId, FurnitureTransform>;
@@ -453,6 +465,8 @@ export interface ShelfLabel {
   wallShelfId?: string | null;
   /** Posição horizontal local na frente da tábua. */
   x: number;
+  /** Largura customizada em metros quando o usuário estica a plaquinha pelo canto! */
+  customW?: number;
   text: string;
   style: ShelfLabelStyle;
 }
@@ -465,6 +479,8 @@ export interface ShelfDivider {
   shelf: number;
   /** Quando preenchido, a divisória está em cima dessa prateleira avulsa de parede! */
   wallShelfId?: string | null;
+  /** Altura customizada (em metros) para divisórias em prateleiras avulsas (0.14 .. 0.44). */
+  height?: number;
   /** Posição horizontal local na tábua. */
   x: number;
   style: DividerStyle;
@@ -482,6 +498,32 @@ export type RoomWallId =
   | "corridor-right";
 export type PosterSizeKey = "small" | "medium" | "large" | "wide";
 
+export type PosterFrameStyle =
+  | "poster-sheet"
+  | "frameless"
+  | "black-modern"
+  | "wood-classic"
+  | "gold-ornate"
+  | "silver-metal"
+  | "neon-rgb"
+  | "white-gallery";
+
+export const POSTER_FRAME_STYLES: Array<{
+  key: PosterFrameStyle;
+  label: string;
+  swatch: string;
+  desc: string;
+}> = [
+  { key: "poster-sheet", label: "Folha de Pôster", swatch: "#f8fafc", desc: "Papel fino com fita nos cantos" },
+  { key: "frameless", label: "Sem moldura", swatch: "#1e293b", desc: "Placa lisa colada na parede" },
+  { key: "black-modern", label: "Quadro Preto", swatch: "#171717", desc: "Moldura moderna fosca" },
+  { key: "wood-classic", label: "Madeira Clássica", swatch: "#7c4a25", desc: "Moldura madeira nobre" },
+  { key: "gold-ornate", label: "Dourado Luxo", swatch: "#d4af37", desc: "Moldura dourada dupla" },
+  { key: "silver-metal", label: "Prata Metálico", swatch: "#cbd5e1", desc: "Moldura alumínio escovado" },
+  { key: "neon-rgb", label: "Quadro Neon", swatch: "#38bdf8", desc: "Moldura gamer com borda neon" },
+  { key: "white-gallery", label: "Galeria Branco", swatch: "#f1f5f9", desc: "Moldura branca com passe-partout" },
+];
+
 export interface WallPoster {
   id: string;
   wall: RoomWallId;
@@ -496,6 +538,8 @@ export interface WallPoster {
   customW?: number;
   customH?: number;
   framed: boolean;
+  /** Estilo visual detalhado: folha de pôster, sem moldura ou vários estilos de quadro! */
+  posterStyle?: PosterFrameStyle;
   lit: boolean;
   lightColor: string;
   /** Se true, a imagem/título já foram criados e estão travados ("criou, travou" — só move, estica, luz ou exclui!). */
@@ -706,12 +750,12 @@ export interface ActionFigureItem {
 export function createDefaultAgumonFigure(): ActionFigureItem {
   return {
     id: "fig-agumon-default",
-    name: "Agumon (Digimon)",
-    plaqueText: "AGUMON",
+    name: "Action Figure",
+    plaqueText: "ACTION FIGURE",
     preset: "agumon",
     imageUrl: null,
     baseColor: "#141720",
-    accentColor: "#f59e0b",
+    accentColor: "#ef4444",
     // Em cima da mesa do PC gamer (superfície em y = 0.725), ao lado esquerdo do monitor, virado pro quarto!
     x: 4.98,
     y: 0.725,
@@ -911,6 +955,15 @@ export interface RoomState {
   roomWallCustomUrl: string | null;
   /** Cor lisa normal das paredes quando roomWallStyle === "solid-color". */
   roomWallColor?: string;
+  /** Estilo individual por parede (quando o usuário escolhe mudar "Só esta parede"!). */
+  perWallStyles?: Partial<
+    Record<
+      RoomWallId,
+      { style: RoomWallStyleKey; customUrl?: string | null; color?: string }
+    >
+  >;
+  /** Móveis extras comprados na Lojinha e posicionados no quarto! */
+  shopFurniture?: ShopFurnitureItem[];
   /** Estilo, cor lisa ou imagem personalizada (Google HD / foto) do CHÃO do Quarto 3D (100% livre!). */
   roomFloorStyle?: RoomFloorStyleKey;
   roomFloorCustomUrl?: string | null;
@@ -1074,7 +1127,15 @@ export function normalizeRoomState(
           : defFurn.nightstand,
       desk:
         rawFurn?.desk && Number.isFinite(rawFurn.desk.x) && Number.isFinite(rawFurn.desk.z)
-          ? { x: rawFurn.desk.x, z: rawFurn.desk.z, rotY: Number.isFinite(rawFurn.desk.rotY) ? rawFurn.desk.rotY : 0 }
+          ? {
+              x: rawFurn.desk.x,
+              z: rawFurn.desk.z,
+              rotY: Number.isFinite(rawFurn.desk.rotY) ? rawFurn.desk.rotY : 0,
+              width:
+                typeof rawFurn.desk.width === "number" && Number.isFinite(rawFurn.desk.width)
+                  ? Math.max(1.45, Math.min(3.2, rawFurn.desk.width))
+                  : undefined,
+            }
           : defFurn.desk,
       chair:
         rawFurn?.chair && Number.isFinite(rawFurn.chair.x) && Number.isFinite(rawFurn.chair.z)
@@ -1158,6 +1219,16 @@ export function normalizeRoomState(
         typeof parsed.roomWallColor === "string" && /^#[0-9a-f]{3,8}$/i.test(parsed.roomWallColor)
           ? parsed.roomWallColor
           : "#1b1c26",
+      perWallStyles:
+        parsed.perWallStyles && typeof parsed.perWallStyles === "object"
+          ? parsed.perWallStyles
+          : undefined,
+      shopFurniture: Array.isArray(parsed.shopFurniture)
+        ? parsed.shopFurniture.filter(
+            (sf): sf is ShopFurnitureItem =>
+              Boolean(sf && typeof sf.id === "string" && typeof sf.kind === "string"),
+          )
+        : [],
       roomFloorStyle:
         parsed.roomFloorStyle &&
         (parsed.roomFloorStyle === "custom" ||

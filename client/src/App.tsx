@@ -114,7 +114,6 @@ import { GenreBadgeIcon, PlatformConsoleArt } from "./dashboardVisuals";
 import { GameRoomBackdrop } from "./GameRoomBackdrop";
 import {
   GlobalAppPresenceClient,
-  playDoorbellChime,
   subscribeSocialNotifications,
   type GlobalOnlinePeer,
 } from "./roomMultiplayer";
@@ -1762,7 +1761,7 @@ function OpenPrintSpread3D({
   );
 }
 
-function Cover3D({ game }: { game: Game }) {
+function Cover3D({ game, readOnly = false }: { game: Game; readOnly?: boolean }) {
   const s = sectionOf(game.section, game.mediaType);
   const spec = boxFormatOf(game);
   const printKind = spec.isPrintMedia ?? null;
@@ -2392,7 +2391,7 @@ function Cover3D({ game }: { game: Game }) {
                   ? "Abrir HQ"
                   : "Abrir caixinha"}
         </button>
-        {opened && !printKind && (
+        {!readOnly && opened && !printKind && (
           <button
             type="button"
             onClick={() => setShowMediaTools((v) => !v)}
@@ -2439,7 +2438,7 @@ function Cover3D({ game }: { game: Game }) {
       </div>
 
       {/* Painel compacto pra buscar rótulo real na internet, subir foto ou trocar cor/translúcido */}
-      {opened && showMediaTools && (
+      {!readOnly && opened && showMediaTools && (
         <div className="mx-auto mt-3 max-w-md space-y-3 rounded-2xl bg-[#0e1430]/90 p-3.5 text-left text-white shadow-xl ring-1 ring-white/20 backdrop-blur-md">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-extrabold tracking-wide text-[#ffb627] uppercase">
@@ -2949,7 +2948,6 @@ export function App({
             nextInRoom.add(f.profile.userId);
             if (!prevFriendsInRoomRef.current.has(f.profile.userId)) {
               setFriendInRoomAlert(f.profile);
-              playDoorbellChime();
             }
           }
         }
@@ -3825,6 +3823,7 @@ export function App({
                 }
               }}
               friends={friendsList}
+              onlineUsers={onlineUsers}
               unopenedGifts={isVisiting ? [] : unopenedGifts}
               unclaimedClothingGifts={isVisiting ? [] : unclaimedClothingGifts}
               onGiftsChanged={() => {
@@ -7630,7 +7629,7 @@ function DetailSheet({
               </div>
             }
           >
-            <Cover3D key={game.id} game={game} />
+            <Cover3D key={game.id} game={game} readOnly={readOnly} />
           </SafeBoundary>
         </div>
         </div>

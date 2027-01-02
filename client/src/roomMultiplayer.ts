@@ -66,6 +66,7 @@ export interface RemoteRoomPeer {
   pantsImageUrl?: string | null;
   skinTone: string;
   gender: "masculino" | "feminino" | "neutro";
+  species?: string;
   hairStyle: string;
   hairColor: string;
   x: number;
@@ -95,6 +96,7 @@ export interface LocalPeerIdentity {
   pantsImageUrl?: string | null;
   skinTone?: string;
   gender?: "masculino" | "feminino" | "neutro";
+  species?: string;
   hairStyle?: string;
   hairColor?: string;
 }
@@ -462,6 +464,7 @@ export class RoomMultiplayerClient {
           pantsImageUrl: p.pantsImageUrl !== undefined ? p.pantsImageUrl : (prev?.pantsImageUrl ?? null),
           skinTone: p.skinTone ?? prev?.skinTone ?? "#f3c6a5",
           gender: p.gender ?? prev?.gender ?? "masculino",
+          species: p.species ?? prev?.species ?? "human",
           hairStyle: p.hairStyle ?? prev?.hairStyle ?? "curto",
           hairColor: p.hairColor ?? prev?.hairColor ?? "#1c1917",
           x: typeof p.x === "number" && Number.isFinite(p.x) ? p.x : (prev?.x ?? 2.55),
@@ -508,6 +511,7 @@ export class RoomMultiplayerClient {
           pantsImageUrl: this.me.pantsImageUrl ?? null,
           skinTone: this.me.skinTone || "#f3c6a5",
           gender: this.me.gender || "masculino",
+          species: this.me.species || "human",
           hairStyle: this.me.hairStyle || "curto",
           hairColor: this.me.hairColor || "#1c1917",
           ...initPose,
@@ -588,6 +592,8 @@ export class RoomMultiplayerClient {
           meta.gender === "feminino" || meta.gender === "neutro" || meta.gender === "masculino"
             ? meta.gender
             : (prev?.gender ?? "masculino"),
+        species:
+          typeof meta.species === "string" ? meta.species : (prev?.species ?? "human"),
         hairStyle:
           typeof meta.hairStyle === "string" ? meta.hairStyle : (prev?.hairStyle ?? "curto"),
         hairColor:
@@ -662,6 +668,7 @@ export class RoomMultiplayerClient {
         pantsImageUrl: this.me.pantsImageUrl ?? null,
         skinTone: this.me.skinTone || "#f3c6a5",
         gender: this.me.gender || "masculino",
+        species: this.me.species || "human",
         hairStyle: this.me.hairStyle || "curto",
         hairColor: this.me.hairColor || "#1c1917",
         x: Number(pose.x.toFixed(3)),

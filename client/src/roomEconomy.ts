@@ -33,6 +33,10 @@ export const ECONOMY_PRICES = {
   pcYoutube: 6,
   bedsideMusic: 8,
   extraBookcase: 8,
+  furnitureSofa: 7,
+  furnitureFridge: 6,
+  furniturePlant: 4,
+  furnitureArcade: 9,
 } as const;
 
 export const ECONOMY_FREE_BASE = {
@@ -115,6 +119,9 @@ export interface RoomEconomyState {
   pcYoutubeUnlocked: boolean;
   bedsideMusicUnlocked: boolean;
 
+  // Móveis extras comprados na Lojinha ("sofa-gamer" | "minifridge" | "plant-monstera" | "arcade-mini")
+  unlockedShopFurniture?: string[];
+
   // Posição livre da Placa/Totem 3D arrastável de Metas & Moedinhas (qualquer superfície!)
   goalsPlaque: GoalsPlaqueTransform;
 }
@@ -160,6 +167,7 @@ export function createDefaultRoomEconomy(): RoomEconomyState {
     figuresPurchasedUsed: 0,
     pcYoutubeUnlocked: false,
     bedsideMusicUnlocked: false,
+    unlockedShopFurniture: [],
     goalsPlaque: createDefaultGoalsPlaque(),
   };
 }
@@ -223,6 +231,9 @@ export function normalizeRoomEconomy(raw: Partial<RoomEconomyState> | null | und
     figuresPurchasedUsed: num(raw.figuresPurchasedUsed),
     pcYoutubeUnlocked: Boolean(raw.pcYoutubeUnlocked),
     bedsideMusicUnlocked: Boolean(raw.bedsideMusicUnlocked),
+    unlockedShopFurniture: Array.isArray(raw.unlockedShopFurniture)
+      ? raw.unlockedShopFurniture.filter((x): x is string => typeof x === "string")
+      : [],
     goalsPlaque,
   };
 }
@@ -319,6 +330,7 @@ export interface EconomySummary {
   totalPersonalFiguresAvailable: number;
   pcYoutubeUnlocked: boolean;
   bedsideMusicUnlocked: boolean;
+  unlockedShopFurniture: string[];
 }
 
 export function computeEconomySummary(
@@ -349,6 +361,7 @@ export function computeEconomySummary(
       totalPersonalFiguresAvailable: 999,
       pcYoutubeUnlocked: true,
       bedsideMusicUnlocked: true,
+      unlockedShopFurniture: ["sofa-gamer", "minifridge", "plant-monstera", "arcade-mini"],
     };
   }
 
@@ -380,6 +393,7 @@ export function computeEconomySummary(
     totalPersonalFiguresAvailable: (monthlyPersonalFigureAvailable ? 1 : 0) + extraFiguresRemaining,
     pcYoutubeUnlocked: econ.pcYoutubeUnlocked,
     bedsideMusicUnlocked: econ.bedsideMusicUnlocked,
+    unlockedShopFurniture: econ.unlockedShopFurniture ?? [],
   };
 }
 
@@ -440,6 +454,24 @@ export function purchaseShopItem(
       }
       next.extraBookcasesPurchased += 1;
       break;
+    case "furnitureSofa":
+    case "furnitureFridge":
+    case "furniturePlant":
+    case "furnitureArcade": {
+      const kindMap: Record<string, string> = {
+        furnitureSofa: "sofa-gamer",
+        furnitureFridge: "minifridge",
+        furniturePlant: "plant-monstera",
+        furnitureArcade: "arcade-mini",
+      };
+      const kind = kindMap[item]!;
+      const curList = econ.unlockedShopFurniture ?? [];
+      if (curList.includes(kind)) {
+        return { ok: false, reason: "Você já comprou este móvel!" };
+      }
+      next.unlockedShopFurniture = [...curList, kind];
+      break;
+    }
   }
   return { ok: true, next };
 }

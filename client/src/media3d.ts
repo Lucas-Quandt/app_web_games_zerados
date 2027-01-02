@@ -17,6 +17,7 @@
  * - Canvas dedicado por montagem (imune ao React StrictMode no Edge/Chrome).
  */
 
+import * as THREE from "three";
 import { detectDefaultShellAppearance } from "./mediaConfig";
 import type { BoxFormatKey } from "./supabaseApi";
 
@@ -2463,4 +2464,228 @@ export function startPhysicalMedia3D(
   };
   raf = requestAnimationFrame(loop);
   return cleanup;
+}
+
+const THREE_MEDIA_VERT = `
+attribute vec4 aCol;
+attribute vec2 aMat;
+varying vec3 vNorm;
+varying vec3 vWorldPos;
+varying vec2 vUv;
+varying vec4 vCol;
+varying vec2 vMat;
+void main() {
+  vec4 world = modelMatrix * vec4(position, 1.0);
+  vWorldPos = world.xyz;
+  vNorm = normalize(mat3(modelMatrix) * normal);
+  vUv = uv;
+  vCol = aCol;
+  vMat = aMat;
+  gl_Position = projectionMatrix * viewMatrix * world;
+}
+`;
+
+const THREE_MEDIA_FRAG = `
+precision mediump float;
+uniform sampler2D uFrontTex;
+uniform sampler2D uBackTex;
+varying vec3 vNorm;
+varying vec3 vWorldPos;
+varying vec2 vUv;
+varying vec4 vCol;
+varying vec2 vMat;
+void main() {
+  vec3 N = normalize(vNorm);
+  if (!gl_FrontFacing) N = -N;
+  vec3 V = normalize(cameraPosition - vWorldPos);
+  vec3 L1 = normalize(vec3(0.55, 0.72, 0.85));
+  vec3 L2 = normalize(vec3(-0.6, -0.3, 0.55));
+  float texMode = vMat.x;
+  float finish = vMat.y;
+  vec3 base = vCol.rgb;
+  if (texMode > 1.5) {
+    base = texture2D(uBackTex, vec2(vUv.x, 1.0 - vUv.y)).rgb;
+  } else if (texMode > 0.5) {
+    base = texture2D(uFrontTex, vec2(vUv.x, 1.0 - vUv.y)).rgb;
+  }
+  float ndl1 = max(dot(N, L1), 0.0);
+  float ndl2 = max(dot(N, L2), 0.0);
+  float diff = 0.48 + ndl1 * 0.52 + ndl2 * 0.18;
+  vec3 H = normalize(L1 + V);
+  float specPow = finish > 1.8 ? 52.0 : (finish > 1.1 ? 34.0 : 14.0);
+  float specAmt = finish > 1.8 ? 0.68 : (finish > 1.1 ? 0.42 : 0.14);
+  float spec = pow(max(dot(N, H), 0.0), specPow) * specAmt;
+  float fres = pow(1.0 - max(dot(N, V), 0.0), 2.6);
+  vec3 color = base * diff + vec3(spec);
+  float alpha = vCol.a;
+  if (alpha < 0.98) {
+    color = mix(base * (0.62 + ndl1 * 0.55), base * 1.25 + vec3(0.32), fres * 0.65) + vec3(spec * 1.45);
+    alpha = clamp(alpha + fres * 0.34, 0.34, 0.94);
+  } else if (finish > 1.85 && finish < 2.2) {
+    float angle = atan(vWorldPos.y, vWorldPos.x) * 2.0 + dot(N, V) * 5.2;
+    vec3 rainbow = 0.5 + 0.5 * cos(angle + vec3(0.0, 2.1, 4.2));
+    color = mix(color, rainbow * (0.65 + ndl1 * 0.45), 0.28 + fres * 0.22);
+    color += vec3(0.28) * pow(max(dot(N, H), 0.0), 36.0);
+  } else if (finish >= 2.2) {
+    color = base * (0.35 + ndl1 * 0.35) + vec3(0.45, 0.48, 0.58) * (spec * 1.15 + fres * 0.35);
+  } else {
+    color += vec3(0.12, 0.16, 0.24) * fres;
+  }
+  gl_FragColor = vec4(clamp(color, 0.0, 1.0), alpha);
+}
+`;
+
+/**
+ * Constrói um THREE.Group com a MESMA geometria 3D exata (vértice por vértice!) usada no Grid
+ * para cartuchos, fitas, Game Cards, UMDs e discos (SNES, N64, GBA, GBC, Mega Drive, Switch, PS1/PS2/Blu-ray...).
+ */
+export function buildThreePhysicalMediaGroup(opts: {
+  format: BoxFormatKey;
+  title: string;
+  targetMaxDim: number;
+  frontTexOverride?: THREE.Texture | null;
+  coverUrl?: string | null;
+  customLabelUrl?: string | null;
+  labelFullBleed?: boolean;
+  shellColor?: string | null;
+  translucent?: boolean | null;
+  metallic?: boolean | null;
+  maxAniso?: number;
+}): { group: THREE.Group; disposables: Array<{ dispose: () => void }> } {
+  const disposables: Array<{ dispose: () => void }> = [];
+  const defaults = detectDefaultShellAppearance(opts.title, opts.format);
+  const shellParams: ShellParams = {
+    color: opts.shellColor || defaults.color,
+    translucent: opts.translucent ?? defaults.translucent,
+    metallic: opts.metallic ?? Boolean(defaults.metallic),
+    gbcClearMold:
+      opts.format === "gbc" &&
+      (opts.translucent ?? defaults.translucent) &&
+      (defaults.gbcClearMold ?? true),
+  };
+
+  const { opaque, translucent } = buildMeshForFormat(opts.format, shellParams);
+
+  const backCanvas = document.createElement("canvas");
+  drawBackDetailCanvas(backCanvas, opts.format, shellParams.color);
+  const backTex = new THREE.CanvasTexture(backCanvas);
+  backTex.anisotropy = opts.maxAniso ?? 4;
+  backTex.needsUpdate = true;
+  disposables.push(backTex);
+
+  let frontTex: THREE.Texture;
+  if (opts.frontTexOverride) {
+    frontTex = opts.frontTexOverride;
+  } else {
+    const frontCanvas = document.createElement("canvas");
+    drawFrontLabelCanvas(frontCanvas, opts.format, opts.title, null, Boolean(opts.labelFullBleed));
+    const cTex = new THREE.CanvasTexture(frontCanvas);
+    cTex.anisotropy = opts.maxAniso ?? 4;
+    cTex.needsUpdate = true;
+    disposables.push(cTex);
+    frontTex = cTex;
+
+    const artUrl = opts.customLabelUrl || opts.coverUrl || null;
+    if (artUrl) {
+      const img = new Image();
+      if (!artUrl.startsWith("data:")) img.crossOrigin = "anonymous";
+      img.onload = () => {
+        try {
+          drawFrontLabelCanvas(
+            frontCanvas,
+            opts.format,
+            opts.title,
+            img,
+            Boolean(opts.customLabelUrl ? (opts.labelFullBleed ?? true) : false),
+          );
+          cTex.needsUpdate = true;
+        } catch {
+          // mantém fallback
+        }
+      };
+      img.src = artUrl;
+    }
+  }
+
+  const makeBufferGeo = (arr: Float32Array): THREE.BufferGeometry => {
+    const count = Math.floor(arr.length / FLOATS_PER_VERT);
+    const pos = new Float32Array(count * 3);
+    const norm = new Float32Array(count * 3);
+    const uv = new Float32Array(count * 2);
+    const col = new Float32Array(count * 4);
+    const mat = new Float32Array(count * 2);
+    for (let i = 0; i < count; i++) {
+      const o = i * FLOATS_PER_VERT;
+      pos[i * 3] = arr[o]!;
+      pos[i * 3 + 1] = arr[o + 1]!;
+      pos[i * 3 + 2] = arr[o + 2]!;
+      norm[i * 3] = arr[o + 3]!;
+      norm[i * 3 + 1] = arr[o + 4]!;
+      norm[i * 3 + 2] = arr[o + 5]!;
+      uv[i * 2] = arr[o + 6]!;
+      uv[i * 2 + 1] = arr[o + 7]!;
+      col[i * 4] = arr[o + 8]!;
+      col[i * 4 + 1] = arr[o + 9]!;
+      col[i * 4 + 2] = arr[o + 10]!;
+      col[i * 4 + 3] = arr[o + 11]!;
+      mat[i * 2] = arr[o + 12]!;
+      mat[i * 2 + 1] = arr[o + 13]!;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("normal", new THREE.BufferAttribute(norm, 3));
+    geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+    geo.setAttribute("aCol", new THREE.BufferAttribute(col, 4));
+    geo.setAttribute("aMat", new THREE.BufferAttribute(mat, 2));
+    geo.computeBoundingBox();
+    return geo;
+  };
+
+  const group = new THREE.Group();
+  const box = new THREE.Box3();
+
+  if (opaque.length >= FLOATS_PER_VERT * 3) {
+    const geo = makeBufferGeo(opaque);
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: THREE_MEDIA_VERT,
+      fragmentShader: THREE_MEDIA_FRAG,
+      uniforms: {
+        uFrontTex: { value: frontTex },
+        uBackTex: { value: backTex },
+      },
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    group.add(mesh);
+    disposables.push(geo, mat);
+    if (geo.boundingBox) box.union(geo.boundingBox);
+  }
+
+  if (translucent.length >= FLOATS_PER_VERT * 3) {
+    const geo = makeBufferGeo(translucent);
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: THREE_MEDIA_VERT,
+      fragmentShader: THREE_MEDIA_FRAG,
+      uniforms: {
+        uFrontTex: { value: frontTex },
+        uBackTex: { value: backTex },
+      },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.renderOrder = 2;
+    group.add(mesh);
+    disposables.push(geo, mat);
+    if (geo.boundingBox) box.union(geo.boundingBox);
+  }
+
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  const maxXY = Math.max(0.01, size.x, size.y);
+  const sc = opts.targetMaxDim / maxXY;
+  group.scale.setScalar(sc);
+
+  return { group, disposables };
 }

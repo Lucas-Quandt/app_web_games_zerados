@@ -379,6 +379,15 @@ interface GameRow {
 }
 
 export type AvatarGender = "masculino" | "feminino" | "neutro";
+export type AvatarSpecies =
+  | "human"
+  | "cat"
+  | "dog"
+  | "fox"
+  | "alien"
+  | "robot"
+  | "bear"
+  | "frog";
 export type AvatarHairStyle =
   | "curto"
   | "arrepiado"
@@ -452,6 +461,7 @@ export interface UserProfile {
   pantsImageUrl: string | null;
   skinTone: string;
   gender: AvatarGender;
+  species: AvatarSpecies;
   hairStyle: AvatarHairStyle;
   hairColor: string;
   savedShirts: SavedShirtItem[];
@@ -596,6 +606,22 @@ export const AVATAR_GENDERS: Array<{ key: AvatarGender; label: string; icon: str
   { key: "neutro", label: "Neutro", icon: "🧑" },
 ];
 
+export const AVATAR_SPECIES: Array<{
+  key: AvatarSpecies;
+  label: string;
+  icon: string;
+  defaultTone: string;
+}> = [
+  { key: "human", label: "Humano", icon: "🧑", defaultTone: "#f3c6a5" },
+  { key: "cat", label: "Gato", icon: "🐱", defaultTone: "#f59e0b" },
+  { key: "dog", label: "Cachorro", icon: "🐶", defaultTone: "#c28552" },
+  { key: "fox", label: "Raposa", icon: "🦊", defaultTone: "#ea580c" },
+  { key: "alien", label: "ET / Alien", icon: "👽", defaultTone: "#4ade80" },
+  { key: "robot", label: "Robô", icon: "🤖", defaultTone: "#94a3b8" },
+  { key: "bear", label: "Urso", icon: "🐻", defaultTone: "#854d27" },
+  { key: "frog", label: "Sapo", icon: "🐸", defaultTone: "#22c55e" },
+];
+
 export const AVATAR_HAIR_STYLES: Array<{ key: AvatarHairStyle; label: string }> = [
   { key: "curto", label: "Curto" },
   { key: "arrepiado", label: "Arrepiado" },
@@ -623,6 +649,38 @@ export const AVATAR_HAIR_COLORS: Array<{ label: string; color: string }> = [
 function normalizeGender(val?: string | null): AvatarGender {
   if (val === "feminino" || val === "neutro" || val === "masculino") return val;
   return "masculino";
+}
+
+function normalizeSpecies(val?: string | null): AvatarSpecies {
+  if (
+    val === "human" ||
+    val === "cat" ||
+    val === "dog" ||
+    val === "fox" ||
+    val === "alien" ||
+    val === "robot" ||
+    val === "bear" ||
+    val === "frog"
+  ) {
+    return val;
+  }
+  return "human";
+}
+
+function decodeHairAndSpecies(raw?: string | null): {
+  hairStyle: AvatarHairStyle;
+  species: AvatarSpecies;
+} {
+  if (!raw) return { hairStyle: "curto", species: "human" };
+  const [hPart, sPart] = raw.split("|");
+  return {
+    hairStyle: normalizeHairStyle(hPart),
+    species: normalizeSpecies(sPart),
+  };
+}
+
+function encodeHairAndSpecies(hairStyle: AvatarHairStyle, species: AvatarSpecies): string {
+  return species === "human" ? hairStyle : `${hairStyle}|${species}`;
 }
 
 function normalizeHairStyle(val?: string | null): AvatarHairStyle {
@@ -725,7 +783,8 @@ async function hydrateProfiles(rows: ProfileRow[]): Promise<Map<string, UserProf
       pantsImageUrl: r.pants_custom_blob_key ? (signed.get(r.pants_custom_blob_key) ?? null) : null,
       skinTone: r.avatar_skin_tone || "#f3c6a5",
       gender: normalizeGender(r.avatar_gender),
-      hairStyle: normalizeHairStyle(r.avatar_hair_style),
+      species: decodeHairAndSpecies(r.avatar_hair_style).species,
+      hairStyle: decodeHairAndSpecies(r.avatar_hair_style).hairStyle,
       hairColor: r.avatar_hair_color || "#1c1917",
       savedShirts,
       savedBottoms,
@@ -2031,6 +2090,7 @@ export const supabaseApi = {
     removeAvatar?: boolean;
     skinTone?: string;
     gender?: AvatarGender;
+    species?: AvatarSpecies;
     hairStyle?: AvatarHairStyle;
     hairColor?: string;
   }): Promise<UserProfile> {
@@ -2085,7 +2145,10 @@ export const supabaseApi = {
           avatar_color: args.avatarColor || (currRow?.avatar_color as string) || "#38bdf8",
           avatar_skin_tone: args.skinTone || (currRow?.avatar_skin_tone as string) || "#f3c6a5",
           avatar_gender: args.gender || (currRow?.avatar_gender as string) || "masculino",
-          avatar_hair_style: args.hairStyle || (currRow?.avatar_hair_style as string) || "curto",
+          avatar_hair_style: encodeHairAndSpecies(
+            args.hairStyle || decodeHairAndSpecies(currRow?.avatar_hair_style as string).hairStyle,
+            args.species || decodeHairAndSpecies(currRow?.avatar_hair_style as string).species,
+          ),
           avatar_hair_color: args.hairColor || (currRow?.avatar_hair_color as string) || "#1c1917",
           updated_at: new Date().toISOString(),
         },
@@ -2503,6 +2566,7 @@ export const supabaseApi = {
         pantsImageUrl: null,
         skinTone: "#f3c6a5",
         gender: "masculino",
+        species: "human",
         hairStyle: "curto",
         hairColor: "#1c1917",
         savedShirts: [],
@@ -2665,6 +2729,7 @@ export const supabaseApi = {
         pantsImageUrl: null,
         skinTone: "#f3c6a5",
         gender: "masculino",
+        species: "human",
         hairStyle: "curto",
         hairColor: "#1c1917",
         savedShirts: [],
@@ -2821,6 +2886,7 @@ export const supabaseApi = {
         pantsImageUrl: null,
         skinTone: "#f3c6a5",
         gender: "masculino",
+        species: "human",
         hairStyle: "curto",
         hairColor: "#1c1917",
         savedShirts: [],
@@ -2958,6 +3024,7 @@ export const supabaseApi = {
         pantsImageUrl: null,
         skinTone: "#f3c6a5",
         gender: "masculino",
+        species: "human",
         hairStyle: "curto",
         hairColor: "#1c1917",
         savedShirts: [],
