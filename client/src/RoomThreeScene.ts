@@ -2349,6 +2349,23 @@ export class RoomThreeController {
   private mobileTier: MobileTier = "medium";
   private lowPixelScale = 0.85;
   private accentLights: THREE.PointLight[] = [];
+  private bookcaseLampLights: THREE.PointLight[] = [];
+  private posterSpotLights: Array<{
+    zone: "bedroom" | "corridor" | "cinema";
+    wall: RoomWallId;
+    light: THREE.PointLight;
+    baseIntensity: number;
+  }> = [];
+  private wallShelfLights: Array<{
+    zone: "bedroom" | "corridor" | "cinema";
+    wall: RoomWallId;
+    light: THREE.PointLight;
+    baseIntensity: number;
+  }> = [];
+  private peepholeHitMesh: THREE.Mesh | null = null;
+  private lastBedDoorOpenForLight = false;
+  private lastCinDoorOpenForLight = false;
+  private lastElevDoorOpenForLight = false;
   private fpsFrames = 0;
   private fpsElapsed = 0;
   private fpsGoodWindows = 0;
@@ -3082,8 +3099,9 @@ export class RoomThreeController {
     const barH = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.05, 0.05), this.woodMatH);
     barH.position.z = 0.04;
     winGroup.add(barH);
-    const moonLight = new THREE.PointLight(0x6c8cff, 0.65, 5.5, 1.6);
+    const moonLight = new THREE.PointLight(0x6c8cff, 0.65, 4.4, 1.6);
     moonLight.position.set(0, 0, 0.35);
+    moonLight.userData.baseIntensity = 0.65;
     moonLight.visible = !this.isMobile || this.mobileTier === "high";
     winGroup.add(moonLight);
     this.accentLights.push(moonLight);
@@ -3339,8 +3357,9 @@ export class RoomThreeController {
     );
     nsLampShade.position.set(0, 0.68, 0);
     nightstandGroup.add(nsLampShade);
-    const nsLight = new THREE.PointLight(0xffcf82, 0.75, 3.2, 1.6);
+    const nsLight = new THREE.PointLight(0xffcf82, 0.75, 3.0, 1.6);
     nsLight.position.set(0, 0.74, -0.1);
+    nsLight.userData.baseIntensity = 0.75;
     nsLight.visible = !this.isMobile || this.mobileTier === "high";
     nightstandGroup.add(nsLight);
     this.accentLights.push(nsLight);
@@ -3425,33 +3444,70 @@ export class RoomThreeController {
       });
     }
 
-    // PORTA 3D DO QUARTO (parede oposta às estantes, lado direito!)
+    // PORTA 3D DO QUARTO (totalmente vedada na espessura da parede entre Quarto Z=6.20 e Corredor Z=6.24!)
     const doorGroup = new THREE.Group();
-    doorGroup.position.set(2.55, FLOOR_Y, ROOM_FRONT_Z - 0.02);
+    doorGroup.position.set(DOOR_CENTER_X, FLOOR_Y, ROOM_FRONT_Z + 0.02);
     doorGroup.rotation.y = Math.PI;
 
-    const doorFrameW = 1.08;
+    const doorFrameW = 1.12;
     const doorFrameH = 2.26;
-    const doorW = 0.94;
-    const doorH = 2.16;
+    const doorW = 0.96;
+    const doorH = 2.175;
+    const frameDepth = 0.14; // cobre 100% do espaço entre ROOM_FRONT_Z (6.20) e CORRIDOR_NORTH_FACE_Z (6.24) sem frestas!
 
-    // Guarnição / batente de madeira escura
-    const frameTop = new THREE.Mesh(new THREE.BoxGeometry(doorFrameW, 0.08, 0.07), this.woodMatH);
-    frameTop.position.set(0, doorFrameH - 0.04, 0.02);
+    // Guarnição / batente completo de madeira escura (vedação lateral, superior e nas duas faces da parede)
+    const frameTop = new THREE.Mesh(
+      new THREE.BoxGeometry(doorFrameW, 0.11, frameDepth),
+      this.woodMatH,
+    );
+    frameTop.position.set(0, doorH + 0.035, 0);
     doorGroup.add(frameTop);
     for (const sx of [-1, 1]) {
-      const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.07, doorFrameH, 0.07), this.woodMatV);
-      jamb.position.set(sx * (doorFrameW / 2 - 0.035), doorFrameH / 2, 0.02);
+      const jamb = new THREE.Mesh(
+        new THREE.BoxGeometry(0.095, doorFrameH, frameDepth),
+        this.woodMatV,
+      );
+      jamb.position.set(sx * 0.495, doorFrameH / 2, 0);
       doorGroup.add(jamb);
+      // Rebaixo interno (batente de encosto da folha da porta pra vedar 100% qualquer fresta lateral!)
+      const stopStrip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.032, doorH + 0.02, 0.034),
+        this.woodMatV,
+      );
+      stopStrip.position.set(sx * 0.448, doorH / 2, -0.026);
+      doorGroup.add(stopStrip);
+      // Alizar externo (lado do corredor) e interno (lado do quarto) cobrindo o recorte da parede
+      for (const sz of [-0.048, 0.048]) {
+        const casing = new THREE.Mesh(
+          new THREE.BoxGeometry(0.085, doorFrameH + 0.03, 0.028),
+          this.woodMatV,
+        );
+        casing.position.set(sx * 0.525, doorFrameH / 2, sz);
+        doorGroup.add(casing);
+      }
+    }
+    const topStop = new THREE.Mesh(
+      new THREE.BoxGeometry(0.94, 0.032, 0.034),
+      this.woodMatH,
+    );
+    topStop.position.set(0, doorH - 0.008, -0.026);
+    doorGroup.add(topStop);
+    for (const sz of [-0.048, 0.048]) {
+      const topCasing = new THREE.Mesh(
+        new THREE.BoxGeometry(doorFrameW + 0.05, 0.09, 0.028),
+        this.woodMatH,
+      );
+      topCasing.position.set(0, doorH + 0.055, sz);
+      doorGroup.add(topCasing);
     }
 
-    // Porta articulada em dobradiça (abre suavemente pra revelar amigos entrando ou presentes atrás da porta!)
+    // Porta articulada em dobradiça (abre suavemente pra DENTRO do quarto, com Olho Mágico preso na própria folha!)
     this.doorPivot = new THREE.Group();
-    this.doorPivot.position.set(doorW / 2, 0, 0.015);
+    this.doorPivot.position.set(doorW / 2 - 0.01, 0, 0.025);
     doorGroup.add(this.doorPivot);
 
-    const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(doorW, doorH, 0.045), this.woodMatV);
-    doorLeaf.position.set(-doorW / 2, doorH / 2, 0);
+    const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(doorW, doorH, 0.052), this.woodMatV);
+    doorLeaf.position.set(-doorW / 2 + 0.01, doorH / 2, -0.022);
     doorLeaf.castShadow = true;
     doorLeaf.receiveShadow = true;
     doorLeaf.userData.roomWall = "door" satisfies RoomWallId;
@@ -3462,14 +3518,21 @@ export class RoomThreeController {
       roughness: 0.52,
       metalness: 0.05,
     });
-    const upperPanel = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.82, 0.016), panelMat);
-    upperPanel.position.set(-doorW / 2, 1.54, 0.027);
+    const upperPanel = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.82, 0.014), panelMat);
+    upperPanel.position.set(-doorW / 2 + 0.01, 1.54, 0.006);
     upperPanel.userData.roomWall = "door" satisfies RoomWallId;
     this.doorPivot.add(upperPanel);
-    const lowerPanel = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.72, 0.016), panelMat);
-    lowerPanel.position.set(-doorW / 2, 0.58, 0.027);
+    const lowerPanel = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.72, 0.014), panelMat);
+    lowerPanel.position.set(-doorW / 2 + 0.01, 0.58, 0.006);
     lowerPanel.userData.roomWall = "door" satisfies RoomWallId;
     this.doorPivot.add(lowerPanel);
+    // Molduras também na face voltada para o corredor (-Z)
+    const upperPanelOut = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.82, 0.014), panelMat);
+    upperPanelOut.position.set(-doorW / 2 + 0.01, 1.54, -0.05);
+    this.doorPivot.add(upperPanelOut);
+    const lowerPanelOut = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.72, 0.014), panelMat);
+    lowerPanelOut.position.set(-doorW / 2 + 0.01, 0.58, -0.05);
+    this.doorPivot.add(lowerPanelOut);
     // Insere a folha da porta no início de wallMeshes pra ter prioridade sobre a parede de trás!
     this.wallMeshes.unshift(
       { wall: "door", mesh: doorLeaf },
@@ -3477,25 +3540,57 @@ export class RoomThreeController {
       { wall: "door", mesh: lowerPanel },
     );
 
-    // Maçaneta metálica escovada + espelho da fechadura (presa na folha pra girar junto com a porta!)
+    // Maçaneta metálica escovada + espelho da fechadura nas DUAS faces (presa na folha pra girar junto com a porta!)
     const brassMat = new THREE.MeshStandardMaterial({
       color: 0xd9b15f,
       roughness: 0.25,
       metalness: 0.88,
     });
-    const lockPlate = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.17, 0.01), brassMat);
-    lockPlate.position.set(-doorW / 2 - 0.37, 1.02, 0.029);
-    this.doorPivot.add(lockPlate);
-    const handleStem = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.05, 12), brassMat);
-    handleStem.rotation.x = Math.PI / 2;
-    handleStem.position.set(-doorW / 2 - 0.37, 1.05, 0.053);
-    this.doorPivot.add(handleStem);
-    const handleBar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.02, 0.018), brassMat);
-    handleBar.position.set(-doorW / 2 - 0.32, 1.05, 0.075);
-    handleBar.userData.bedroomDoorHandle = true;
-    this.doorPivot.add(handleBar);
-    lockPlate.userData.bedroomDoorHandle = true;
-    handleStem.userData.bedroomDoorHandle = true;
+    for (const faceDir of [1, -1] as const) {
+      const faceZ = faceDir > 0 ? 0.008 : -0.052;
+      const lockPlate = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.17, 0.01), brassMat);
+      lockPlate.position.set(-doorW / 2 + 0.01 - 0.37, 1.02, faceZ);
+      lockPlate.userData.bedroomDoorHandle = true;
+      this.doorPivot.add(lockPlate);
+      const handleStem = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.05, 12), brassMat);
+      handleStem.rotation.x = Math.PI / 2;
+      handleStem.position.set(-doorW / 2 + 0.01 - 0.37, 1.05, faceZ + faceDir * 0.024);
+      handleStem.userData.bedroomDoorHandle = true;
+      this.doorPivot.add(handleStem);
+      const handleBar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.02, 0.018), brassMat);
+      handleBar.position.set(-doorW / 2 + 0.01 - 0.32, 1.05, faceZ + faceDir * 0.046);
+      handleBar.userData.bedroomDoorHandle = true;
+      this.doorPivot.add(handleBar);
+    }
+
+    // OLHO MÁGICO 3D EM LATÃO PRESO NA PRÓPRIA FOLHA DA PORTA (abre e fecha junto com a porta!)
+    const peepPivotGrp = new THREE.Group();
+    peepPivotGrp.position.set(-doorW / 2 + 0.01, 1.48, -0.056);
+    const peepLensMat = new THREE.MeshStandardMaterial({
+      color: 0x050811,
+      roughness: 0.06,
+      metalness: 0.92,
+    });
+    const peepRim = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.007, 10, 20), brassMat);
+    peepPivotGrp.add(peepRim);
+    const peepGlass = new THREE.Mesh(new THREE.SphereGeometry(0.02, 12, 10), peepLensMat);
+    peepGlass.scale.set(1, 1, 0.4);
+    peepPivotGrp.add(peepGlass);
+    // Ocular discreta do lado interno do quarto
+    const peepInnerCap = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.012, 14), brassMat);
+    peepInnerCap.rotation.x = Math.PI / 2;
+    peepInnerCap.position.set(0, 0, 0.066);
+    peepPivotGrp.add(peepInnerCap);
+    // Hitbox clicável do olho mágico (voltada para o corredor!)
+    const peepHitMat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.peepholeHitMesh = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.12), peepHitMat);
+    this.peepholeHitMesh.position.set(0, 0, -0.03);
+    peepPivotGrp.add(this.peepholeHitMesh);
+    this.doorPivot.add(peepPivotGrp);
 
     // Aviso luminoso na porta quando chegou um PRESENTE de amigo atrás da porta!
     const noticeCanvas = document.createElement("canvas");
@@ -3523,15 +3618,10 @@ export class RoomThreeController {
       new THREE.PlaneGeometry(0.76, 0.28),
       new THREE.MeshBasicMaterial({ map: noticeTex, transparent: true }),
     );
-    this.doorGiftNoticeMesh.position.set(-doorW / 2, 1.38, 0.044);
+    this.doorGiftNoticeMesh.position.set(-doorW / 2 + 0.01, 1.38, 0.024);
     this.doorGiftNoticeMesh.visible = false;
     this.doorGiftNoticeMesh.userData.doorGiftNotice = true;
     this.doorPivot.add(this.doorGiftNoticeMesh);
-
-    // Luz suave na entrada da porta (ilumina presentes atrás da porta e conecta com o Corredor + Sala de Cinema!)
-    const hallLight = new THREE.PointLight(0xffe4b5, 1.8, 4.4, 1.35);
-    hallLight.position.set(0, 1.95, -0.52);
-    doorGroup.add(hallLight);
 
     this.scene.add(doorGroup);
 
@@ -3985,16 +4075,18 @@ export class RoomThreeController {
           });
           return;
         }
-        const peepHits = this.raycaster.intersectObject(this.cinemaComplex.peepholeHitMesh, false);
-        if (peepHits.length > 0 && peepHits[0]!.distance < 3.5 && this.doorOpenAngle < 0.35) {
-          this.renderer.domElement.style.cursor = "pointer";
-          this.callbacks.onEditableHover?.({
-            kind: "door",
-            label: "👁️ Olho Mágico · Clique pra espiar dentro do quarto!",
-            screenX,
-            screenY,
-          });
-          return;
+        if (this.peepholeHitMesh && this.doorOpenAngle < 0.28) {
+          const peepHits = this.raycaster.intersectObject(this.peepholeHitMesh, false);
+          if (peepHits.length > 0 && peepHits[0]!.distance < 3.5) {
+            this.renderer.domElement.style.cursor = "pointer";
+            this.callbacks.onEditableHover?.({
+              kind: "door",
+              label: "👁️ Olho Mágico · Clique pra espiar dentro do quarto!",
+              screenX,
+              screenY,
+            });
+            return;
+          }
         }
         if (this.insideElevator) {
           const epHits = this.raycaster.intersectObject(this.cinemaComplex.elevatorPanelHitMesh, false);
@@ -4497,6 +4589,7 @@ export class RoomThreeController {
     this.bookcaseFrameMeshes = [];
     this.dragFrontPlanes = [];
     this.bookcaseTopMeshes = [];
+    this.bookcaseLampLights = [];
 
     const invisibleMat = new THREE.MeshBasicMaterial({ visible: false });
     this.bookcasesDisposables.push(invisibleMat);
@@ -4702,7 +4795,9 @@ export class RoomThreeController {
         if (!this.isMobile) {
           const lampLight = new THREE.PointLight(0xffd280, 0.75, 3.2, 1.6);
           lampLight.position.set(decorOffset, bookcaseH + 0.12, 0.14);
+          lampLight.userData.baseIntensity = 0.75;
           unit.add(lampLight);
+          this.bookcaseLampLights.push(lampLight);
         }
 
         const retroBox = new THREE.Mesh(retroGeo, retroMat);
@@ -4721,35 +4816,78 @@ export class RoomThreeController {
     this.rebuildShelfDividers();
   }
 
+  private getWallZone(wall: RoomWallId): "bedroom" | "corridor" | "cinema" {
+    if (
+      wall === "corridor-left" ||
+      wall === "corridor-right" ||
+      wall === "corridor-north" ||
+      wall === "corridor-south" ||
+      wall === "ceiling-corridor"
+    ) {
+      return "corridor";
+    }
+    if (
+      wall === "cinema-left" ||
+      wall === "cinema-right" ||
+      wall === "cinema-front" ||
+      wall === "cinema-back" ||
+      wall === "ceiling-cinema"
+    ) {
+      return "cinema";
+    }
+    return "bedroom";
+  }
+
   private applyLightingLevels() {
     const rt = Math.max(0, Math.min(1, this.roomBrightness / 100));
     const globalLt = Math.max(0, Math.min(1, this.ledBrightness / 100));
 
     const ambCol = new THREE.Color(this.roomLightColor || "#fff4e0");
+    const activeZone: "bedroom" | "corridor" | "cinema" = this.peepholeActive
+      ? "bedroom"
+      : this.currentZone;
+    const bedDoorOpen = this.doorOpenAngle > 0.04;
+    const cinDoorOpen = this.cinemaDoorOpen > 0.04;
+    const elevLightOn = this.elevatorDoorOpen > 0.04 || this.insideElevator;
 
     // Iluminação ambiente/direcional se adapta 100% à zona onde a câmera está!
     // Assim, zerar o Corredor deixa o Corredor ESCURO DE VERDADE, e zerar o Cinema deixa o Cinema ESCURO DE VERDADE!
     const activeZonePct =
-      this.peepholeActive || this.currentZone === "bedroom"
+      activeZone === "bedroom"
         ? this.roomBrightness
-        : this.currentZone === "corridor"
+        : activeZone === "corridor"
           ? this.corridorBrightness
           : this.cinemaBrightness;
     const zt = Math.max(0, Math.min(1, activeZonePct / 100));
 
     this.hemiLight.color.setHex(0xfff6ea);
-    this.hemiLight.intensity = 0.008 + zt * 0.28;
+    this.hemiLight.intensity = zt === 0 ? 0.004 : 0.012 + zt * 0.28;
     this.keyLight.color.setHex(0xfff4e0);
     this.keyLight.intensity = zt * 0.22;
     this.fillLight.color.setHex(0x99bbff);
     this.fillLight.intensity = zt * 0.1;
-    this.renderer.toneMappingExposure = 0.92 + zt * 0.18;
+    this.renderer.toneMappingExposure = 0.9 + zt * 0.2;
 
-    // Iluminação local EXCLUSIVA do Quarto (cortada quando no corredor/cinema pra NUNCA vazar luz no teto do corredor!)
-    const bedZoneMult = this.peepholeActive || this.currentZone === "bedroom" ? 1 : 0.02;
+    // Multiplicadores estritos por cômodo — ZERO vazamento de luz entre Quarto, Corredor e Cinema!
+    const bedZoneMult =
+      activeZone === "bedroom" ? 1 : activeZone === "corridor" && bedDoorOpen ? 0.85 : 0;
+    const corrZoneMult =
+      activeZone === "corridor"
+        ? 1
+        : (activeZone === "bedroom" && bedDoorOpen) || (activeZone === "cinema" && cinDoorOpen)
+          ? 0.55
+          : 0;
+    const cinZoneMult =
+      activeZone === "cinema" ? 1 : activeZone === "corridor" && cinDoorOpen ? 0.6 : 0;
+
+    // Quando você está no corredor com a porta do quarto aberta, encurta o alcance das luzes do quarto
+    // para que o interior do quarto apareça iluminado pelo vão da porta SEM vazar pro teto do corredor!
+    const inBed = activeZone === "bedroom";
+    this.ceilLight.distance = inBed ? 6.6 : 3.65;
     this.ceilLight.color.copy(ambCol);
     this.ceilLight.intensity = rt * 3.35 * bedZoneMult;
     if (this.bedroomFillLight) {
+      this.bedroomFillLight.distance = inBed ? 5.6 : 3.9;
       this.bedroomFillLight.color.copy(ambCol);
       this.bedroomFillLight.intensity = rt * 2.05 * bedZoneMult;
     }
@@ -4762,20 +4900,33 @@ export class RoomThreeController {
       this.lightSwitchLedMat.color.copy(rt > 0.01 ? ambCol : new THREE.Color(0xef4444));
     }
 
+    // Luz do monitor do PC, janela noturna, abajur e lâmpadas das estantes — isoladas 100% no quarto!
+    if (this.pcScreenLight) {
+      this.pcScreenLight.intensity = 1.35 * bedZoneMult;
+    }
+    for (const al of this.accentLights) {
+      const base = (al.userData.baseIntensity as number | undefined) ?? 0.7;
+      al.intensity = base * bedZoneMult;
+    }
+    for (const bl of this.bookcaseLampLights) {
+      const base = (bl.userData.baseIntensity as number | undefined) ?? 0.75;
+      bl.intensity = base * bedZoneMult;
+    }
+
     const baseScale = this.bookcases.length === 1 ? 0.68 : 0.92;
     if (this.ledBookcaseEntries.length > 0) {
       for (const entry of this.ledBookcaseEntries) {
         const bc = this.getBookcase(entry.bookcaseId);
         const bcLedOn = bc.ledOn ?? this.currentLedOn;
         const bcLt = Math.max(0, Math.min(1, (bc.ledBrightness ?? this.ledBrightness) / 100));
-        const intensity = bcLedOn ? baseScale * bcLt : 0;
+        const intensity = bcLedOn ? baseScale * bcLt * bedZoneMult : 0;
         for (const l of entry.lights) {
           l.intensity = intensity;
         }
       }
     } else {
       for (const light of this.ledLights) {
-        light.intensity = this.currentLedOn ? baseScale * globalLt : 0;
+        light.intensity = this.currentLedOn ? baseScale * globalLt * bedZoneMult : 0;
       }
     }
 
@@ -4785,18 +4936,48 @@ export class RoomThreeController {
       0,
       Math.min(1, (primaryBc?.ledBrightness ?? this.ledBrightness) / 100),
     );
-    const bedGlowMult = this.peepholeActive || this.currentZone === "bedroom" ? 1 : 0.02;
+    this.roomWallGlow.distance = inBed ? 7.6 : 4.5;
     this.roomWallGlow.intensity =
       (primaryLedOn
         ? (this.isMobile && this.mobileTier !== "high" ? 2.85 : 2.2) * primaryLt
-        : 0.12 * rt) * bedGlowMult;
+        : 0.12 * rt) * bedZoneMult;
+
+    // Luzes de pôsteres e prateleiras avulsas — NUNCA atravessam a parede divisória entre cômodos!
+    const getZoneMultForWall = (zone: "bedroom" | "corridor" | "cinema", wall: RoomWallId) => {
+      if (zone === "bedroom") {
+        if (activeZone !== "bedroom" && (wall === "front" || wall === "door")) return 0;
+        return bedZoneMult;
+      }
+      if (zone === "corridor") {
+        if (activeZone !== "corridor" && (wall === "corridor-north" || wall === "corridor-south")) {
+          return 0;
+        }
+        return corrZoneMult;
+      }
+      if (activeZone !== "cinema" && wall === "cinema-front") return 0;
+      return cinZoneMult;
+    };
+    for (const p of this.posterSpotLights) {
+      p.light.intensity = p.baseIntensity * getZoneMultForWall(p.zone, p.wall);
+    }
+    for (const s of this.wallShelfLights) {
+      s.light.intensity = s.baseIntensity * getZoneMultForWall(s.zone, s.wall);
+    }
+
+    this.cinemaComplex?.setZoneLightMultipliers(
+      corrZoneMult,
+      cinZoneMult,
+      elevLightOn && corrZoneMult > 0,
+    );
+
     if (this.isMobile) {
       const ledColorHex = primaryBc?.ledColor
         ? new THREE.Color(primaryBc.ledColor).getHex()
         : (ROOM_LEDS.find((l) => l.key === this.currentLedKey)?.hex ?? 0xffb627);
       const useEmissiveShelf = this.mobileTier !== "high";
       this.woodBackMat.emissive.setHex(primaryLedOn && useEmissiveShelf ? ledColorHex : 0x000000);
-      this.woodBackMat.emissiveIntensity = primaryLedOn && useEmissiveShelf ? 0.16 * primaryLt : 0;
+      this.woodBackMat.emissiveIntensity =
+        primaryLedOn && useEmissiveShelf ? 0.16 * primaryLt * bedZoneMult : 0;
     }
   }
 
@@ -5086,6 +5267,7 @@ export class RoomThreeController {
     this.postersDisposables = [];
     this.posterGroups.clear();
     this.posterResizeVisuals.clear();
+    this.posterSpotLights = [];
 
     for (const poster of this.activePosters) {
       const { w, h, doorFit } = getPosterDimensions(poster);
@@ -5324,9 +5506,15 @@ export class RoomThreeController {
         group.add(strip);
 
         if (!this.isMobile) {
-          const spotLight = new THREE.PointLight(lColor, 1.05, 3.2, 1.55);
-          spotLight.position.set(0, sz.h * 0.25, 0.38);
+          const spotLight = new THREE.PointLight(lColor, 0.72, 1.45, 2.0);
+          spotLight.position.set(0, sz.h * 0.25, 0.26);
           group.add(spotLight);
+          this.posterSpotLights.push({
+            zone: this.getWallZone(poster.wall),
+            wall: poster.wall,
+            light: spotLight,
+            baseIntensity: 0.72,
+          });
         }
 
         this.postersDisposables.push(haloGeo, haloMat, barGeo, barMat, stripGeo, stripMat);
@@ -5335,6 +5523,7 @@ export class RoomThreeController {
       this.postersGroup.add(group);
       this.posterGroups.set(poster.id, group);
     }
+    this.applyLightingLevels();
   }
 
   private rebuildActionFigures() {
@@ -6390,6 +6579,7 @@ export class RoomThreeController {
     this.wallShelvesDisposables = [];
     this.wallShelfSurfaceMeshes = [];
     this.wallShelfGroups.clear();
+    this.wallShelfLights = [];
 
     const bracketMat = new THREE.MeshStandardMaterial({
       color: 0x1b1e29,
@@ -6437,9 +6627,15 @@ export class RoomThreeController {
         this.wallShelvesDisposables.push(ledGeo, ledMat);
         grp.add(strip);
         if (!this.isMobile) {
-          const upLight = new THREE.PointLight(curLedColor, 0.55, 1.8, 1.6);
+          const upLight = new THREE.PointLight(curLedColor, 0.55, 1.45, 1.85);
           upLight.position.set(0, thick / 2 + 0.14, 0);
           grp.add(upLight);
+          this.wallShelfLights.push({
+            zone: this.getWallZone(sh.wall),
+            wall: sh.wall,
+            light: upLight,
+            baseIntensity: 0.55,
+          });
         }
       }
 
@@ -6448,6 +6644,7 @@ export class RoomThreeController {
     }
     this.rebuildShelfLabels();
     this.rebuildShelfDividers();
+    this.applyLightingLevels();
   }
 
   /** Mostra ou oculta o quadro fantasma verde flutuando na parede (ao escolher Quadro no menu circular). */
@@ -7153,12 +7350,57 @@ export class RoomThreeController {
     this.applyLightingLevels();
     window.setTimeout(() => {
       if (this.disposed) return;
+      this.playElevatorArrivalChime();
       this.elevatorDoorTargetOpen = true;
       this.elevatorDoorTimer = 8;
-    }, 350);
+    }, 420);
   }
 
-  /** Fecha as portas do elevador, faz a animação de viagem (vibração + andares) e chama onArrive! */
+  /** Campainha metálica clássica de elevador ("Ding-Dong!" em dois tons com harmônicos de sino!). */
+  private playElevatorArrivalChime(existingCtx?: AudioContext, startAt?: number) {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = existingCtx ?? new AudioCtx();
+      const t0 = startAt ?? ctx.currentTime + 0.02;
+
+      const strikeBell = (freq: number, at: number, vol: number, dur: number) => {
+        const partials: Array<[number, number]> = [
+          [1, vol],
+          [2.0, vol * 0.34],
+          [2.76, vol * 0.16],
+        ];
+        for (const [mult, amp] of partials) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(freq * mult, at);
+          gain.gain.setValueAtTime(0.0001, at);
+          gain.gain.linearRampToValueAtTime(amp, at + 0.008);
+          gain.gain.exponentialRampToValueAtTime(0.0001, at + dur / Math.sqrt(mult));
+          osc.connect(gain).connect(ctx.destination);
+          osc.start(at);
+          osc.stop(at + dur + 0.05);
+        }
+      };
+
+      // Clássico "Ding-Dong" de elevador (Si5 -> Sol#5 / Mi5)
+      strikeBell(987.77, t0, 0.095, 1.05);
+      strikeBell(783.99, t0 + 0.27, 0.088, 1.35);
+
+      if (!existingCtx) {
+        window.setTimeout(() => {
+          void ctx.close().catch(() => {});
+        }, 2000);
+      }
+    } catch {
+      // ignora se áudio bloqueado
+    }
+  }
+
+  /** Fecha as portas do elevador, toca musiquinha clássica de elevador (Bossa Nova), sobe os andares, toca o "Ding-Dong!" e chama onArrive! */
   public playElevatorRide(destLabel: string, onArrive: () => void) {
     if (this.elevatorRiding) return;
     this.elevatorRiding = true;
@@ -7169,50 +7411,111 @@ export class RoomThreeController {
     this.desiredYaw = -Math.PI / 2;
     this.desiredPitch = 0;
 
-    // Som suave de elevador em movimento + bip de chegada (Web Audio)
+    // Música típica de elevador (Bossa Nova suave em piano elétrico + baixo + motor discreto + campainha "Ding-Dong!")
     try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+
+        // 1) Motor suave do elevador (sobe e freia antes da chegada)
         const hum = ctx.createOscillator();
         const humGain = ctx.createGain();
         hum.type = "sine";
-        hum.frequency.setValueAtTime(68, ctx.currentTime);
-        hum.frequency.linearRampToValueAtTime(92, ctx.currentTime + 1.3);
-        humGain.gain.setValueAtTime(0.001, ctx.currentTime);
-        humGain.gain.linearRampToValueAtTime(0.045, ctx.currentTime + 0.3);
-        humGain.gain.linearRampToValueAtTime(0.001, ctx.currentTime + 1.5);
+        hum.frequency.setValueAtTime(56, now + 0.3);
+        hum.frequency.linearRampToValueAtTime(76, now + 1.2);
+        hum.frequency.setValueAtTime(76, now + 4.1);
+        hum.frequency.linearRampToValueAtTime(54, now + 4.75);
+        humGain.gain.setValueAtTime(0.0001, now);
+        humGain.gain.linearRampToValueAtTime(0.026, now + 0.7);
+        humGain.gain.setValueAtTime(0.026, now + 4.1);
+        humGain.gain.linearRampToValueAtTime(0.0001, now + 4.8);
         hum.connect(humGain).connect(ctx.destination);
-        hum.start();
-        hum.stop(ctx.currentTime + 1.55);
+        hum.start(now + 0.25);
+        hum.stop(now + 4.85);
 
-        const ding = ctx.createOscillator();
-        const dingGain = ctx.createGain();
-        ding.type = "triangle";
-        ding.frequency.setValueAtTime(880, ctx.currentTime + 1.55);
-        dingGain.gain.setValueAtTime(0.001, ctx.currentTime + 1.55);
-        dingGain.gain.exponentialRampToValueAtTime(0.08, ctx.currentTime + 1.58);
-        dingGain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 2.1);
-        ding.connect(dingGain).connect(ctx.destination);
-        ding.start(ctx.currentTime + 1.55);
-        ding.stop(ctx.currentTime + 2.15);
+        // 2) Musiquinha de elevador (Bossa Nova / Muzak suave em Rhodes + baixo!)
+        const musicBus = ctx.createGain();
+        const musicFilter = ctx.createBiquadFilter();
+        musicFilter.type = "lowpass";
+        musicFilter.frequency.setValueAtTime(1650, now);
+        musicBus.gain.setValueAtTime(0.0001, now);
+        musicBus.gain.linearRampToValueAtTime(0.85, now + 0.45);
+        musicBus.gain.setValueAtTime(0.85, now + 4.15);
+        musicBus.gain.linearRampToValueAtTime(0.0001, now + 4.75);
+        musicBus.connect(musicFilter).connect(ctx.destination);
+
+        const playRhodesNote = (freq: number, start: number, dur: number, vol: number) => {
+          const osc = ctx.createOscillator();
+          const osc2 = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = "triangle";
+          osc2.type = "sine";
+          osc.frequency.setValueAtTime(freq, start);
+          osc2.frequency.setValueAtTime(freq * 2, start);
+          g.gain.setValueAtTime(0.0001, start);
+          g.gain.linearRampToValueAtTime(vol, start + 0.015);
+          g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+          const g2 = ctx.createGain();
+          g2.gain.setValueAtTime(0.22, start);
+          osc.connect(g);
+          osc2.connect(g2).connect(g);
+          g.connect(musicBus);
+          osc.start(start);
+          osc2.start(start);
+          osc.stop(start + dur + 0.04);
+          osc2.stop(start + dur + 0.04);
+        };
+
+        // Progressão clássica de Bossa Nova de elevador: Fmaj7 -> G7 -> Em7 -> A7 -> Dm7 -> G13 -> Cmaj7
+        const beat = 0.28;
+        const chords: Array<{ t: number; bass: number; notes: number[]; melody?: number }> = [
+          { t: 0.35, bass: 174.61, notes: [349.23, 440.0, 523.25, 659.25], melody: 783.99 },
+          { t: 0.35 + beat * 1.5, bass: 174.61, notes: [349.23, 440.0, 523.25, 659.25], melody: 659.25 },
+          { t: 0.35 + beat * 3.0, bass: 196.0, notes: [392.0, 493.88, 587.33, 698.46], melody: 783.99 },
+          { t: 0.35 + beat * 4.5, bass: 196.0, notes: [392.0, 493.88, 587.33, 698.46], melody: 880.0 },
+          { t: 0.35 + beat * 6.0, bass: 164.81, notes: [329.63, 392.0, 493.88, 587.33], melody: 783.99 },
+          { t: 0.35 + beat * 7.5, bass: 164.81, notes: [329.63, 392.0, 493.88, 587.33], melody: 659.25 },
+          { t: 0.35 + beat * 9.0, bass: 146.83, notes: [293.66, 349.23, 440.0, 523.25], melody: 587.33 },
+          { t: 0.35 + beat * 10.5, bass: 196.0, notes: [349.23, 440.0, 493.88, 659.25], melody: 659.25 },
+          { t: 0.35 + beat * 12.0, bass: 130.81, notes: [261.63, 329.63, 392.0, 493.88], melody: 523.25 },
+          { t: 0.35 + beat * 13.5, bass: 130.81, notes: [329.63, 392.0, 493.88, 659.25], melody: 659.25 },
+        ];
+        for (const ch of chords) {
+          playRhodesNote(ch.bass, now + ch.t, beat * 1.4, 0.042);
+          for (const n of ch.notes) {
+            playRhodesNote(n, now + ch.t, beat * 1.25, 0.017);
+          }
+          if (ch.melody) {
+            playRhodesNote(ch.melody, now + ch.t + 0.06, beat * 1.15, 0.028);
+          }
+        }
+
+        // 3) Campainha clássica de elevador ("Ding-Dong!") na chegada!
+        this.playElevatorArrivalChime(ctx, now + 4.82);
+
+        window.setTimeout(() => {
+          void ctx.close().catch(() => {});
+        }, 6800);
       }
     } catch {
       // ignora se áudio bloqueado
     }
 
-    const steps = ["1 ▲", "2 ▲", "3 ▲", destLabel.slice(0, 8).toUpperCase()];
+    const steps = ["T ▲", "1 ▲", "2 ▲", "3 ▲", "4 ▲", "5 ▲", destLabel.slice(0, 8).toUpperCase()];
     steps.forEach((lbl, idx) => {
       window.setTimeout(() => {
         if (!this.disposed) this.cinemaComplex?.setElevatorDisplayText(lbl);
-      }, 320 + idx * 340);
+      }, 450 + idx * 660);
     });
 
     window.setTimeout(() => {
       if (this.disposed) return;
       this.elevatorRiding = false;
       onArrive();
-    }, 1750);
+    }, 5550);
   }
 
   /** Ativa ou sai do modo Olho Mágico (espia dentro do quarto com lente grande-angular limitada!). */
@@ -8348,11 +8651,13 @@ export class RoomThreeController {
           this.callbacks.onCorridorDoorbellClick?.();
           return;
         }
-        // Olho Mágico 3D na porta do quarto (espia dentro do quarto!)
-        const peepHits = this.raycaster.intersectObject(this.cinemaComplex.peepholeHitMesh, false);
-        if (peepHits.length > 0 && peepHits[0]!.distance < 3.5 && this.doorOpenAngle < 0.35) {
-          this.setPeepholeMode(true);
-          return;
+        // Olho Mágico 3D preso na folha da porta do quarto (espia dentro do quarto!)
+        if (this.peepholeHitMesh && this.doorOpenAngle < 0.28) {
+          const peepHits = this.raycaster.intersectObject(this.peepholeHitMesh, false);
+          if (peepHits.length > 0 && peepHits[0]!.distance < 3.5) {
+            this.setPeepholeMode(true);
+            return;
+          }
         }
         // Painel interno do elevador -> abre lista de amigos
         if (this.insideElevator) {
@@ -8410,10 +8715,14 @@ export class RoomThreeController {
       }
     }
 
-    // 0a-doorhandle. Maçaneta da porta do quarto abre a porta pro corredor/Cinema!
+    // 0a-doorhandle. Maçaneta da porta do quarto abre a porta pro corredor/Cinema (bloqueada se visitante no corredor sem autorização!)
     if (this.doorPivot) {
       const dhHits = this.raycaster.intersectObjects(this.doorPivot.children, true);
       if (dhHits[0]?.object.userData.bedroomDoorHandle) {
+        if (this.corridorVisitorLocked && !this.bedroomUnlockedByHost) {
+          this.callbacks.onCorridorDoorbellClick?.();
+          return;
+        }
         this.doorTargetOpen = !this.doorTargetOpen;
         this.doorAutoCloseTimer = this.doorTargetOpen ? 10 : 0;
         return;
@@ -10558,17 +10867,29 @@ export class RoomThreeController {
     this.cinemaDoorOpen += (targetCinOpen - this.cinemaDoorOpen) * (1 - Math.exp(-dt * 5.2));
     this.cinemaComplex?.setDoorOpenAmount(this.cinemaDoorOpen);
 
-    // Detecta mudança de cômodo (Quarto <-> Corredor <-> Sala de Cinema) e atualiza iluminação independente!
+    // Detecta mudança de cômodo (Quarto <-> Corredor <-> Sala de Cinema) ou abertura/fechamento de portas e atualiza iluminação isolada!
     const nextZone: "bedroom" | "corridor" | "cinema" =
       this.camPos.z >= CORRIDOR_END_Z
         ? "cinema"
         : this.camPos.z >= CORRIDOR_START_Z
           ? "corridor"
           : "bedroom";
-    if (nextZone !== this.currentZone) {
+    const nowBedOpen = this.doorOpenAngle > 0.04;
+    const nowCinOpen = this.cinemaDoorOpen > 0.04;
+    const nowElevOpen = this.elevatorDoorOpen > 0.04 || this.insideElevator;
+    if (
+      nextZone !== this.currentZone ||
+      nowBedOpen !== this.lastBedDoorOpenForLight ||
+      nowCinOpen !== this.lastCinDoorOpenForLight ||
+      nowElevOpen !== this.lastElevDoorOpenForLight
+    ) {
+      const zoneChanged = nextZone !== this.currentZone;
       this.currentZone = nextZone;
+      this.lastBedDoorOpenForLight = nowBedOpen;
+      this.lastCinDoorOpenForLight = nowCinOpen;
+      this.lastElevDoorOpenForLight = nowElevOpen;
       this.applyLightingLevels();
-      this.callbacks.onZoneChange?.(nextZone);
+      if (zoneChanged) this.callbacks.onZoneChange?.(nextZone);
     }
 
     // Animação de entrada do visitante vindo POR TRÁS DA PORTA (do corredor pra dentro do quarto!)

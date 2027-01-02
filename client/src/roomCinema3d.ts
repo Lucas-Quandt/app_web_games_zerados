@@ -45,7 +45,6 @@ export interface CinemaComplex3DHandle {
   elevatorHitMesh: THREE.Mesh;
   elevatorPanelHitMesh: THREE.Mesh;
   corridorDoorbellHitMesh: THREE.Mesh;
-  peepholeHitMesh: THREE.Mesh;
   seatHitMeshes: THREE.Mesh[];
   seats: Map<string, CinemaSeatSpec>;
   setDoorOpenAmount: (open01: number) => void;
@@ -54,6 +53,7 @@ export interface CinemaComplex3DHandle {
   setDimmed: (dimmed: boolean) => void;
   setCorridorLight: (brightnessPct: number, colorHex?: string) => void;
   setCinemaLight: (brightnessPct: number, colorHex?: string) => void;
+  setZoneLightMultipliers: (corridorMult: number, cinemaMult: number, elevatorLightOn: boolean) => void;
   setScreenVideoElement: (videoEl: HTMLVideoElement | null) => void;
   setScreenStandby: (title: string, subtitle: string) => void;
   dispose: () => void;
@@ -433,22 +433,6 @@ export function buildCinemaComplex3D(
   corridorDoorbellHitMesh.position.set(0, 0, 0.03);
   bellGrp.add(corridorDoorbellHitMesh);
 
-  // OLHO MÁGICO 3D EM LATÃO NO CENTRO DA PORTA DO QUARTO (lado do corredor!)
-  const peepGrp = new THREE.Group();
-  peepGrp.position.set(bedDoorX, floorY + 1.48, CORRIDOR_NORTH_FACE_Z + 0.022);
-  root.add(peepGrp);
-  const peepRingMat = new THREE.MeshStandardMaterial({ color: 0xe6bf68, roughness: 0.24, metalness: 0.88 });
-  const peepLensMat = new THREE.MeshStandardMaterial({ color: 0x050811, roughness: 0.05, metalness: 0.9 });
-  disposables.push(peepRingMat, peepLensMat);
-  const peepRim = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.024, 0.007, 10, 20)), peepRingMat);
-  peepGrp.add(peepRim);
-  const peepGlass = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.02, 12, 10)), peepLensMat);
-  peepGlass.scale.set(1, 1, 0.4);
-  peepGrp.add(peepGlass);
-  const peepholeHitMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.24, 0.12)), bellHitMat);
-  peepholeHitMesh.position.set(0, 0, 0.03);
-  peepGrp.add(peepholeHitMesh);
-
   // ELEVADOR 3D COMPLETO E ENTRÁVEL NO FINAL DO CORREDOR (portas deslizantes + cabine interna + painel de amigos!)
   const elevGrp = new THREE.Group();
   elevGrp.position.set(-roomHalfW, floorY, corridorMidZ);
@@ -530,7 +514,7 @@ export function buildCinemaComplex3D(
   cabCeilLightPanel.position.set(0, cabH - 0.015, -cabD / 2);
   elevGrp.add(cabCeilLightPanel);
 
-  const cabLight = new THREE.PointLight(0xfff1d6, 1.45, 4.2, 1.5);
+  const cabLight = new THREE.PointLight(0xfff1d6, 0, 2.35, 1.85);
   cabLight.position.set(0, cabH - 0.25, -cabD / 2);
   elevGrp.add(cabLight);
 
@@ -746,14 +730,14 @@ export function buildCinemaComplex3D(
   buildCinemaDoorLeaf(-1, cinemaDoorLeftPivot);
   buildCinemaDoorLeaf(1, cinemaDoorRightPivot);
 
-  // Luzes independentes do corredor (controladas apenas pelo interruptor do corredor!)
+  // Luzes independentes do corredor (distância contida pra NUNCA vazar pro quarto ou cinema!)
   const corridorLights: THREE.PointLight[] = [];
-  const corrLight1 = new THREE.PointLight(0xffcf88, 1.65, 9.5, 1.4);
+  const corrLight1 = new THREE.PointLight(0xffcf88, 1.65, 4.4, 1.65);
   corrLight1.position.set(1.6, floorY + 2.75, corridorMidZ);
   root.add(corrLight1);
   corridorLights.push(corrLight1);
   if (!isMobile) {
-    const corrLight2 = new THREE.PointLight(0xffcf88, 1.35, 9.0, 1.4);
+    const corrLight2 = new THREE.PointLight(0xffcf88, 1.35, 4.2, 1.65);
     corrLight2.position.set(-2.3, floorY + 2.75, corridorMidZ);
     root.add(corrLight2);
     corridorLights.push(corrLight2);
@@ -910,21 +894,21 @@ export function buildCinemaComplex3D(
   cinemaScreenMesh.userData.cinemaScreen = true;
   root.add(cinemaScreenMesh);
 
-  // Luz suave projetada pelo telão na plateia
-  const screenGlowLight = new THREE.PointLight(0x88b8ff, 1.35, 11, 1.5);
-  screenGlowLight.position.set(0, floorY + 2.1, CINEMA_SCREEN_Z - 1.5);
+  // Luz suave projetada pelo telão na plateia (distância contida pra nunca alcançar o corredor!)
+  const screenGlowLight = new THREE.PointLight(0x88b8ff, 1.25, 6.4, 1.6);
+  screenGlowLight.position.set(0, floorY + 2.1, CINEMA_SCREEN_Z - 1.4);
   root.add(screenGlowLight);
 
-  // Luzes de teto da sala (abaixam automaticamente quando um filme começa!)
+  // Luzes de teto da sala (abaixam automaticamente quando um filme começa — distância contida dentro do cinema!)
   const housePos = isMobile
-    ? [[0, 12.6]]
+    ? [[0, 13.0]]
     : [
-        [-2.2, 11.4],
-        [2.2, 11.4],
-        [0, 14.8],
+        [-2.2, 12.2],
+        [2.2, 12.2],
+        [0, 15.2],
       ];
   for (const [lx, lz] of housePos) {
-    const hl = new THREE.PointLight(0xffe1b5, isMobile ? 1.85 : 1.35, 11.5, 1.5);
+    const hl = new THREE.PointLight(0xffe1b5, isMobile ? 1.85 : 1.35, 6.0, 1.6);
     hl.position.set(lx!, floorY + cinemaH - 0.25, lz!);
     root.add(hl);
     houseLights.push(hl);
@@ -1033,18 +1017,34 @@ export function buildCinemaComplex3D(
   let cinemaDimmedState = false;
   let cinemaBasePct = 60;
   let cinemaColorHex = "#ffe1b5";
+  let corridorBasePct = 68;
+  let corridorColorHex = "#ffcf88";
+  let corridorZoneMult = 0;
+  let cinemaZoneMult = 0;
+  let elevatorCabLightOn = false;
+
+  const applyCorridorLightNow = () => {
+    const t = Math.max(0, Math.min(100, corridorBasePct)) / 100;
+    const col = new THREE.Color(corridorColorHex || "#ffcf88");
+    corridorLights.forEach((l, idx) => {
+      l.intensity = t * (idx === 0 ? 2.4 : 2.0) * corridorZoneMult;
+      l.color.copy(col);
+    });
+    cabLight.intensity = elevatorCabLightOn ? 1.35 : 0;
+  };
 
   const applyCinemaLightNow = () => {
     const t = Math.max(0, Math.min(100, cinemaBasePct)) / 100;
     const dimMult = cinemaDimmedState ? 0.22 : 1.0;
     const baseMax = isMobile ? 2.6 : 2.15;
-    const intensity = t * baseMax * dimMult;
+    const intensity = t * baseMax * dimMult * cinemaZoneMult;
     const col = new THREE.Color(cinemaColorHex || "#ffe1b5");
     for (const l of houseLights) {
       l.intensity = intensity;
       l.color.copy(col);
     }
-    screenGlowLight.intensity = cinemaDimmedState ? 1.85 : 1.25;
+    const screenGlow = activeVideoTex || cinemaDimmedState ? 0.65 + t * 0.85 : t * 0.95;
+    screenGlowLight.intensity = screenGlow * cinemaZoneMult;
   };
 
   return {
@@ -1063,7 +1063,6 @@ export function buildCinemaComplex3D(
     elevatorHitMesh,
     elevatorPanelHitMesh,
     corridorDoorbellHitMesh,
-    peepholeHitMesh,
     seatHitMeshes,
     seats,
     setDoorOpenAmount(open01: number) {
@@ -1087,16 +1086,20 @@ export function buildCinemaComplex3D(
       applyCinemaLightNow();
     },
     setCorridorLight(brightnessPct: number, colorHex?: string) {
-      const t = Math.max(0, Math.min(100, brightnessPct)) / 100;
-      const col = new THREE.Color(colorHex || "#ffcf88");
-      corridorLights.forEach((l, idx) => {
-        l.intensity = t * (idx === 0 ? 2.4 : 2.0);
-        l.color.copy(col);
-      });
+      corridorBasePct = brightnessPct;
+      if (colorHex) corridorColorHex = colorHex;
+      applyCorridorLightNow();
     },
     setCinemaLight(brightnessPct: number, colorHex?: string) {
       cinemaBasePct = brightnessPct;
       if (colorHex) cinemaColorHex = colorHex;
+      applyCinemaLightNow();
+    },
+    setZoneLightMultipliers(corrMult: number, cinMult: number, elevLightOn: boolean) {
+      corridorZoneMult = corrMult;
+      cinemaZoneMult = cinMult;
+      elevatorCabLightOn = elevLightOn;
+      applyCorridorLightNow();
       applyCinemaLightNow();
     },
     setScreenVideoElement(videoEl: HTMLVideoElement | null) {

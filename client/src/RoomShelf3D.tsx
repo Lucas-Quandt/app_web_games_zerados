@@ -376,9 +376,13 @@ export interface RoomShelf3DProps {
 export function RoomShelf3D(props: RoomShelf3DProps) {
   const [entered, setEntered] = useState(Boolean(props.autoEnter || props.arriveViaElevator));
   const [enterViaDoorway, setEnterViaDoorway] = useState(false);
+  const [enteredViaElevator, setEnteredViaElevator] = useState(Boolean(props.arriveViaElevator));
 
   useEffect(() => {
-    if (props.arriveViaElevator) setEntered(true);
+    if (props.arriveViaElevator) {
+      setEnteredViaElevator(true);
+      setEntered(true);
+    }
   }, [props.arriveViaElevator]);
 
   useEffect(() => {
@@ -403,9 +407,10 @@ export function RoomShelf3D(props: RoomShelf3DProps) {
         unopenedGiftsCount={
           (props.unopenedGifts?.length ?? 0) + (props.unclaimedClothingGifts?.length ?? 0)
         }
-        onEnterRoom={(viaDoorway) => {
+        onEnterRoom={(viaDoorway, viaElevator) => {
           if (props.readOnly && props.isFriend === false) return;
           setEnterViaDoorway(viaDoorway);
+          setEnteredViaElevator(Boolean(viaElevator));
           setEntered(true);
         }}
         onExitVisit={props.onExitVisit}
@@ -416,6 +421,7 @@ export function RoomShelf3D(props: RoomShelf3DProps) {
   return (
     <RoomShelf3DInner
       {...props}
+      arriveViaElevator={Boolean(props.arriveViaElevator || enteredViaElevator)}
       enterViaDoorway={enterViaDoorway}
       onLeaveDoor={() => setEntered(false)}
     />
@@ -2146,12 +2152,13 @@ function RoomShelf3DInner({
           const ownerPeer = roomOwnerUserId ? onlineUsersRef.current?.get(roomOwnerUserId) : undefined;
           const hostInside = corridorHostInsideRef.current || ownerPeer?.status === "in_own_room";
           if (!hostInside) {
-            controllerRef.current?.unlockVisitorBedroomDoor();
-            setRoomToast("🚪 O dono não está no quarto — porta aberta, pode entrar!");
+            setRoomToast(
+              "🔒 Seu amigo não está no quarto agora — a porta fica trancada, mas você pode espiar pelo Olho Mágico!",
+            );
             return;
           }
           mpRef.current?.ringDoorbell();
-          setRoomToast("🔔 Campainha tocada! Aguarde o dono abrir ou olhe pelo Olho Mágico da porta!");
+          setRoomToast("🔔 Campainha tocada! Aguarde o dono abrir ou espie pelo Olho Mágico da porta!");
         },
         onWallClick: ({ wall, u, y, screenX, screenY }) => {
           setHoverInfo(null);
@@ -3379,38 +3386,96 @@ function RoomShelf3DInner({
     controllerRef.current?.setMobileQualityMode(room.mobileQuality);
   }, [room.mobileQuality]);
 
-  // Acompanha entrada/saída de Tela Cheia nativa (NÃO sai do fullscreen ao abrir seletor de foto do PC!) + orientação mobile
+  // Acompanha entrada/saída de Tela Cheia nativa (NUNCA recolhe o quarto ao abrir seletor de foto do PC e volta ao fullscreen nativo assim que escolhe/cancela!) + orientação mobile
   useEffect(() => {
+    const isFileTrigger = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      if (target.tagName === "INPUT" && (target as HTMLInputElement).type === "file") return true;
+      const lbl = target.closest("label");
+      if (lbl && lbl.querySelector('input[type="file"]')) return true;
+      return false;
+    };
+
+    const armFilePickerGuard = () => {
+      if (document.fullscreenElement || wantNativeFullscreenRef.current) {
+        filePickerFullscreenGuardRef.current = true;
+        wantNativeFullscreenRef.current = true;
+      }
+    };
+
+    const tryRestoreNativeFullscreen = () => {
+      if (!wantNativeFullscreenRef.current || document.fullscreenElement) return;
+      const host = fullscreenHostRef?.current ?? viewportRef.current;
+      if (host?.requestFullscreen) {
+        host.requestFullscreen().catch(() => {});
+      }
+    };
+
+    // Intercepta qualquer input[type="file"].click() programático (ex: botões "Subir do PC/celular" no monitor, pôster, guarda-roupas, etc.)
+    const origInputClick = HTMLInputElement.prototype.click;
+    HTMLInputElement.prototype.click = function patchedInputClick(this: HTMLInputElement) {
+      if (this.type === "file") {
+        armFilePickerGuard();
+      }
+      return origInputClick.call(this);
+    };
+
+    const isFsExitBtn = (target: EventTarget | null): boolean =>
+      target instanceof HTMLElement && Boolean(target.closest('[data-fs-exit="true"]'));
+
+    const onCapturePointerDown = (ev: PointerEvent) => {
+      if (isFsExitBtn(ev.target)) return;
+      if (isFileTrigger(ev.target)) {
+        armFilePickerGuard();
+      } else if (wantNativeFullscreenRef.current && !document.fullscreenElement) {
+        tryRestoreNativeFullscreen();
+      }
+    };
     const onCaptureClick = (ev: MouseEvent) => {
+      if (isFsExitBtn(ev.target)) return;
+      if (isFileTrigger(ev.target)) {
+        armFilePickerGuard();
+      } else if (wantNativeFullscreenRef.current && !document.fullscreenElement) {
+        tryRestoreNativeFullscreen();
+      }
+    };
+    const onFilePickerDone = (ev: Event) => {
       const target = ev.target as HTMLElement | null;
       if (target && target.tagName === "INPUT" && (target as HTMLInputElement).type === "file") {
-        if (document.fullscreenElement || wantNativeFullscreenRef.current) {
-          filePickerFullscreenGuardRef.current = true;
-          wantNativeFullscreenRef.current = true;
+        if (wantNativeFullscreenRef.current) {
+          setIsFullscreen(true);
+          tryRestoreNativeFullscreen();
         }
-      } else if (wantNativeFullscreenRef.current && !document.fullscreenElement) {
-        // Assim que o usuário clica de volta após escolher a foto, reativa o fullscreen nativo suavemente!
-        const host = fullscreenHostRef?.current ?? viewportRef.current;
-        if (host?.requestFullscreen) {
-          host.requestFullscreen().catch(() => {});
-        }
+        window.setTimeout(() => {
+          if (document.hasFocus()) {
+            filePickerFullscreenGuardRef.current = false;
+          }
+        }, 1200);
       }
     };
     const onWindowFocus = () => {
       if (filePickerFullscreenGuardRef.current) {
+        if (wantNativeFullscreenRef.current) {
+          setIsFullscreen(true);
+          tryRestoreNativeFullscreen();
+        }
         window.setTimeout(() => {
-          filePickerFullscreenGuardRef.current = false;
-        }, 700);
+          if (document.hasFocus()) {
+            filePickerFullscreenGuardRef.current = false;
+          }
+        }, 1200);
       }
     };
     const onFsChange = () => {
       const active = Boolean(document.fullscreenElement);
       if (active) {
         wantNativeFullscreenRef.current = true;
+        filePickerFullscreenGuardRef.current = false;
         setIsFullscreen(true);
         setRotateHintDismissed(false);
-      } else if (filePickerFullscreenGuardRef.current) {
-        // O navegador saiu do fullscreen nativo só porque o Explorer de arquivos abriu: mantém tela cheia CSS ativa!
+      } else if (filePickerFullscreenGuardRef.current || !document.hasFocus()) {
+        // O navegador saiu do fullscreen nativo só porque a janela do Explorer/seletor de arquivos abriu:
+        // mantém o Quarto 3D em 100% tela cheia CSS sem voltar pro Dashboard!
         setIsFullscreen(true);
       } else {
         wantNativeFullscreenRef.current = false;
@@ -3427,14 +3492,21 @@ function RoomShelf3DInner({
       setIsTouchMobile(coarse || (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024));
       setIsPortrait(window.innerHeight > window.innerWidth);
     };
+    document.addEventListener("pointerdown", onCapturePointerDown, true);
     document.addEventListener("click", onCaptureClick, true);
+    document.addEventListener("change", onFilePickerDone, true);
+    document.addEventListener("cancel", onFilePickerDone, true);
     window.addEventListener("focus", onWindowFocus);
     document.addEventListener("fullscreenchange", onFsChange);
     window.addEventListener("keydown", onKeyEsc);
     window.addEventListener("resize", onViewportChange);
     window.addEventListener("orientationchange", onViewportChange);
     return () => {
+      HTMLInputElement.prototype.click = origInputClick;
+      document.removeEventListener("pointerdown", onCapturePointerDown, true);
       document.removeEventListener("click", onCaptureClick, true);
+      document.removeEventListener("change", onFilePickerDone, true);
+      document.removeEventListener("cancel", onFilePickerDone, true);
       window.removeEventListener("focus", onWindowFocus);
       document.removeEventListener("fullscreenchange", onFsChange);
       window.removeEventListener("keydown", onKeyEsc);
@@ -6177,7 +6249,7 @@ function RoomShelf3DInner({
         ref={viewportRef}
         className={`relative overflow-hidden bg-[#0c090a] shadow-2xl ${
           isFullscreen
-            ? "fixed inset-0 z-50 h-screen w-screen rounded-none border-0"
+            ? "fixed inset-0 z-[9999] h-screen w-screen rounded-none border-0"
             : "mt-3 h-[580px] rounded-3xl border border-white/12 sm:h-[650px]"
         }`}
       >
@@ -6704,6 +6776,7 @@ function RoomShelf3DInner({
                 )}
                 <button
                   type="button"
+                  data-fs-exit="true"
                   title={isFullscreen ? "Sair da tela cheia (Esc)" : "Expandir Quarto 3D em tela cheia"}
                   onClick={() => void handleToggleFullscreen()}
                   className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1.5 text-[11px] font-bold text-white ring-1 ring-white/20 backdrop-blur-sm hover:bg-black/90"
@@ -12258,11 +12331,14 @@ function RoomShelf3DInner({
 
                 {elevatorRidingLabel ? (
                   <div className="flex flex-col items-center justify-center gap-2 py-6">
-                    <div className="flex h-14 w-28 items-center justify-center rounded-xl border-2 border-slate-500 bg-black font-mono text-lg font-black tracking-widest text-amber-400 shadow-inner">
+                    <div className="flex h-14 w-32 items-center justify-center rounded-xl border-2 border-slate-500 bg-black font-mono text-lg font-black tracking-widest text-amber-400 shadow-inner">
                       <span className="animate-pulse">▲ {elevatorRidingLabel.slice(0, 7)}</span>
                     </div>
                     <p className="text-xs font-bold text-amber-200/90">
-                      Portas fechadas · Elevador em movimento...
+                      🎵 Subindo de elevador até o andar...
+                    </p>
+                    <p className="text-[10.5px] text-white/55">
+                      Portas fechadas · Aguarde o “Ding-Dong!” de chegada
                     </p>
                   </div>
                 ) : (
@@ -12353,19 +12429,19 @@ function RoomShelf3DInner({
           );
         })()}
 
-        {/* EFEITO VISUAL DO OLHO MÁGICO DA PORTA (lente circular + borda de latão + limite de ângulo!) */}
+        {/* EFEITO VISUAL DO OLHO MÁGICO DA PORTA (100% preto sólido fora do círculo amarelo + lente óptica interna!) */}
         {peepholeOpen && (
-          <div className="pointer-events-none absolute inset-0 z-45">
+          <div className="pointer-events-none absolute inset-0 z-45 overflow-hidden">
+            {/* Círculo amarelo do olho mágico com sombra externa gigante 100% preta sólida: nada fora do círculo aparece! */}
             <div
-              className="absolute inset-0"
+              className="absolute top-1/2 left-1/2 h-[min(78vmin,640px)] w-[min(78vmin,640px)] -translate-x-1/2 -translate-y-1/2 rounded-full border-[6px] border-amber-500/80"
               style={{
-                background:
-                  "radial-gradient(circle at center, transparent 32%, rgba(8,10,16,0.28) 42%, rgba(3,4,8,0.88) 52%, rgba(0,0,0,0.99) 62%)",
+                boxShadow:
+                  "0 0 0 200vmax #000000, inset 0 0 46px 10px rgba(0,0,0,0.88), inset 0 0 12px 2px rgba(245,158,11,0.22)",
               }}
             />
-            <div className="absolute top-1/2 left-1/2 h-[min(78vmin,640px)] w-[min(78vmin,640px)] -translate-x-1/2 -translate-y-1/2 rounded-full border-[6px] border-amber-600/55 shadow-[inset_0_0_60px_rgba(0,0,0,0.85),0_0_40px_rgba(0,0,0,0.95)]" />
 
-            <div className="pointer-events-auto absolute top-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/85 px-4 py-2 text-xs font-extrabold text-amber-200 shadow-2xl ring-1 ring-amber-400/45 backdrop-blur-md">
+            <div className="pointer-events-auto absolute top-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/90 px-4 py-2 text-xs font-extrabold text-amber-200 shadow-2xl ring-1 ring-amber-400/50">
               <Eye size={14} className="text-amber-300" />
               <span>Olho Mágico · Arraste pra olhar pro lado dentro do quarto</span>
             </div>

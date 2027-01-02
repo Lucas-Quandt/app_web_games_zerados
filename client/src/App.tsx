@@ -3810,11 +3810,10 @@ export function App({
                   : undefined
               }
               onVisitFriendRoom={(friendProf) => {
-                const peer = onlineUsers.get(friendProf.userId);
-                const isInsideOwn = peer?.status === "in_own_room";
-                setArriveViaElevator(false);
-                // Regra: se o amigo estiver dentro do quarto dele, abre a porta pra tocar a campainha; se não estiver, entra direto!
-                setAutoEnterRoom(!isInsideOwn);
+                // Sempre chega pelo ELEVADOR no corredor do amigo:
+                // se o amigo estiver dentro, toca a campainha; se NÃO estiver, a porta fica trancada e só pode olhar pelo Olho Mágico!
+                setArriveViaElevator(true);
+                setAutoEnterRoom(true);
                 setVisitingProfile(friendProf);
                 setTab("quarto");
               }}
