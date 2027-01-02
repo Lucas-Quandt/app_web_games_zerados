@@ -152,6 +152,8 @@ import {
   parseDeezerEmbedUrl,
   parseSpotifyEmbedUrl,
   parseYouTubeMusicEmbedUrl,
+  BED_BLANKET_STYLES,
+  CHAIR_COLOR_PRESETS,
   parseYouTubeVideoId,
   POSE_LABELS,
   POSTER_FRAME_STYLES,
@@ -166,6 +168,7 @@ import {
   STICKER_PRESETS,
   syncUnplacedCollectionToPcDesk,
   type ActionFigureItem,
+  type BedBlanketStyleKey,
   type BedsideMusicState,
   type BookcaseStyleKey,
   type BookcaseUnit,
@@ -291,7 +294,7 @@ const WALL_NAMES: Record<RoomWallId, string> = {
   "cinema-back": "Cinema · Parede do telão",
   "ceiling-room": "Teto do Quarto",
   "ceiling-corridor": "Teto do Corredor",
-  "ceiling-cinema": "Teto da Sala de Cinema",
+  "ceiling-cinema": "Teto do Quarto do Cinema",
 };
 
 type PosterAiStyle = "realista" | "desenho" | "original";
@@ -634,7 +637,23 @@ function RoomShelf3DInner({
   ): boolean => Boolean(fig && (fig.preset === "agumon" || fig.id === "fig-agumon-default"));
 
   function handleBuyShopItem(item: ShopItemKey) {
-    if (readOnly || isUnlimited) return;
+    if (readOnly) return;
+    const shopKindMap: Partial<Record<ShopItemKey, ShopFurnitureKind>> = {
+      furnitureSofa: "sofa-gamer",
+      furnitureFridge: "minifridge",
+      furniturePlant: "plant-monstera",
+      furnitureArcade: "arcade-mini",
+    };
+    const boughtKind = shopKindMap[item];
+    const alreadyUnlockedFurniture =
+      boughtKind && (isUnlimited || economySummary.unlockedShopFurniture.includes(boughtKind));
+    if (alreadyUnlockedFurniture && boughtKind) {
+      setGoalsModalOpen(false);
+      setPlacingShopFurniture({ kind: boughtKind, rotY: 0 });
+      setRoomToast("Clique em qualquer ponto do chão pra colocar o móvel! Use Q/E pra girar.");
+      return;
+    }
+    if (isUnlimited) return;
     const res = purchaseShopItem(normalizeRoomEconomy(roomRef.current.economy), item);
     if (!res.ok) {
       setRoomToast(res.reason);
@@ -654,18 +673,11 @@ function RoomShelf3DInner({
       pcYoutube: "📺 YouTube no Monitor do PC liberado pra sempre!",
       bedsideMusic: "📱 Celular 3D (Spotify, Deezer & YT Music) liberado pra sempre!",
       extraBookcase: "📚 +1 Estante Extra liberada pro quarto!",
-      furnitureSofa: "🛋️ Sofá Gamer 3D comprado! Clique no chão pra posicionar!",
-      furnitureFridge: "🧊 Frigobar LED 3D comprado! Clique no chão pra posicionar!",
-      furniturePlant: "🪴 Planta Monstera 3D comprada! Clique no chão pra posicionar!",
-      furnitureArcade: "🕹️ Fliperama Arcade 3D comprado! Clique no chão pra posicionar!",
+      furnitureSofa: "🛋️ Sofá Plataforma Fofinho comprado! Clique no chão pra posicionar!",
+      furnitureFridge: "🧊 Frigobar Grafite Inox comprado! Clique no chão pra posicionar!",
+      furniturePlant: "🪴 Planta Tropical 3D comprada! Clique no chão pra posicionar!",
+      furnitureArcade: "🕹️ Fliperama Arcade Clássico comprado! Clique no chão pra posicionar!",
     };
-    const shopKindMap: Partial<Record<ShopItemKey, ShopFurnitureKind>> = {
-      furnitureSofa: "sofa-gamer",
-      furnitureFridge: "minifridge",
-      furniturePlant: "plant-monstera",
-      furnitureArcade: "arcade-mini",
-    };
-    const boughtKind = shopKindMap[item];
     if (boughtKind) {
       setGoalsModalOpen(false);
       setPlacingShopFurniture({ kind: boughtKind, rotY: 0 });
@@ -895,6 +907,52 @@ function RoomShelf3DInner({
   const [windowPitchOffset, setWindowPitchOffset] = useState(0);
   const [windowResetSeq, setWindowResetSeq] = useState(0);
   const [windowUrlPaste, setWindowUrlPaste] = useState("");
+  const [bedBlanketOpen, setBedBlanketOpen] = useState(false);
+  const [bedBlanketQuery, setBedBlanketQuery] = useState("");
+  const [bedBlanketSearching, setBedBlanketSearching] = useState(false);
+  const [bedBlanketResults, setBedBlanketResults] = useState<Array<{ label: string; url: string }>>([]);
+  const bedBlanketFileRef = useRef<HTMLInputElement | null>(null);
+
+  async function handleSearchBedBlanketGoogle() {
+    const q = bedBlanketQuery.trim();
+    if (q.length < 2) return;
+    setBedBlanketSearching(true);
+    try {
+      const [g, a] = await Promise.all([
+        api.buscarImagensGoogle(`${q} estampa tecido wallpaper`, false).catch(() => ({ results: [] })),
+        searchPosterImagesMany(q, "wallpaper").catch(() => []),
+      ]);
+      const seen = new Set<string>();
+      const list: Array<{ label: string; url: string }> = [];
+      for (const it of [...g.results, ...a]) {
+        if (!it.url || seen.has(it.url)) continue;
+        seen.add(it.url);
+        list.push({ label: it.label || q, url: it.url });
+        if (list.length >= 16) break;
+      }
+      setBedBlanketResults(list);
+    } catch {
+      setRoomToast("Erro ao buscar estampas agora. Tente novamente!");
+    } finally {
+      setBedBlanketSearching(false);
+    }
+  }
+
+  async function handleBedBlanketPhotoUpload(file: File | null) {
+    if (!file) return;
+    try {
+      const res = await fileToArtJpeg(file, 1400);
+      setRoom((prev) => ({
+        ...prev,
+        bedBlanketStyle: "custom",
+        bedBlanketImageUrl: res.previewUrl,
+      }));
+      setBedBlanketOpen(false);
+      setRoomToast("🛏️ Foto aplicada no edredom fofinho da cama!");
+    } catch {
+      setRoomToast("Não consegui ler essa imagem pro edredom.");
+    }
+  }
 
   function stepGeoCoords(lat: number, lng: number, bearingDeg: number, meters: number): { lat: number; lng: number } {
     const rad = (bearingDeg * Math.PI) / 180;
@@ -2291,7 +2349,7 @@ function RoomShelf3DInner({
           setWindowMenuPos({ screenX, screenY });
         },
         onLockedCinemaDoorClick: () => {
-          setRoomToast("🔒 A Sala de Cinema está trancada para visitantes do corredor!");
+          setRoomToast("🔒 O Quarto do Cinema está trancado para visitantes do corredor!");
         },
         onCorridorDoorbellClick: () => {
           if (!readOnly) {
@@ -2461,7 +2519,7 @@ function RoomShelf3DInner({
         onZoneChange: (zone) => {
           setRoomZone(zone);
           if (zone === "cinema") {
-            setRoomToast("🎬 Bem-vindo à Sala de Cinema 3D! Clique em uma poltrona pra sentar ou no Telão!");
+            setRoomToast("🎬 Bem-vindo ao Quarto do Cinema! Clique no sofazão fofinho pra sentar ou no Telão!");
           }
         },
         onGuideBookClick: () => {
@@ -2574,6 +2632,13 @@ function RoomShelf3DInner({
             shelfStickers: prev.shelfStickers.map((s) =>
               s.id === stickerId ? { ...s, size } : s,
             ),
+          }));
+        },
+        onRugResize: ({ scaleX, scaleZ }) => {
+          setRoom((prev) => ({
+            ...prev,
+            rugScaleX: scaleX,
+            rugScaleZ: scaleZ,
           }));
         },
         onShopFurnitureClick: (itemId) => {
@@ -2754,6 +2819,22 @@ function RoomShelf3DInner({
       room.rugImageUrl ?? null,
     );
   }, [room.rugStyle, room.rugColor, room.rugImageUrl]);
+
+  useEffect(() => {
+    controllerRef.current?.setRugScale(room.rugScaleX ?? 1, room.rugScaleZ ?? 1);
+  }, [room.rugScaleX, room.rugScaleZ]);
+
+  useEffect(() => {
+    controllerRef.current?.setBedBlanketAppearance(
+      room.bedBlanketStyle ?? "navy-plush",
+      room.bedBlanketColor ?? "#1e294a",
+      room.bedBlanketImageUrl ?? null,
+    );
+  }, [room.bedBlanketStyle, room.bedBlanketColor, room.bedBlanketImageUrl]);
+
+  useEffect(() => {
+    controllerRef.current?.setChairColor(room.chairColor ?? "#22498a");
+  }, [room.chairColor]);
 
   // Sincroniza tela acesa do celular 3D em pé no criado-mudo (Spotify / Deezer)!
   useEffect(() => {
@@ -7185,7 +7266,7 @@ function RoomShelf3DInner({
             lightSwitchZone === "corridor"
               ? "Interruptor do Corredor"
               : lightSwitchZone === "cinema"
-                ? "Interruptor do Cinema"
+                ? "Interruptor do Quarto do Cinema"
                 : "Interruptor do Quarto";
           const curBright =
             lightSwitchZone === "corridor"
@@ -9321,7 +9402,7 @@ function RoomShelf3DInner({
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-base font-extrabold text-rose-300">
-                    <Film size={16} /> Telão da Sala de Cinema 3D
+                    <Film size={16} /> Telão do Quarto do Cinema
                   </h3>
                   <p className="text-[11px] text-white/65">
                     Assista filmes, animes e vídeos no telão gigante junto com seus amigos!
@@ -9905,11 +9986,43 @@ function RoomShelf3DInner({
               </p>
               <p className="text-[11px] text-white/65">
                 {furnitureDialog === "rug"
-                  ? "Mude o tapete de lugar, gire ou troque o desenho mantendo ele fofinho!"
+                  ? "Puxe o canto verde piscando pra esticar, mude de lugar ou troque o desenho!"
                   : furnitureDialog === "desk"
                     ? "Estique a largura da mesa do PC, mude de lugar ou gire livremente!"
-                    : "Mude de lugar pelo quarto ou gire livremente!"}
+                    : furnitureDialog === "bed"
+                      ? "Troque o desenho/cor do edredom fofinho, mude a cama de lugar ou gire!"
+                      : furnitureDialog === "chair"
+                        ? "Mude a cor da sua Cadeira Gamer, mova pelo quarto ou gire livremente!"
+                        : "Mude de lugar pelo quarto ou gire livremente!"}
               </p>
+              {furnitureDialog === "chair" && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-xl bg-white/8 px-2.5 py-2">
+                  <span className="mr-1 text-[10.5px] font-bold text-amber-200">Cor da cadeira:</span>
+                  {CHAIR_COLOR_PRESETS.map((cp) => (
+                    <button
+                      key={cp.hex}
+                      type="button"
+                      title={cp.label}
+                      onClick={() => setRoom((prev) => ({ ...prev, chairColor: cp.hex }))}
+                      className={`h-5 w-5 rounded-full border-2 transition hover:scale-110 ${
+                        (room.chairColor ?? "#22498a").toLowerCase() === cp.hex.toLowerCase()
+                          ? "border-white ring-2 ring-amber-300"
+                          : "border-white/30"
+                      }`}
+                      style={{ backgroundColor: cp.hex }}
+                    />
+                  ))}
+                  <label className="ml-1 inline-flex cursor-pointer items-center gap-1 rounded-lg bg-white/12 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-white/20">
+                    Livre
+                    <input
+                      type="color"
+                      value={room.chairColor ?? "#22498a"}
+                      onChange={(e) => setRoom((prev) => ({ ...prev, chairColor: e.target.value }))}
+                      className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                    />
+                  </label>
+                </div>
+              )}
               {furnitureDialog === "desk" && (
                 <div className="mt-2 flex items-center gap-2 rounded-xl bg-white/8 px-2.5 py-1.5">
                   <span className="shrink-0 text-[10.5px] font-bold text-amber-200">
@@ -9938,15 +10051,38 @@ function RoomShelf3DInner({
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               {furnitureDialog === "rug" && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFurnitureDialog(null);
+                      setRugStyleOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full bg-sky-400 px-3 py-1.5 text-[11px] font-extrabold text-[#0c1424]"
+                  >
+                    <Palette size={13} /> Mudar desenho / cor
+                  </button>
+                  {((room.rugScaleX ?? 1) !== 1 || (room.rugScaleZ ?? 1) !== 1) && (
+                    <button
+                      type="button"
+                      onClick={() => setRoom((prev) => ({ ...prev, rugScaleX: 1, rugScaleZ: 1 }))}
+                      className="rounded-full bg-emerald-500/20 px-2.5 py-1.5 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/30"
+                    >
+                      Tamanho normal
+                    </button>
+                  )}
+                </>
+              )}
+              {furnitureDialog === "bed" && (
                 <button
                   type="button"
                   onClick={() => {
                     setFurnitureDialog(null);
-                    setRugStyleOpen(true);
+                    setBedBlanketOpen(true);
                   }}
                   className="inline-flex items-center gap-1 rounded-full bg-sky-400 px-3 py-1.5 text-[11px] font-extrabold text-[#0c1424]"
                 >
-                  <Palette size={13} /> Mudar desenho / cor
+                  <Palette size={13} /> Mudar desenho do edredom
                 </button>
               )}
               <button
@@ -9984,6 +10120,152 @@ function RoomShelf3DInner({
               >
                 <X size={14} />
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* MODAL: EDITAR DESENHO / COR / FOTO DO EDREDOM FOFINHO DA CAMA */}
+        {!readOnly && bedBlanketOpen && (
+          <div
+            className="absolute inset-0 z-45 flex items-center justify-center bg-black/60 p-3 backdrop-blur-xs"
+            onClick={() => setBedBlanketOpen(false)}
+          >
+            <div
+              className="max-h-[88%] w-full max-w-md space-y-3 overflow-y-auto rounded-3xl border border-amber-300/35 bg-[#131526]/98 p-4 text-white shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                <div>
+                  <h3 className="font-[family-name:var(--font-display)] text-sm font-extrabold text-amber-300">
+                    🛏️ Edredom Fofinho da Cama
+                  </h3>
+                  <p className="text-[11px] text-white/65">
+                    Escolha uma estampa fofinha, cor lisa, imagem do Google ou foto do PC!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBedBlanketOpen(false)}
+                  className="rounded-full bg-white/10 p-1 text-white/75 hover:text-white"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {BED_BLANKET_STYLES.map((st) => {
+                  const active = (room.bedBlanketStyle ?? "navy-plush") === st.key;
+                  return (
+                    <button
+                      key={st.key}
+                      type="button"
+                      onClick={() => {
+                        setRoom((prev) => ({
+                          ...prev,
+                          bedBlanketStyle: st.key as BedBlanketStyleKey,
+                          bedBlanketImageUrl: null,
+                        }));
+                      }}
+                      className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
+                        active
+                          ? "border-amber-400 bg-amber-400/20 text-amber-200"
+                          : "border-white/12 bg-white/6 text-white/85 hover:bg-white/12"
+                      }`}
+                    >
+                      <span
+                        className="h-5 w-5 shrink-0 rounded-full border border-white/30"
+                        style={{ backgroundColor: st.preview }}
+                      />
+                      <span className="truncate">{st.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Cor lisa livre pro edredom */}
+              <div className="flex items-center justify-between rounded-xl bg-white/6 px-3 py-2">
+                <span className="text-xs font-bold text-white/80">Cor personalizada do edredom:</span>
+                <input
+                  type="color"
+                  value={room.bedBlanketColor ?? "#1e294a"}
+                  onChange={(e) => {
+                    const col = e.target.value;
+                    setRoom((prev) => ({
+                      ...prev,
+                      bedBlanketStyle: "solid-color",
+                      bedBlanketColor: col,
+                      bedBlanketImageUrl: null,
+                    }));
+                  }}
+                  className="h-7 w-10 cursor-pointer rounded border-0 bg-transparent"
+                />
+              </div>
+
+              {/* Buscar desenho no Google ou subir foto do PC */}
+              <div className="space-y-2 rounded-2xl bg-black/35 p-3 ring-1 ring-white/10">
+                <p className="text-[11px] font-bold text-sky-200">
+                  Colocar qualquer desenho / personagem / estampa no edredom:
+                </p>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={bedBlanketQuery}
+                    onChange={(e) => setBedBlanketQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void handleSearchBedBlanketGoogle();
+                    }}
+                    placeholder="Ex.: Pokemon, Naruto, Star Wars, floral..."
+                    className="min-w-0 flex-1 rounded-xl border border-white/15 bg-black/50 px-2.5 py-1.5 text-xs text-white outline-none focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={bedBlanketSearching}
+                    onClick={() => void handleSearchBedBlanketGoogle()}
+                    className="rounded-xl bg-sky-400 px-3 py-1.5 text-xs font-extrabold text-[#0b1326] disabled:opacity-55"
+                  >
+                    {bedBlanketSearching ? "..." : "Buscar"}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={bedBlanketFileRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => void handleBedBlanketPhotoUpload(e.target.files?.[0] ?? null)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => bedBlanketFileRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-white/12 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/20"
+                  >
+                    <ImagePlus size={13} /> Subir foto do PC/celular
+                  </button>
+                </div>
+
+                {bedBlanketResults.length > 0 && (
+                  <div className="grid max-h-40 grid-cols-3 gap-1.5 overflow-y-auto pt-1">
+                    {bedBlanketResults.map((r) => (
+                      <button
+                        key={r.url}
+                        type="button"
+                        onClick={() => {
+                          setRoom((prev) => ({
+                            ...prev,
+                            bedBlanketStyle: "custom",
+                            bedBlanketImageUrl: r.url,
+                          }));
+                          setRoomToast("🛏️ Desenho aplicado no edredom fofinho!");
+                        }}
+                        className="aspect-square overflow-hidden rounded-lg border border-white/15 bg-black/40 hover:border-amber-400"
+                      >
+                        <img src={r.url} alt={r.label} className="h-full w-full object-cover" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -10044,6 +10326,7 @@ function RoomShelf3DInner({
           !pendingNew &&
           !placingBookcase &&
           !placingFurniture &&
+          !peepholeOpen &&
           !furnitureDialog &&
           !pendingFigure &&
           !shelfDialog &&
@@ -10067,8 +10350,8 @@ function RoomShelf3DInner({
             </div>
           )}
 
-        {/* Tooltip flutuante seguindo o mouse ao mirar numa caixinha */}
-        {hoverInfo && !inspectingItem && !pendingNew && (
+        {/* Tooltip flutuante seguindo o mouse ao mirar numa caixinha (bloqueado no modo Olho Mágico!) */}
+        {hoverInfo && !inspectingItem && !pendingNew && !peepholeOpen && (
           <div
             className="pointer-events-none absolute z-30 flex items-center gap-1.5 rounded-full bg-[#120c09]/95 px-3 py-1 text-xs font-bold whitespace-nowrap text-white shadow-xl ring-1 ring-white/20"
             style={{
@@ -10700,6 +10983,7 @@ function RoomShelf3DInner({
           !shelfDialog &&
           !posterDialog &&
           !figureDialog &&
+          !peepholeOpen &&
           !furnitureDialog &&
           !pcDialogOpen &&
           !phoneDialogOpen &&

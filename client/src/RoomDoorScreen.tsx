@@ -290,7 +290,7 @@ export function RoomDoorScreen({
               <p className="max-w-sm text-xs text-white/60">
                 {unopenedGiftsCount > 0
                   ? "Você recebeu presente de amigo! Entre no seu Quarto 3D e olhe atrás da porta pra pegar!"
-                  : "Pegue o elevador pro seu andar — de lá você acessa seu Quarto 3D, Corredor, Sala de Cinema e visita amigos!"}
+                  : "Pegue o elevador pro seu andar — de lá você acessa seu Quarto 3D, Corredor, Quarto do Cinema e visita amigos!"}
               </p>
             </>
           ) : (

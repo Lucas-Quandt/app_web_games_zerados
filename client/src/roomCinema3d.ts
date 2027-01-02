@@ -1,8 +1,8 @@
-// Corredor 3D + Sala de Cinema 3D vizinha ao Quarto!
+// Corredor 3D + Quarto do Cinema 3D intimista vizinho ao Quarto!
 // - Sai pela porta do quarto (Z = 6.20) para um corredor estiloso (Z = 6.20..8.45)
-// - Porta dupla vizinha com letreiro neon "🎬 SALA DE CINEMA" abre para o cinema (Z = 8.45..18.40)
+// - Porta dupla vizinha com letreiro neon "🎬 QUARTO DO CINEMA" abre para um lounge intimista (Z = 8.45..14.35)
 // - Telão gigante (7.4m x 3.45m) com suporte a YouTube 3D sincronizado, MP4 e Transmissão de Tela (VideoTexture!)
-// - 18 poltronas vermelhas em 3 fileiras escalonadas onde você e seus amigos clicam para sentar!
+// - Um sofazão grande, arredondado e bem fofinho com 6 lugares pra você e seus amigos sentarem juntos!
 
 import * as THREE from "three";
 import type { RoomWallId } from "./roomShelfStore";
@@ -12,12 +12,12 @@ export const CORRIDOR_END_Z = 8.45;
 export const CORRIDOR_MID_Z = (CORRIDOR_START_Z + CORRIDOR_END_Z) / 2;
 export const CORRIDOR_NORTH_FACE_Z = CORRIDOR_START_Z + 0.04;
 export const CORRIDOR_SOUTH_FACE_Z = CORRIDOR_END_Z - 0.06;
-export const CINEMA_END_Z = 18.4;
+export const CINEMA_END_Z = 14.35;
 export const CINEMA_DOOR_X = 0.0;
 export const CINEMA_DOOR_HALF_W = 0.82;
 export const CINEMA_SCREEN_W = 7.4;
 export const CINEMA_SCREEN_H = 3.45;
-export const CINEMA_SCREEN_Z = 18.16;
+export const CINEMA_SCREEN_Z = 14.12;
 
 export interface CinemaSeatSpec {
   id: string;
@@ -110,7 +110,7 @@ function drawCinemaStandbyCanvas(
   ctx.fillStyle = "#fbbf24";
   ctx.font = "900 28px 'Segoe UI', system-ui, sans-serif";
   ctx.textAlign = "center";
-  ctx.fillText("🎬 SALA DE CINEMA 3D", 640, 195);
+  ctx.fillText("🎬 QUARTO DO CINEMA", 640, 195);
 
   ctx.fillStyle = "#ffffff";
   ctx.font = "900 54px 'Segoe UI', system-ui, sans-serif";
@@ -732,8 +732,8 @@ export function buildCinemaComplex3D(
   root.add(divTop);
   corridorWallMeshes.push({ wall: "corridor-south", mesh: divTop });
 
-  // Letreiro Neon "🎬 SALA DE CINEMA" no corredor em cima da porta dupla!
-  const cinemaSignTex = makeNeonSignTexture("🎬 SALA DE CINEMA", "#f43f5e", "#1a0914");
+  // Letreiro Neon "🎬 QUARTO DO CINEMA" no corredor em cima da porta dupla!
+  const cinemaSignTex = makeNeonSignTexture("🎬 QUARTO DO CINEMA", "#f43f5e", "#1a0914");
   const cinemaSignMat = new THREE.MeshBasicMaterial({ map: cinemaSignTex });
   disposables.push(cinemaSignTex, cinemaSignMat);
   const cinemaSign = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(1.75, 0.42)), cinemaSignMat);
@@ -822,7 +822,7 @@ export function buildCinemaComplex3D(
     0,
   );
 
-  /* ======================== 2. SALA DE CINEMA 3D (Z: 8.45 .. 18.40) ======================== */
+  /* ======================== 2. QUARTO DO CINEMA INTIMISTA (Z: 8.45 .. 14.35) ======================== */
   const cinFloor = new THREE.Mesh(
     trackGeo(new THREE.PlaneGeometry(roomW, cinemaLen)),
     cinemaFloorMat,
@@ -842,7 +842,7 @@ export function buildCinemaComplex3D(
   root.add(cinCeil);
   corridorWallMeshes.push({ wall: "ceiling-cinema", mesh: cinCeil });
 
-  // Paredes laterais, fundo e parede frontal interna do cinema (todas editáveis!)
+  // Paredes limpas e intimistas do Quarto do Cinema (sem painéis/arandelas de teatro — todas editáveis!)
   for (const sx of [-1, 1]) {
     const cWallId: RoomWallId = sx < 0 ? "cinema-left" : "cinema-right";
     const sw = new THREE.Mesh(
@@ -855,25 +855,13 @@ export function buildCinemaComplex3D(
     root.add(sw);
     corridorWallMeshes.push({ wall: cWallId, mesh: sw });
 
-    // Painéis acústicos + arandelas douradas verticais ao longo das paredes do cinema
-    for (let z = 10.2; z <= 16.8; z += 2.2) {
-      const panel = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(0.06, 2.35, 1.15)),
-        velvetDarkMat,
-      );
-      panel.position.set(sx * (roomHalfW - 0.04), floorY + 1.65, z);
-      root.add(panel);
-
-      const sconce = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(0.05, 0.34, 0.09)),
-        aisleLedMat,
-      );
-      sconce.position.set(sx * (roomHalfW - 0.06), floorY + 2.15, z + 0.78);
-      root.add(sconce);
-    }
+    // Rodapé de madeira acolhedor nas laterais
+    const bb = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.04, 0.14, cinemaLen)), woodMatH);
+    bb.position.set(sx * (roomHalfW - 0.02), floorY + 0.07, cinemaMidZ);
+    root.add(bb);
   }
 
-  // Face interna da parede da entrada do cinema (editável como "cinema-front"!)
+  // Face interna da parede da entrada do Quarto do Cinema (editável como "cinema-front"!)
   const cinFrontL = new THREE.Mesh(
     trackGeo(new THREE.PlaneGeometry(leftSecW, cinemaH)),
     cinemaWallMat,
@@ -902,37 +890,21 @@ export function buildCinemaComplex3D(
   root.add(backWall);
   corridorWallMeshes.push({ wall: "cinema-back", mesh: backWall });
 
-  // Palco abaixo do telão + caixas de som gigantes de cinema
-  const stage = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(roomW - 0.4, 0.24, 1.5)),
-    stageMat,
+  // Rack baixo aconchegante de madeira escura abaixo do telão (estilo home-theater intimista!)
+  const mediaRack = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(6.4, 0.24, 0.56)),
+    woodMatH,
   );
-  stage.position.set(0, floorY + 0.12, CINEMA_END_Z - 0.75);
-  stage.receiveShadow = true;
-  root.add(stage);
+  mediaRack.position.set(0, floorY + 0.14, CINEMA_END_Z - 0.34);
+  mediaRack.receiveShadow = true;
+  root.add(mediaRack);
 
-  for (const sx of [-1, 1]) {
-    const spk = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.55, 1.15, 0.42)), darkMetalMat);
-    spk.position.set(sx * 4.45, floorY + 0.82, CINEMA_END_Z - 0.55);
-    root.add(spk);
-
-    // Cortinas de veludo vermelho emoldurando o telão
-    for (let fold = 0; fold < 4; fold++) {
-      const curtain = new THREE.Mesh(
-        trackGeo(new THREE.CylinderGeometry(0.18, 0.21, cinemaH - 0.15, 12)),
-        velvetRedMat,
-      );
-      curtain.position.set(sx * (3.95 + fold * 0.36), floorY + cinemaH / 2, CINEMA_SCREEN_Z + 0.04);
-      root.add(curtain);
-    }
-  }
-
-  // TELÃO GIGANTE DO CINEMA (7.4m x 3.45m, voltado para -Z!)
+  // TELÃO GIGANTE (mesmo tamanho 7.4m x 3.45m, voltado para -Z!)
   const screenFrame = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(CINEMA_SCREEN_W + 0.28, CINEMA_SCREEN_H + 0.26, 0.12)),
+    trackGeo(new THREE.BoxGeometry(CINEMA_SCREEN_W + 0.22, CINEMA_SCREEN_H + 0.2, 0.1)),
     darkMetalMat,
   );
-  screenFrame.position.set(0, floorY + 1.98, CINEMA_SCREEN_Z + 0.07);
+  screenFrame.position.set(0, floorY + 2.02, CINEMA_SCREEN_Z + 0.06);
   screenFrame.userData.cinemaScreen = true;
   root.add(screenFrame);
 
@@ -940,7 +912,7 @@ export function buildCinemaComplex3D(
   drawCinemaStandbyCanvas(
     standbyCanvas,
     "Pronto pra sessão!",
-    "Sente em qualquer poltrona vermelha e dê o play com seus amigos",
+    "Sente no sofazão fofinho e dê o play com seus amigos",
   );
   const standbyTex = new THREE.CanvasTexture(standbyCanvas);
   standbyTex.colorSpace = THREE.SRGBColorSpace;
@@ -960,129 +932,150 @@ export function buildCinemaComplex3D(
     trackGeo(new THREE.PlaneGeometry(CINEMA_SCREEN_W, CINEMA_SCREEN_H)),
     screenMat,
   );
-  cinemaScreenMesh.rotation.y = Math.PI; // voltado para -Z (plateia!)
-  cinemaScreenMesh.position.set(0, floorY + 1.98, CINEMA_SCREEN_Z);
+  cinemaScreenMesh.rotation.y = Math.PI; // voltado para -Z (sofá!)
+  cinemaScreenMesh.position.set(0, floorY + 2.02, CINEMA_SCREEN_Z);
   cinemaScreenMesh.userData.cinemaScreen = true;
   root.add(cinemaScreenMesh);
 
-  // Luz suave projetada pelo telão na plateia (distância contida pra nunca alcançar o corredor!)
-  const screenGlowLight = new THREE.PointLight(0x88b8ff, 1.25, 6.4, 1.6);
-  screenGlowLight.position.set(0, floorY + 2.1, CINEMA_SCREEN_Z - 1.4);
+  // Luz suave projetada pelo telão no sofazão (distância contida dentro do Quarto do Cinema!)
+  const screenGlowLight = new THREE.PointLight(0x88b8ff, 1.15, 5.2, 1.65);
+  screenGlowLight.position.set(0, floorY + 2.05, CINEMA_SCREEN_Z - 1.1);
   root.add(screenGlowLight);
 
-  // Luzes de teto da sala (abaixam automaticamente quando um filme começa — distância contida dentro do cinema!)
+  // Luzes de teto intimistas do Quarto do Cinema (distância contida pra nunca vazar pro corredor!)
   const housePos = isMobile
-    ? [[0, 13.0]]
+    ? [[0, 11.4]]
     : [
-        [-2.2, 12.2],
-        [2.2, 12.2],
-        [0, 15.2],
+        [-1.9, 11.4],
+        [1.9, 11.4],
       ];
   for (const [lx, lz] of housePos) {
-    const hl = new THREE.PointLight(0xffe1b5, isMobile ? 1.85 : 1.35, 6.0, 1.6);
+    const hl = new THREE.PointLight(0xffe1b5, isMobile ? 1.85 : 1.45, 4.8, 1.65);
     hl.position.set(lx!, floorY + cinemaH - 0.25, lz!);
     root.add(hl);
     houseLights.push(hl);
   }
 
-  /* ======================== 3. 3 FILEIRAS ESCALONADAS + 18 POLTRONAS VERMELHAS ======================== */
-  const rowConfigs: Array<{ rowName: string; z: number; riserH: number }> = [
-    { rowName: "A", z: 13.6, riserH: 0.0 },
-    { rowName: "B", z: 11.85, riserH: 0.26 },
-    { rowName: "C", z: 10.1, riserH: 0.52 },
-  ];
-  const seatXs = [-3.0, -1.8, -0.6, 0.6, 1.8, 3.0];
-
-  const seatBaseGeo = trackGeo(new THREE.BoxGeometry(0.62, 0.14, 0.54));
-  const seatBackGeo = trackGeo(new THREE.BoxGeometry(0.62, 0.74, 0.13));
-  const headrestGeo = trackGeo(new THREE.BoxGeometry(0.54, 0.18, 0.16));
-  const armGeo = trackGeo(new THREE.BoxGeometry(0.1, 0.32, 0.56));
-  const legGeo = trackGeo(new THREE.BoxGeometry(0.46, 0.24, 0.38));
-
-  for (const rc of rowConfigs) {
-    if (rc.riserH > 0.01) {
-      const riser = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(8.2, rc.riserH, 1.65)),
-        stageMat,
-      );
-      riser.position.set(0, floorY + rc.riserH / 2, rc.z);
-      riser.receiveShadow = true;
-      root.add(riser);
-
-      // Fita LED de degrau nas laterais da fileira (igual cinema real!)
-      for (const sx of [-1, 1]) {
-        const strip = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(0.06, 0.025, 1.6)),
-          aisleLedMat,
-        );
-        strip.position.set(sx * 4.08, floorY + rc.riserH + 0.012, rc.z);
-        root.add(strip);
-      }
+  /* ======================== 3. SOFAZÃO GRANDE FOFINHO E ARREDONDADO (6 LUGARES!) ======================== */
+  const makePlushGeo = (w: number, h: number, d: number, puff = 0.28): THREE.BufferGeometry => {
+    const g = new THREE.BoxGeometry(w, h, d, 16, 8, 12);
+    const p = g.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i);
+      const y = p.getY(i);
+      const z = p.getZ(i);
+      const nx = x / (w / 2);
+      const ny = y / (h / 2);
+      const nz = z / (d / 2);
+      const crown = Math.cos(nx * Math.PI * 0.45) * Math.cos(nz * Math.PI * 0.45);
+      const round = 1 - Math.pow(Math.min(1, nx * nx + nz * nz), 2.2) * 0.14;
+      const taper = 1 - Math.pow(Math.abs(ny), 2.4) * 0.1;
+      p.setXYZ(i, x * round * taper, y * (0.82 + crown * puff), z * round * taper);
     }
+    g.computeVertexNormals();
+    return trackGeo(g);
+  };
 
-    const baseFloorY = floorY + rc.riserH;
-    seatXs.forEach((sx, idx) => {
-      const seatId = `${rc.rowName}${idx + 1}`;
-      const seatGrp = new THREE.Group();
-      seatGrp.position.set(sx, baseFloorY, rc.z);
-      root.add(seatGrp);
+  // Tapete macio acolhedor sob o sofazão
+  const loungeRugMat = new THREE.MeshStandardMaterial({ color: 0x262234, roughness: 0.96 });
+  disposables.push(loungeRugMat);
+  const loungeRug = new THREE.Mesh(makePlushGeo(6.4, 0.035, 3.1, 0.12), loungeRugMat);
+  loungeRug.position.set(0, floorY + 0.018, 11.15);
+  loungeRug.receiveShadow = true;
+  root.add(loungeRug);
 
-      // Base metálica
-      const leg = new THREE.Mesh(legGeo, darkMetalMat);
-      leg.position.set(0, 0.12, 0);
-      seatGrp.add(leg);
+  const sofaZ = 10.45;
+  const sofaMainMat = new THREE.MeshStandardMaterial({ color: 0x474f63, roughness: 0.94, metalness: 0.0 });
+  const sofaCushionMat = new THREE.MeshStandardMaterial({ color: 0x58627a, roughness: 0.94, metalness: 0.0 });
+  const sofaBaseWoodMat = new THREE.MeshStandardMaterial({ color: 0x261912, roughness: 0.55 });
+  disposables.push(sofaMainMat, sofaCushionMat, sofaBaseWoodMat);
 
-      // Assento vermelho acolchoado
-      const cushion = new THREE.Mesh(seatBaseGeo, velvetRedMat);
-      cushion.position.set(0, 0.28, 0.04);
-      cushion.castShadow = !isMobile;
-      cushion.receiveShadow = true;
-      cushion.userData.cinemaSeatId = seatId;
-      seatGrp.add(cushion);
+  const sofaGroup = new THREE.Group();
+  sofaGroup.position.set(0, floorY, sofaZ);
+  root.add(sofaGroup);
 
-      // Encosto alto reclinado levemente pra trás (-Z) — jogador olha pra +Z (telão!)
-      const backrest = new THREE.Mesh(seatBackGeo, velvetRedMat);
-      backrest.position.set(0, 0.66, -0.2);
-      backrest.rotation.x = -0.14;
-      backrest.castShadow = !isMobile;
-      backrest.userData.cinemaSeatId = seatId;
-      seatGrp.add(backrest);
+  // Base arredondada de madeira escura + estrutura fofinha inferior
+  const sofaDeck = new THREE.Mesh(makePlushGeo(5.6, 0.22, 1.38, 0.16), sofaBaseWoodMat);
+  sofaDeck.position.set(0, 0.13, 0);
+  sofaDeck.receiveShadow = true;
+  sofaGroup.add(sofaDeck);
 
-      const headrest = new THREE.Mesh(headrestGeo, velvetDarkMat);
-      headrest.position.set(0, 0.98, -0.23);
-      headrest.rotation.x = -0.14;
-      headrest.userData.cinemaSeatId = seatId;
-      seatGrp.add(headrest);
-
-      // Braços laterais + porta-copos
-      for (const armX of [-0.34, 0.34]) {
-        const arm = new THREE.Mesh(armGeo, darkMetalMat);
-        arm.position.set(armX, 0.42, 0.02);
-        arm.userData.cinemaSeatId = seatId;
-        seatGrp.add(arm);
-      }
-
-      // Hitbox confortável pra clicar na poltrona
-      const hitMesh = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(0.76, 1.05, 0.72)),
-        new THREE.MeshBasicMaterial({ visible: false }),
-      );
-      hitMesh.position.set(0, 0.55, 0);
-      hitMesh.userData.cinemaSeatId = seatId;
-      seatGrp.add(hitMesh);
-      seatHitMeshes.push(hitMesh);
-
-      seats.set(seatId, {
-        id: seatId,
-        label: `Poltrona ${seatId}`,
-        x: sx,
-        floorY: baseFloorY,
-        eyeY: baseFloorY + 1.18,
-        z: rc.z + 0.06,
-        yaw: Math.PI, // olhando direto pro Telão (+Z)!
-      });
-    });
+  // 4 almofadões gigantes e bem fofinhos de assento (lado a lado, nada quadrados!)
+  const seatCushionGeo = makePlushGeo(1.26, 0.28, 1.2, 0.34);
+  for (let i = 0; i < 4; i++) {
+    const cx = -1.89 + i * 1.26;
+    const sc = new THREE.Mesh(seatCushionGeo, sofaCushionMat);
+    sc.position.set(cx, 0.34, 0.08);
+    sc.castShadow = !isMobile;
+    sc.receiveShadow = true;
+    sofaGroup.add(sc);
   }
+
+  // Encosto principal fofinho arredondado + 4 almofadões grandes nas costas!
+  const sofaBackFrame = new THREE.Mesh(makePlushGeo(5.55, 0.68, 0.34, 0.24), sofaMainMat);
+  sofaBackFrame.position.set(0, 0.58, -0.52);
+  sofaBackFrame.castShadow = !isMobile;
+  sofaGroup.add(sofaBackFrame);
+
+  const backCushionGeo = makePlushGeo(1.24, 0.56, 0.28, 0.38);
+  for (let i = 0; i < 4; i++) {
+    const cx = -1.89 + i * 1.26;
+    const bc = new THREE.Mesh(backCushionGeo, sofaCushionMat);
+    bc.position.set(cx, 0.68, -0.34);
+    bc.rotation.x = -0.14;
+    bc.castShadow = !isMobile;
+    bc.receiveShadow = true;
+    sofaGroup.add(bc);
+  }
+
+  // 2 braços largos, gordinhos e arredondados nas pontas do sofazão (estilo cloud sofa!)
+  const armPuffGeo = makePlushGeo(0.42, 0.54, 1.34, 0.32);
+  for (const sx of [-1, 1]) {
+    const arm = new THREE.Mesh(armPuffGeo, sofaMainMat);
+    arm.position.set(sx * 2.66, 0.44, 0.0);
+    arm.castShadow = !isMobile;
+    arm.receiveShadow = true;
+    sofaGroup.add(arm);
+  }
+
+  // 6 almofadinhas coloridas fofinhas jogadas no sofazão (dá clima super caseiro e acolhedor!)
+  const pillowColors = [0x38bdf8, 0xfbbf24, 0xf472b6, 0xa78bfa, 0x34d399, 0xfb923c];
+  const throwGeo = makePlushGeo(0.42, 0.38, 0.16, 0.42);
+  pillowColors.forEach((colHex, idx) => {
+    const pMat = new THREE.MeshStandardMaterial({ color: colHex, roughness: 0.92 });
+    disposables.push(pMat);
+    const pil = new THREE.Mesh(throwGeo, pMat);
+    const px = -2.2 + idx * 0.88;
+    pil.position.set(px, 0.64, -0.14 + (idx % 2) * 0.05);
+    pil.rotation.set(-0.26, (idx % 2 === 0 ? 1 : -1) * 0.2, (idx % 2 === 0 ? 1 : -1) * 0.1);
+    pil.castShadow = !isMobile;
+    sofaGroup.add(pil);
+  });
+
+  // 6 lugares clicáveis ao longo do sofazão grande pra sentar lado a lado com os amigos!
+  const sofaSeatXs = [-2.05, -1.23, -0.41, 0.41, 1.23, 2.05];
+  const seatHitGeo = trackGeo(new THREE.BoxGeometry(0.82, 0.95, 1.25));
+  const seatHitMat = new THREE.MeshBasicMaterial({ visible: false });
+  disposables.push(seatHitMat);
+
+  sofaSeatXs.forEach((sx, idx) => {
+    const seatId = `Sofa${idx + 1}`;
+    const hitMesh = new THREE.Mesh(seatHitGeo, seatHitMat);
+    hitMesh.position.set(sx, floorY + 0.55, sofaZ + 0.08);
+    hitMesh.userData.cinemaSeatId = seatId;
+    root.add(hitMesh);
+    seatHitMeshes.push(hitMesh);
+
+    seats.set(seatId, {
+      id: seatId,
+      label: `Sofá · Lugar ${idx + 1}`,
+      x: sx,
+      floorY,
+      eyeY: floorY + 1.22,
+      z: sofaZ + 0.18,
+      yaw: Math.PI, // olhando direto pro Telão (+Z)!
+    });
+  });
 
   let activeVideoTex: THREE.VideoTexture | null = null;
   let cinemaDimmedState = false;

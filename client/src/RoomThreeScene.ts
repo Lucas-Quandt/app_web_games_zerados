@@ -44,6 +44,7 @@ import {
   buildGoalsPlaque3D,
   buildInteractiveGuideBook3D,
   buildMirror3D,
+  buildPlushComforter3D,
   buildPlushPillow3D,
   buildPlushShagRug3D,
   buildRiseGamingChair3D,
@@ -55,8 +56,10 @@ import {
   type BedsidePhone3DHandle,
   type GoalsPlaque3DHandle,
   type GuideBook3DHandle,
+  type PlushComforter3DHandle,
   type PlushRug3DHandle,
 } from "./roomFurniture3d";
+import { buildShopFurniture3D } from "./shopFurniture3d";
 import { createDefaultGoalsPlaque, type GoalsPlaqueTransform } from "./roomEconomy";
 import type { RemoteRoomPeer } from "./roomMultiplayer";
 import {
@@ -74,6 +77,7 @@ import {
   ROOM_LEDS,
   SHELF_INNER_HALF_D,
   type ActionFigureItem,
+  type BedBlanketStyleKey,
   type BedsideMusicState,
   type BookcaseStyleKey,
   type BookcaseUnit,
@@ -218,6 +222,7 @@ export interface RoomSceneCallbacks {
     freeNormal: { x: number; y: number; z: number };
   }) => void;
   onStickerResize?: (stickerId: string, size: number) => void;
+  onRugResize?: (next: { scaleX: number; scaleZ: number }) => void;
   onShopFurnitureClick?: (id: string) => void;
   onPlaceShopFurnitureAt?: (target: {
     kind: ShopFurnitureKind;
@@ -2413,7 +2418,11 @@ export class RoomThreeController {
   private labelResizeVisuals = new Map<string, THREE.Mesh>();
   private posterResizeVisuals = new Map<string, THREE.Mesh[]>();
   private stickerResizeVisuals = new Map<string, THREE.Mesh[]>();
-  private hoveredResizeTarget: { kind: "label" | "poster" | "sticker"; id: string } | null = null;
+  private hoveredResizeTarget: { kind: "label" | "poster" | "sticker" | "rug"; id: string } | null = null;
+  private plushComforter!: PlushComforter3DHandle;
+  private chairGroupRef: THREE.Group | null = null;
+  private resizingRug = false;
+  private resizingRugNext: { scaleX: number; scaleZ: number } = { scaleX: 1, scaleZ: 1 };
   private carryingFigureGroup: THREE.Group | null = null;
   private carryingFigureDisposables: Array<{ dispose: () => void }> = [];
   private carryingFigureMovingId: string | null = null;
@@ -2728,6 +2737,7 @@ export class RoomThreeController {
       | "drag-wallshelf"
       | "drag-sticker"
       | "resize-sticker"
+      | "resize-rug"
       | "drag-goals-plaque";
   } | null = null;
   private keysPressed = new Set<string>();
@@ -3366,6 +3376,7 @@ export class RoomThreeController {
 
     // CADEIRA GAMER RISE MODE 3D (azul denim + preto, arredondada, almofadas RISE e apoio de pés!)
     const chairGroup = buildRiseGamingChair3D(this.maxAniso);
+    this.chairGroupRef = chairGroup;
     chairGroup.position.set(
       this.furnitureLayout.chair.x,
       FLOOR_Y,
@@ -3437,23 +3448,9 @@ export class RoomThreeController {
     mattress.receiveShadow = true;
     bedGroup.add(mattress);
 
-    // Edredom azul-marinho aconchegante cobrindo a cama
-    const duvet = new THREE.Mesh(
-      new THREE.BoxGeometry(1.62, 0.22, 1.54),
-      new THREE.MeshStandardMaterial({ color: 0x1e294a, roughness: 0.92 }),
-    );
-    duvet.position.set(0, 0.46, -0.32);
-    duvet.castShadow = true;
-    duvet.receiveShadow = true;
-    bedGroup.add(duvet);
-
-    // Manta dobrada nos pés da cama
-    const throwBlanket = new THREE.Mesh(
-      new THREE.BoxGeometry(1.64, 0.09, 0.46),
-      new THREE.MeshStandardMaterial({ color: 0x3b2454, roughness: 0.94 }),
-    );
-    throwBlanket.position.set(0, 0.54, -0.84);
-    bedGroup.add(throwBlanket);
+    // Edredom fofinho 3D arredondado e editável (com relevo acolchoado e dobra fofinha!)
+    this.plushComforter = buildPlushComforter3D(this.maxAniso);
+    bedGroup.add(this.plushComforter.root);
 
     // Dois travesseiros fofinhos e realistas (esculpidos arredondados, nada quadrados!)
     for (const [px, rz] of [
@@ -4269,8 +4266,8 @@ export class RoomThreeController {
         this.callbacks.onEditableHover?.({
           kind: "cinema-door",
           label: this.corridorVisitorLocked
-            ? "🔒 Sala de Cinema trancada para visitantes do corredor"
-            : "🎬 Porta da Sala de Cinema · Clique pra abrir e entrar!",
+            ? "🔒 Quarto do Cinema trancado para visitantes do corredor"
+            : "🎬 Porta do Quarto do Cinema · Clique pra abrir e entrar!",
           screenX,
           screenY,
         });
@@ -4536,7 +4533,7 @@ export class RoomThreeController {
           this.renderer.domElement.style.cursor = "pointer";
           this.callbacks.onEditableHover?.({
             kind: "light-switch",
-            label: "💡 Interruptor do Cinema · Controle a luz e cor exclusiva da sala de cinema!",
+            label: "💡 Interruptor do Quarto do Cinema · Controle a luz e cor exclusiva!",
             screenX,
             screenY,
           });
@@ -4667,6 +4664,23 @@ export class RoomThreeController {
       if (fid) {
         const spec = FURNITURE_SPECS[fid];
         const pos = this.furnitureLayout[fid];
+        if (fid === "rug") {
+          this.hoveredResizeTarget = { kind: "rug", id: "rug" };
+          const isRugResize = furnHits.some(
+            (h) => h.distance - furnHits[0]!.distance < 0.14 && Boolean(h.object.userData.rugResizeHandle),
+          );
+          this.furnitureHighlightGroup.visible = false;
+          this.renderer.domElement.style.cursor = isRugResize ? "nwse-resize" : "pointer";
+          this.callbacks.onEditableHover?.({
+            kind: "furniture",
+            label: isRugResize
+              ? "↔ Arraste este canto verde pra esticar ou encolher o tapete!"
+              : "Tapete Fofinho · Puxe o canto verde pra esticar ou clique pra editar/mover",
+            screenX,
+            screenY,
+          });
+          return;
+        }
         const boxH =
           fid === "wardrobe"
             ? 1.9
@@ -4688,10 +4702,14 @@ export class RoomThreeController {
           kind: "furniture",
           label:
             fid === "wardrobe"
-              ? "👕 Guarda-roupas · Clique pra escolher/desenhar sua camisa ou mover"
+              ? "👕 Guarda-roupas · Clique pra escolher/desenhar sua roupa ou mover"
               : fid === "mirror"
                 ? "✨ Espelho 3D · Clique pra se olhar de perto ou mover o espelho"
-                : `${spec.label} · Clique pra mover ou girar`,
+                : fid === "bed"
+                  ? "🛏️ Cama & Edredom fofinho · Clique pra trocar o desenho do edredom ou mover"
+                  : fid === "chair"
+                    ? "🪑 Cadeira Gamer · Clique pra mudar a cor ou mover"
+                    : `${spec.label} · Clique pra mover ou girar`,
           screenX,
           screenY,
         });
@@ -5250,10 +5268,10 @@ export class RoomThreeController {
         mesh.userData.shelfLabelId = label.id;
         mesh.userData.labelWidth = clampedW;
         if (!this.readOnly) {
-          // Marcação sutil que só aparece piscando quando o cursor chega perto!
-          const visGeo = new THREE.BoxGeometry(0.008, 0.02, 0.005);
+          // Marcação VERDE CHAMATIVA que pisca quando o cursor chega perto!
+          const visGeo = new THREE.BoxGeometry(0.011, 0.024, 0.006);
           const visMat = new THREE.MeshBasicMaterial({
-            color: 0xfef3c7,
+            color: 0x22ff66,
             transparent: true,
             opacity: 0,
           });
@@ -5314,10 +5332,10 @@ export class RoomThreeController {
       mesh.userData.shelfLabelId = label.id;
       mesh.userData.labelWidth = clampedW;
       if (!this.readOnly) {
-        // Marcação sutil que só aparece piscando quando o cursor chega perto!
-        const visGeo = new THREE.BoxGeometry(0.008, plateH * 0.58, 0.005);
+        // Marcação VERDE CHAMATIVA que pisca quando o cursor chega perto!
+        const visGeo = new THREE.BoxGeometry(0.011, plateH * 0.66, 0.006);
         const visMat = new THREE.MeshBasicMaterial({
-          color: 0xfef3c7,
+          color: 0x22ff66,
           transparent: true,
           opacity: 0,
         });
@@ -5608,14 +5626,14 @@ export class RoomThreeController {
         this.postersDisposables.push(artGeo, artMat);
       }
 
-      // Alça minimalista (só aparece piscando suavemente ao chegar perto com o mouse!)
+      // Alça VERDE CHAMATIVA que pisca ao chegar perto com o mouse!
       if (!this.readOnly) {
-        const arm = Math.max(0.036, Math.min(0.068, Math.min(sz.w, sz.h) * 0.085));
-        const th = 0.007;
+        const arm = Math.max(0.042, Math.min(0.082, Math.min(sz.w, sz.h) * 0.1));
+        const th = 0.011;
         const cornerX = sz.w / 2 + framePad - 0.006;
         const cornerY = -(sz.h / 2 + framePad - 0.006);
         const lMat = new THREE.MeshBasicMaterial({
-          color: 0xffffff,
+          color: 0x22ff66,
           transparent: true,
           opacity: 0,
         });
@@ -6006,7 +6024,32 @@ export class RoomThreeController {
     }
   }
 
-  /** Reconstrói os móveis extras comprados na Lojinha (Sofá Gamer, Frigobar LED, Planta Monstera, Fliperama Arcade)! */
+  /** Atualiza o desenho/cor/foto do Edredom fofinho da cama em tempo real! */
+  public setBedBlanketAppearance(
+    style: BedBlanketStyleKey,
+    color: string | null,
+    imageUrl: string | null,
+  ) {
+    this.plushComforter?.updateAppearance(style, color, imageUrl);
+  }
+
+  /** Muda a cor da Cadeira Gamer 3D do quarto em tempo real! */
+  public setChairColor(hex: string | null | undefined) {
+    const fn = this.chairGroupRef?.userData.setChairColor as ((h: string) => void) | undefined;
+    if (fn && hex) fn(hex);
+  }
+
+  /** Atualiza o tamanho (escala) do Tapete Fofinho do chão! */
+  public setRugScale(scaleX: number, scaleZ: number) {
+    const sx = Math.max(0.55, Math.min(2.2, scaleX || 1));
+    const sz = Math.max(0.55, Math.min(2.2, scaleZ || 1));
+    this.resizingRugNext = { scaleX: sx, scaleZ: sz };
+    if (this.plushRug) {
+      this.plushRug.root.scale.set(sx, 1, sz);
+    }
+  }
+
+  /** Reconstrói os móveis extras comprados na Lojinha (modelos 3D arredondados e realistas)! */
   public syncShopFurniture(items: ShopFurnitureItem[]) {
     while (this.shopFurnitureGroup.children.length > 0) {
       this.shopFurnitureGroup.remove(this.shopFurnitureGroup.children[0]!);
@@ -6015,85 +6058,16 @@ export class RoomThreeController {
     this.shopFurnitureDisposables = [];
 
     for (const item of items) {
-      const grp = new THREE.Group();
-      grp.position.set(item.x, FLOOR_Y, item.z);
-      grp.rotation.y = item.rotY;
-      const tag = (mesh: THREE.Mesh) => {
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        mesh.userData.shopFurnitureId = item.id;
-        grp.add(mesh);
-      };
-      const addBox = (
-        w: number,
-        h: number,
-        d: number,
-        color: number,
-        px: number,
-        py: number,
-        pz: number,
-        opts?: { rough?: number; metal?: number; emissive?: number },
-      ) => {
-        const geo = new THREE.BoxGeometry(w, h, d);
-        const mat = new THREE.MeshStandardMaterial({
-          color,
-          roughness: opts?.rough ?? 0.55,
-          metalness: opts?.metal ?? 0.12,
-          emissive: opts?.emissive != null ? new THREE.Color(opts.emissive) : new THREE.Color(0x000000),
-          emissiveIntensity: opts?.emissive != null ? 0.8 : 0,
-        });
-        const m = new THREE.Mesh(geo, mat);
-        m.position.set(px, py, pz);
-        tag(m);
-        this.shopFurnitureDisposables.push(geo, mat);
-        return m;
-      };
-
-      if (item.kind === "sofa-gamer") {
-        addBox(1.56, 0.34, 0.78, 0x1e293b, 0, 0.22, 0, { rough: 0.75 });
-        addBox(1.56, 0.52, 0.2, 0x1e293b, 0, 0.6, -0.29, { rough: 0.75 });
-        addBox(0.18, 0.44, 0.78, 0x0f172a, -0.69, 0.42, 0, { rough: 0.7 });
-        addBox(0.18, 0.44, 0.78, 0x0f172a, 0.69, 0.42, 0, { rough: 0.7 });
-        addBox(0.42, 0.3, 0.14, 0x38bdf8, -0.38, 0.5, -0.1, { rough: 0.85 });
-        addBox(0.42, 0.3, 0.14, 0xa855f7, 0.38, 0.5, -0.1, { rough: 0.85 });
-      } else if (item.kind === "minifridge") {
-        addBox(0.54, 0.84, 0.52, 0x141720, 0, 0.42, 0, { rough: 0.3, metal: 0.55 });
-        addBox(0.44, 0.72, 0.03, 0x0ea5e9, 0, 0.43, 0.26, { rough: 0.15, metal: 0.3, emissive: 0x0284c7 });
-        addBox(0.03, 0.26, 0.04, 0xe2e8f0, 0.2, 0.52, 0.29, { rough: 0.2, metal: 0.85 });
-      } else if (item.kind === "plant-monstera") {
-        const potGeo = new THREE.CylinderGeometry(0.19, 0.14, 0.34, 16);
-        const potMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.6 });
-        const pot = new THREE.Mesh(potGeo, potMat);
-        pot.position.set(0, 0.17, 0);
-        tag(pot);
-        this.shopFurnitureDisposables.push(potGeo, potMat);
-        const leafMat = new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.55, side: THREE.DoubleSide });
-        this.shopFurnitureDisposables.push(leafMat);
-        for (let i = 0; i < 7; i++) {
-          const ang = (i / 7) * Math.PI * 2;
-          const stemGeo = new THREE.CylinderGeometry(0.012, 0.016, 0.46 + (i % 3) * 0.12, 8);
-          const stem = new THREE.Mesh(stemGeo, leafMat);
-          stem.position.set(Math.cos(ang) * 0.09, 0.48 + (i % 3) * 0.06, Math.sin(ang) * 0.09);
-          stem.rotation.z = -Math.cos(ang) * 0.36;
-          stem.rotation.x = Math.sin(ang) * 0.36;
-          tag(stem);
-          const leafGeo = new THREE.CircleGeometry(0.16, 12);
-          const leaf = new THREE.Mesh(leafGeo, leafMat);
-          leaf.position.set(Math.cos(ang) * 0.22, 0.72 + (i % 3) * 0.11, Math.sin(ang) * 0.22);
-          leaf.rotation.set(-0.6 + (i % 2) * 0.25, ang, 0);
-          tag(leaf);
-          this.shopFurnitureDisposables.push(stemGeo, leafGeo);
+      const built = buildShopFurniture3D(item.kind, this.maxAniso);
+      built.group.position.set(item.x, FLOOR_Y, item.z);
+      built.group.rotation.y = item.rotY;
+      built.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.userData.shopFurnitureId = item.id;
         }
-      } else if (item.kind === "arcade-mini") {
-        addBox(0.68, 1.56, 0.62, 0x18132b, 0, 0.78, 0, { rough: 0.35, metal: 0.25 });
-        addBox(0.58, 0.44, 0.04, 0x38bdf8, 0, 1.12, 0.29, { rough: 0.15, emissive: 0x0ea5e9 });
-        addBox(0.64, 0.18, 0.06, 0xf43f5e, 0, 1.48, 0.29, { rough: 0.2, emissive: 0xe11d48 });
-        addBox(0.66, 0.08, 0.24, 0x0f172a, 0, 0.84, 0.38, { rough: 0.4 });
-        addBox(0.03, 0.09, 0.03, 0xef4444, -0.15, 0.91, 0.42, { emissive: 0xdc2626 });
-        addBox(0.04, 0.03, 0.04, 0xfbbf24, 0.08, 0.89, 0.42, { emissive: 0xf59e0b });
-        addBox(0.04, 0.03, 0.04, 0x22c55e, 0.16, 0.89, 0.42, { emissive: 0x16a34a });
-      }
-      this.shopFurnitureGroup.add(grp);
+      });
+      this.shopFurnitureDisposables.push(...built.disposables);
+      this.shopFurnitureGroup.add(built.group);
     }
   }
 
@@ -7142,13 +7116,13 @@ export class RoomThreeController {
         mesh.rotation.set(0, bc.rotY + localRotY, st.rotZ);
       }
       if (!this.readOnly) {
-        // Cantoneira L delicada que só aparece piscando suavemente ao chegar perto com o mouse!
-        const arm = Math.max(0.018, Math.min(0.065, st.size * 0.16));
-        const th = Math.max(0.004, Math.min(0.009, arm * 0.16));
+        // Cantoneira L VERDE CHAMATIVA que pisca ao chegar perto com o mouse!
+        const arm = Math.max(0.022, Math.min(0.075, st.size * 0.18));
+        const th = Math.max(0.006, Math.min(0.012, arm * 0.18));
         const cx = st.size / 2 - 0.004;
         const cy = -st.size / 2 + 0.004;
         const lMat = new THREE.MeshBasicMaterial({
-          color: 0xffffff,
+          color: 0x22ff66,
           transparent: true,
           opacity: 0,
         });
@@ -9536,6 +9510,26 @@ export class RoomThreeController {
             return;
           }
         }
+        // Alça verde de esticar o tapete do chão!
+        if (this.plushRug && !this.isInCorridor()) {
+          const rHits = this.raycaster.intersectObject(this.plushRug.resizeHitMesh, false);
+          if (rHits.length > 0 && this.isHitReachable(rHits[0]!)) {
+            this.resizingRug = true;
+            this.resizingRugNext = {
+              scaleX: this.plushRug.root.scale.x || 1,
+              scaleZ: this.plushRug.root.scale.z || 1,
+            };
+            this.camDrag = {
+              pointerId: e.pointerId,
+              lastX: e.clientX,
+              lastY: e.clientY,
+              moved: 0,
+              button: e.button,
+              mode: "resize-rug",
+            };
+            return;
+          }
+        }
       }
 
       // 2) Comparação por distância real da câmera: caixinha SÓ vence se NÃO houver Action Figure ou Plaquinha mais perto!
@@ -10056,6 +10050,16 @@ export class RoomThreeController {
             mesh.scale.set(sc, sc, 1);
           }
           el.style.cursor = "nwse-resize";
+        } else if (this.camDrag.mode === "resize-rug" && this.resizingRug && this.plushRug) {
+          // Estica / aumenta o tapete livremente puxando o canto verde!
+          const nextSx = Math.max(0.55, Math.min(2.2, this.resizingRugNext.scaleX + dx * 0.0045));
+          const nextSz = Math.max(0.55, Math.min(2.2, this.resizingRugNext.scaleZ + dy * 0.0045));
+          this.resizingRugNext = {
+            scaleX: Number(nextSx.toFixed(3)),
+            scaleZ: Number(nextSz.toFixed(3)),
+          };
+          this.plushRug.root.scale.set(this.resizingRugNext.scaleX, 1, this.resizingRugNext.scaleZ);
+          el.style.cursor = "nwse-resize";
         } else if (
           this.camDrag.mode === "drag-label" &&
           this.draggingLabelId &&
@@ -10463,6 +10467,15 @@ export class RoomThreeController {
         return;
       }
 
+      // No modo Olho Mágico NUNCA mostra tooltip nem destaque de nenhuma caixinha, livro, série ou objeto!
+      if (this.peepholeActive) {
+        this.hoveredUid = null;
+        this.callbacks.onHover?.(null);
+        this.clearEditableHighlights();
+        el.style.cursor = "grab";
+        return;
+      }
+
       // Hover com prioridade inteligente: alças de esticar, Action Figures e Plaquinhas mais próximos vencem caixinhas atrás!
       const hit = this.raycastCase();
       let caseBlockedByForeground = false;
@@ -10645,6 +10658,18 @@ export class RoomThreeController {
           this.callbacks.onStickerClick?.(sid);
         } else {
           this.callbacks.onStickerResize?.(sid, nextSz);
+        }
+        return;
+      }
+
+      if (drag.mode === "resize-rug" && this.resizingRug) {
+        const nextScale = { ...this.resizingRugNext };
+        this.resizingRug = false;
+        el.style.cursor = "move";
+        if (drag.moved < 5) {
+          this.callbacks.onFurnitureClick?.("rug");
+        } else {
+          this.callbacks.onRugResize?.(nextScale);
         }
         return;
       }
@@ -11477,8 +11502,8 @@ export class RoomThreeController {
       this.carryingFigureGroup.scale.setScalar(0.75);
     }
 
-    // Marcações sutis de esticar (plaquinhas, quadros e adesivos): só aparecem piscando quando o cursor chega perto!
-    const resizeBlinkOpacity = 0.28 + 0.62 * (0.5 + 0.5 * Math.sin(now * 0.008));
+    // Marcações VERDES CHAMATIVAS de esticar (plaquinhas, quadros, adesivos e tapete): aparecem piscando quando o cursor chega perto!
+    const resizeBlinkOpacity = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now * 0.011));
     const activeLblId =
       this.resizingLabelId ??
       (this.hoveredResizeTarget?.kind === "label" ? this.hoveredResizeTarget.id : null);
@@ -11505,6 +11530,15 @@ export class RoomThreeController {
       for (const m of meshes) {
         m.visible = on;
         if (on) (m.material as THREE.MeshBasicMaterial).opacity = resizeBlinkOpacity;
+      }
+    }
+    if (this.plushRug) {
+      const rugOn = this.resizingRug || this.hoveredResizeTarget?.kind === "rug";
+      for (const m of this.plushRug.resizeVisuals) {
+        m.visible = !this.readOnly && rugOn;
+        if (!this.readOnly && rugOn) {
+          (m.material as THREE.MeshBasicMaterial).opacity = resizeBlinkOpacity;
+        }
       }
     }
 
@@ -11718,6 +11752,7 @@ export class RoomThreeController {
     this.localMirrorAvatar?.dispose();
     this.mirrorRenderTarget?.dispose();
     this.plushRug?.dispose();
+    this.plushComforter?.dispose();
     this.bedsidePhone?.dispose();
     this.goalsPlaque?.dispose();
     this.cinemaComplex?.dispose();

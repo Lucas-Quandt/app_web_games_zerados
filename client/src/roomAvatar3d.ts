@@ -226,12 +226,12 @@ function populateHairGroup(
     return m;
   };
 
-  // Base de cabelo cobrindo topo e nuca (frente olha pra -Z!)
+  // Base de cabelo cobrindo topo e nuca (bem posicionada pra não vazar no rosto nem atrás da cabeça!)
   addMesh(
-    new THREE.SphereGeometry(0.168, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.58),
+    new THREE.SphereGeometry(0.166, 24, 18, 0, Math.PI * 2, 0, Math.PI * 0.52),
     hairMat,
-    [0, 0.014, 0.012],
-    [0.26, 0, 0],
+    [0, 0.018, 0.006],
+    [0.14, 0, 0],
   );
 
   if (style === "curto") {
@@ -792,52 +792,59 @@ export function buildRemoteAvatar3D(
   head.castShadow = true;
   headGroup.add(head);
 
-  // Olhos, brilho, sobrancelhas, sorrisinho e detalhes femininos opcionais
-  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x111827 });
+  // Olhos expressivos com esclera branca + pupila nítida + brilho + sobrancelhas + narizinho + sorriso!
+  const scleraMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
   const eyeShineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
   const eyelashGroup = new THREE.Group();
   const blushGroup = new THREE.Group();
   const blushMat = new THREE.MeshBasicMaterial({
     color: 0xf472b6,
     transparent: true,
-    opacity: 0.32,
+    opacity: 0.34,
   });
 
-  for (const ex of [-0.054, 0.054]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10), eyeMat);
-    eye.position.set(ex, 0.01, -0.145);
+  for (const ex of [-0.052, 0.052]) {
+    const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.025, 14, 12), scleraMat);
+    sclera.scale.set(1.0, 1.05, 0.55);
+    sclera.position.set(ex, 0.012, -0.149);
+    headGroup.add(sclera);
+
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.017, 12, 10), eyeMat);
+    eye.scale.set(1.0, 1.05, 0.65);
+    eye.position.set(ex, 0.012, -0.158);
     headGroup.add(eye);
 
-    const shine = new THREE.Mesh(new THREE.SphereGeometry(0.008, 8, 6), eyeShineMat);
-    shine.position.set(ex - 0.006, 0.016, -0.162);
+    const shine = new THREE.Mesh(new THREE.SphereGeometry(0.0055, 8, 6), eyeShineMat);
+    shine.position.set(ex - 0.005, 0.018, -0.166);
     headGroup.add(shine);
 
-    // Sobrancelha na cor do cabelo
-    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.009, 0.01), hairMat);
-    brow.position.set(ex, 0.048, -0.148);
-    brow.rotation.z = ex < 0 ? 0.08 : -0.08;
+    // Sobrancelha limpa na cor do cabelo
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.009, 0.008), hairMat);
+    brow.position.set(ex, 0.05, -0.152);
+    brow.rotation.z = ex < 0 ? 0.07 : -0.07;
     headGroup.add(brow);
 
     // Cílios discretos (modo feminino)
     const lash = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.006, 0.006), eyeMat);
-    lash.position.set(ex + (ex < 0 ? -0.016 : 0.016), 0.026, -0.151);
-    lash.rotation.z = ex < 0 ? -0.35 : 0.35;
+    lash.position.set(ex + (ex < 0 ? -0.018 : 0.018), 0.028, -0.156);
+    lash.rotation.z = ex < 0 ? -0.32 : 0.32;
     eyelashGroup.add(lash);
 
     // Blush suave (modo feminino)
     const blush = new THREE.Mesh(new THREE.CircleGeometry(0.02, 12), blushMat);
     blush.rotation.y = Math.PI;
-    blush.position.set(ex * 1.45, -0.022, -0.148);
+    blush.position.set(ex * 1.45, -0.022, -0.152);
     blushGroup.add(blush);
   }
   headGroup.add(eyelashGroup, blushGroup);
 
-  // Sorriso sutil amigável
+  // Sorriso sutil amigável bem encaixado na frente do rosto
   const smile = new THREE.Mesh(
-    new THREE.TorusGeometry(0.026, 0.005, 6, 14, Math.PI),
+    new THREE.TorusGeometry(0.024, 0.0048, 8, 16, Math.PI),
     new THREE.MeshBasicMaterial({ color: 0x7c2d12 }),
   );
-  smile.position.set(0, -0.045, -0.152);
+  smile.position.set(0, -0.046, -0.156);
   smile.rotation.z = Math.PI;
   headGroup.add(smile);
 
@@ -1077,21 +1084,23 @@ export function buildRemoteAvatar3D(
       // Regata: mangas da camiseta ficam no tom de pele para braços livres!
       sleeveMat.color.set(basePeer.skinTone || "#f3c6a5");
     } else if (topKind === "moletom") {
-      // Moletom: mangas compridas + capuz atrás da gola + bolso canguru!
+      // Moletom: mangas compridas + capuz repousando nas costas/ombros (SEM atravessar a cabeça!) + bolso canguru + cordões no peito!
       for (const armGrp of [extrasLeftArmGroup, extrasRightArmGroup]) {
         addE(armGrp, new THREE.CylinderGeometry(0.056, 0.05, 0.34, 12), topMat.clone(), [0, -0.25, 0]);
         addE(armGrp, new THREE.CylinderGeometry(0.052, 0.048, 0.05, 12), trimMat.clone(), [0, -0.43, 0]);
       }
-      // Capuz aconchegante atrás do pescoço
-      addE(extrasBodyGroup, new THREE.SphereGeometry(0.145, 14, 10), topMat.clone(), [0, 1.24, 0.11]);
-      // Bolso canguru + cordões brancos na frente
+      // Capuz dobrado aconchegante apoiado na nuca/ombros (abaixo da cabeça pra nunca bugar atrás da cabeça!)
+      const hoodGeo = new THREE.SphereGeometry(0.125, 14, 10);
+      hoodGeo.scale(1.12, 0.48, 0.64);
+      addE(extrasBodyGroup, hoodGeo, topMat.clone(), [0, 1.09, 0.125]);
+      // Bolso canguru + cordões curtos no peito (abaixo do queixo, nunca encostando na boca!)
       addE(extrasBodyGroup, new THREE.BoxGeometry(0.24, 0.12, 0.03), trimMat.clone(), [0, 0.87, -0.125]);
-      for (const sx of [-0.04, 0.04]) {
+      for (const sx of [-0.042, 0.042]) {
         addE(
           extrasBodyGroup,
-          new THREE.CylinderGeometry(0.005, 0.005, 0.14, 6),
+          new THREE.CylinderGeometry(0.0045, 0.0045, 0.095, 6),
           new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 }),
-          [sx, 1.12, -0.125],
+          [sx, 1.03, -0.124],
         );
       }
     } else if (topKind === "casaco") {
@@ -1175,23 +1184,23 @@ export function buildRemoteAvatar3D(
   };
   populateEquippedExtras(peer.equippedExtras);
 
-  // Headset gamer (arco + conchas luminosas!)
+  // Headset gamer (arco bem encaixado por fora do cabelo + conchas luminosas!)
   const headband = new THREE.Mesh(
-    new THREE.TorusGeometry(0.178, 0.015, 10, 24, Math.PI),
+    new THREE.TorusGeometry(0.186, 0.014, 10, 26, Math.PI),
     headsetMat,
   );
-  headband.position.y = 0.015;
+  headband.position.y = 0.02;
   headGroup.add(headband);
 
   for (const ex of [-1, 1]) {
-    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.03, 16), headsetMat);
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.028, 16), headsetMat);
     cup.rotation.z = Math.PI / 2;
-    cup.position.set(ex * 0.17, 0.0, 0.0);
+    cup.position.set(ex * 0.178, 0.0, 0.0);
     headGroup.add(cup);
 
-    const cupGlow = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.007, 8, 18), glowMat);
+    const cupGlow = new THREE.Mesh(new THREE.TorusGeometry(0.033, 0.006, 8, 18), glowMat);
     cupGlow.rotation.y = Math.PI / 2;
-    cupGlow.position.set(ex * 0.186, 0.0, 0.0);
+    cupGlow.position.set(ex * 0.193, 0.0, 0.0);
     headGroup.add(cupGlow);
   }
 

@@ -6,6 +6,7 @@
 import * as THREE from "three";
 import {
   STICKER_PRESETS,
+  type BedBlanketStyleKey,
   type BedsideMusicState,
   type RoomFloorStyleKey,
   type RoomWallStyleKey,
@@ -26,17 +27,18 @@ function configureTex(tex: THREE.CanvasTexture, aniso: number) {
    1. CADEIRA GAMER RISE MODE (AZUL + PRETO, ARREDONDADA E REALISTA)
    ========================================================================== */
 
-function createBlueQuiltedBackTexture(aniso: number): THREE.CanvasTexture {
-  const c = document.createElement("canvas");
+function drawQuiltedBackCanvas(c: HTMLCanvasElement, baseHex: string) {
   c.width = 512;
   c.height = 768;
   const ctx = c.getContext("2d")!;
 
-  // Tecido azul royal/denim texturizado (igual à foto da Rise Mode!)
+  const baseCol = new THREE.Color(/^#[0-9a-f]{3,8}$/i.test(baseHex) ? baseHex : "#22498a");
+  const lightCol = baseCol.clone().lerp(new THREE.Color(0xffffff), 0.14);
+  const darkCol = baseCol.clone().multiplyScalar(0.72);
   const baseGrad = ctx.createLinearGradient(0, 0, 512, 768);
-  baseGrad.addColorStop(0, "#244d8f");
-  baseGrad.addColorStop(0.5, "#1f4482");
-  baseGrad.addColorStop(1, "#18376b");
+  baseGrad.addColorStop(0, `#${lightCol.getHexString()}`);
+  baseGrad.addColorStop(0.5, `#${baseCol.getHexString()}`);
+  baseGrad.addColorStop(1, `#${darkCol.getHexString()}`);
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, 512, 768);
 
@@ -50,12 +52,12 @@ function createBlueQuiltedBackTexture(aniso: number): THREE.CanvasTexture {
     ctx.fillRect(x, 0, 1, 768);
   }
 
-  // Costura matelassê em losangos no centro do encosto (detalhe marcante da foto!)
+  // Costura matelassê em losangos no centro do encosto
   ctx.save();
   ctx.beginPath();
   ctx.rect(86, 220, 340, 340);
   ctx.clip();
-  ctx.strokeStyle = "rgba(9, 20, 44, 0.55)";
+  ctx.strokeStyle = "rgba(9, 20, 44, 0.5)";
   ctx.lineWidth = 3.2;
   const step = 44;
   for (let i = -400; i < 900; i += step) {
@@ -69,7 +71,7 @@ function createBlueQuiltedBackTexture(aniso: number): THREE.CanvasTexture {
     ctx.lineTo(i, 570);
     ctx.stroke();
   }
-  ctx.strokeStyle = "rgba(130, 175, 245, 0.16)";
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
   ctx.lineWidth = 1.4;
   for (let i = -400; i < 900; i += step) {
     ctx.beginPath();
@@ -84,7 +86,7 @@ function createBlueQuiltedBackTexture(aniso: number): THREE.CanvasTexture {
   ctx.fillRect(0, 0, 44, 768);
   ctx.fillRect(468, 0, 44, 768);
 
-  // Faixa preta central vertical com o texto "RISE" na vertical (igual à foto!)
+  // Faixa preta central vertical com o texto "RISE"
   const stripX = 216;
   const stripW = 80;
   ctx.fillStyle = "#171921";
@@ -106,7 +108,7 @@ function createBlueQuiltedBackTexture(aniso: number): THREE.CanvasTexture {
   ctx.restore();
 
   // Costuras laterais sutis
-  ctx.strokeStyle = "rgba(12, 22, 46, 0.55)";
+  ctx.strokeStyle = "rgba(12, 22, 46, 0.45)";
   ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.moveTo(86, 40);
@@ -114,22 +116,28 @@ function createBlueQuiltedBackTexture(aniso: number): THREE.CanvasTexture {
   ctx.moveTo(426, 40);
   ctx.lineTo(426, 720);
   ctx.stroke();
+}
 
+function createBlueQuiltedBackTexture(aniso: number, baseHex = "#22498a"): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  drawQuiltedBackCanvas(c, baseHex);
   const tex = new THREE.CanvasTexture(c);
   configureTex(tex, aniso);
   return tex;
 }
 
-function createBlueSeatTexture(aniso: number): THREE.CanvasTexture {
-  const c = document.createElement("canvas");
+function drawChairSeatCanvas(c: HTMLCanvasElement, baseHex: string) {
   c.width = 512;
   c.height = 512;
   const ctx = c.getContext("2d")!;
 
+  const baseCol = new THREE.Color(/^#[0-9a-f]{3,8}$/i.test(baseHex) ? baseHex : "#22498a");
+  const lightCol = baseCol.clone().lerp(new THREE.Color(0xffffff), 0.12);
+  const darkCol = baseCol.clone().multiplyScalar(0.75);
   const g = ctx.createLinearGradient(0, 0, 0, 512);
-  g.addColorStop(0, "#1c3e78");
-  g.addColorStop(0.5, "#254f93");
-  g.addColorStop(1, "#1c3c72");
+  g.addColorStop(0, `#${darkCol.getHexString()}`);
+  g.addColorStop(0.5, `#${lightCol.getHexString()}`);
+  g.addColorStop(1, `#${darkCol.getHexString()}`);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 512, 512);
 
@@ -139,20 +147,16 @@ function createBlueSeatTexture(aniso: number): THREE.CanvasTexture {
   ctx.fillStyle = "rgba(0,0,0,0.06)";
   for (let x = 0; x < 512; x += 4) ctx.fillRect(x, 0, 1, 512);
 
-  // Faixa preta central do assento (igual à foto!)
   ctx.fillStyle = "#171921";
-  ctx.fillRect(204, 0, 104, 512);
+  ctx.fillRect(216, 0, 80, 512);
+  ctx.strokeStyle = "rgba(12,22,46,0.45)";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(46, 26, 420, 460);
+}
 
-  // Costuras verticais do assento
-  ctx.strokeStyle = "rgba(10, 20, 42, 0.55)";
-  ctx.lineWidth = 4;
-  for (const sx of [112, 204, 308, 400]) {
-    ctx.beginPath();
-    ctx.moveTo(sx, 0);
-    ctx.lineTo(sx, 512);
-    ctx.stroke();
-  }
-
+function createBlueSeatTexture(aniso: number, baseHex = "#22498a"): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  drawChairSeatCanvas(c, baseHex);
   const tex = new THREE.CanvasTexture(c);
   configureTex(tex, aniso);
   return tex;
@@ -634,6 +638,16 @@ export function buildRiseGamingChair3D(aniso = 4): THREE.Group {
     armPad.castShadow = true;
     group.add(armPad);
   }
+
+  // Permite trocar a cor da Cadeira Gamer em tempo real!
+  group.userData.setChairColor = (hex: string) => {
+    const clean = /^#[0-9a-f]{3,8}$/i.test(hex) ? hex : "#22498a";
+    blueFabricMat.color.set(clean);
+    drawQuiltedBackCanvas(blueTex.image as HTMLCanvasElement, clean);
+    blueTex.needsUpdate = true;
+    drawChairSeatCanvas(seatTex.image as HTMLCanvasElement, clean);
+    seatTex.needsUpdate = true;
+  };
 
   return group;
 }
@@ -2122,6 +2136,8 @@ function createPlushRugTextures(aniso: number): {
 export interface PlushRug3DHandle {
   root: THREE.Group;
   hitMesh: THREE.Mesh;
+  resizeVisuals: THREE.Mesh[];
+  resizeHitMesh: THREE.Mesh;
   updateAppearance: (style: RugStyleKey, color: string | null, imageUrl: string | null) => void;
   dispose: () => void;
 }
@@ -2432,6 +2448,37 @@ export function buildPlushShagRug3D(aniso = 4): PlushRug3DHandle {
     }
   }
 
+  // Cantoneira L em VERDE NEON CHAMATIVO pra esticar/aumentar o tapete (pisca ao chegar perto com o mouse!)
+  const rugResizeMat = new THREE.MeshBasicMaterial({
+    color: 0x22ff66,
+    transparent: true,
+    opacity: 0,
+  });
+  const armLen = 0.24;
+  const armTh = 0.036;
+  const rcx = w / 2 - 0.04;
+  const rcz = d / 2 - 0.04;
+  const hBarGeo = new THREE.BoxGeometry(armLen, 0.012, armTh);
+  const hBar = new THREE.Mesh(hBarGeo, rugResizeMat);
+  hBar.visible = false;
+  hBar.position.set(rcx - armLen / 2, 0.056, rcz);
+  hBar.userData.rugResizeHandle = true;
+  group.add(hBar);
+
+  const vBarGeo = new THREE.BoxGeometry(armTh, 0.012, armLen);
+  const vBar = new THREE.Mesh(vBarGeo, rugResizeMat);
+  vBar.visible = false;
+  vBar.position.set(rcx, 0.056, rcz - armLen / 2);
+  vBar.userData.rugResizeHandle = true;
+  group.add(vBar);
+
+  const rHitGeo = new THREE.BoxGeometry(0.42, 0.09, 0.42);
+  const rHitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+  const resizeHitMesh = new THREE.Mesh(rHitGeo, rHitMat);
+  resizeHitMesh.position.set(rcx - 0.12, 0.05, rcz - 0.12);
+  resizeHitMesh.userData.rugResizeHandle = true;
+  group.add(resizeHitMesh);
+
   let activeReq = 0;
   const updateAppearance = (
     style: RugStyleKey,
@@ -2467,6 +2514,8 @@ export function buildPlushShagRug3D(aniso = 4): PlushRug3DHandle {
   return {
     root: group,
     hitMesh: rugMesh,
+    resizeVisuals: [hBar, vBar],
+    resizeHitMesh,
     updateAppearance,
     dispose: () => {
       rugTex.dispose();
@@ -2475,6 +2524,307 @@ export function buildPlushShagRug3D(aniso = 4): PlushRug3DHandle {
       rugGeo.dispose();
       fringeMat.dispose();
       fringeGeo.dispose();
+      rugResizeMat.dispose();
+      hBarGeo.dispose();
+      vBarGeo.dispose();
+      rHitGeo.dispose();
+      rHitMat.dispose();
+    },
+  };
+}
+
+/* ==========================================================================
+   5B. EDREDOM / LENÇOL FOFINHO 3D DA CAMA (ESCALONADO, ARREDONDADO E EDITÁVEL!)
+   ========================================================================== */
+
+export interface PlushComforter3DHandle {
+  root: THREE.Group;
+  updateAppearance: (
+    style: BedBlanketStyleKey,
+    color: string | null,
+    imageUrl: string | null,
+  ) => void;
+  dispose: () => void;
+}
+
+function drawComforterCanvas(
+  canvas: HTMLCanvasElement,
+  style: BedBlanketStyleKey,
+  solidColor: string,
+  customImg: HTMLImageElement | null,
+) {
+  const W = 768;
+  const H = 768;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d")!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  if (style === "custom" && customImg && customImg.naturalWidth > 0) {
+    const sc = Math.max(W / customImg.naturalWidth, H / customImg.naturalHeight);
+    const dw = customImg.naturalWidth * sc;
+    const dh = customImg.naturalHeight * sc;
+    ctx.drawImage(customImg, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  } else if (style === "minimal-cream") {
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, "#f2ece1");
+    g.addColorStop(1, "#ddd3c2");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  } else if (style === "galaxy") {
+    const g = ctx.createRadialGradient(W * 0.45, H * 0.4, 40, W * 0.5, H * 0.5, W * 0.72);
+    g.addColorStop(0, "#4c1d95");
+    g.addColorStop(0.45, "#1e1b4b");
+    g.addColorStop(1, "#090d1f");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    for (let i = 0; i < 240; i++) {
+      const sx = ((i * 733) % W);
+      const sy = ((i * 419) % H);
+      const r = 1 + (i % 3);
+      ctx.fillStyle = i % 7 === 0 ? "#fde047" : i % 5 === 0 ? "#7dd3fc" : "rgba(255,255,255,0.8)";
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (style === "pastel-clouds") {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#93c5fd");
+    g.addColorStop(0.55, "#c4b5fd");
+    g.addColorStop(1, "#fbcfe8");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "rgba(255,255,255,0.68)";
+    for (let i = 0; i < 12; i++) {
+      const cx = 80 + ((i * 197) % (W - 140));
+      const cy = 90 + ((i * 139) % (H - 160));
+      ctx.beginPath();
+      ctx.arc(cx, cy, 44, 0, Math.PI * 2);
+      ctx.arc(cx + 38, cy - 8, 36, 0, Math.PI * 2);
+      ctx.arc(cx - 34, cy + 4, 32, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (style === "checkered") {
+    ctx.fillStyle = "#4c1d2e";
+    ctx.fillRect(0, 0, W, H);
+    const sz = 96;
+    for (let y = 0; y < H; y += sz) {
+      for (let x = 0; x < W; x += sz) {
+        if (((x / sz) + (y / sz)) % 2 === 0) {
+          ctx.fillStyle = "#7c2d45";
+          ctx.fillRect(x, y, sz, sz);
+        }
+      }
+    }
+    ctx.strokeStyle = "rgba(253, 230, 138, 0.28)";
+    ctx.lineWidth = 4;
+    for (let i = 0; i < W; i += sz) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i, H);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, i);
+      ctx.lineTo(W, i);
+      ctx.stroke();
+    }
+  } else if (style === "gamer-rgb") {
+    ctx.fillStyle = "#111424";
+    ctx.fillRect(0, 0, W, H);
+    const grad = ctx.createLinearGradient(0, 0, W, H);
+    grad.addColorStop(0, "rgba(56,189,248,0.45)");
+    grad.addColorStop(0.5, "rgba(168,85,247,0.45)");
+    grad.addColorStop(1, "rgba(244,63,94,0.45)");
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 10;
+    for (let i = -W; i < W * 2; i += 88) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i + H * 0.65, H);
+      ctx.stroke();
+    }
+  } else if (style === "solid-color") {
+    ctx.fillStyle = /^#[0-9a-f]{3,8}$/i.test(solidColor) ? solidColor : "#38bdf8";
+    ctx.fillRect(0, 0, W, H);
+  } else {
+    // navy-plush padrão aconchegante
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, "#23325c");
+    g.addColorStop(0.5, "#1d294a");
+    g.addColorStop(1, "#16203b");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // Costura matelassê fofinha (quadradinhos de edredom de pluma com leve sombra!)
+  const cell = 128;
+  ctx.strokeStyle = "rgba(0, 0, 0, 0.14)";
+  ctx.lineWidth = 4;
+  for (let x = cell; x < W; x += cell) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, H);
+    ctx.stroke();
+  }
+  for (let y = cell; y < H; y += cell) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(W, y);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+  ctx.lineWidth = 2;
+  for (let x = cell; x < W; x += cell) {
+    ctx.beginPath();
+    ctx.moveTo(x + 3, 0);
+    ctx.lineTo(x + 3, H);
+    ctx.stroke();
+  }
+  for (let y = cell; y < H; y += cell) {
+    ctx.beginPath();
+    ctx.moveTo(0, y + 3);
+    ctx.lineTo(W, y + 3);
+    ctx.stroke();
+  }
+}
+
+export function buildPlushComforter3D(aniso = 4): PlushComforter3DHandle {
+  const group = new THREE.Group();
+
+  const canvas = document.createElement("canvas");
+  drawComforterCanvas(canvas, "navy-plush", "#1e294a", null);
+  const tex = new THREE.CanvasTexture(canvas);
+  configureTex(tex, aniso);
+
+  // Mapa de relevo fofinho de tecido acolchoado
+  const bumpCanvas = document.createElement("canvas");
+  bumpCanvas.width = 256;
+  bumpCanvas.height = 256;
+  const bctx = bumpCanvas.getContext("2d")!;
+  bctx.fillStyle = "#b0b0b0";
+  bctx.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 64) {
+    for (let x = 0; x < 256; x += 64) {
+      const rg = bctx.createRadialGradient(x + 32, y + 32, 4, x + 32, y + 32, 34);
+      rg.addColorStop(0, "#ffffff");
+      rg.addColorStop(0.85, "#a0a0a0");
+      rg.addColorStop(1, "#505050");
+      bctx.fillStyle = rg;
+      bctx.fillRect(x, y, 64, 64);
+    }
+  }
+  const bumpTex = new THREE.CanvasTexture(bumpCanvas);
+  bumpTex.wrapS = THREE.RepeatWrapping;
+  bumpTex.wrapT = THREE.RepeatWrapping;
+  bumpTex.repeat.set(3, 3);
+  bumpTex.needsUpdate = true;
+
+  const duvetMat = new THREE.MeshStandardMaterial({
+    map: tex,
+    bumpMap: bumpTex,
+    bumpScale: 0.022,
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+
+  // Geometria esculpida de EDREDOM FOFINHO (arredondado, estufadinho com gomos e caimento suave nas laterais!)
+  const w = 1.66;
+  const h = 0.25;
+  const d = 1.58;
+  const duvetGeo = new THREE.BoxGeometry(w, h, d, 26, 8, 24);
+  const pos = duvetGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const nx = x / (w / 2); // -1 .. 1
+    const ny = y / (h / 2); // -1 .. 1
+    const nz = z / (d / 2); // -1 .. 1
+
+    // Arredondamento macio nas quinas + estufado natural de edredom de plumas no topo!
+    const edgeFalloff = Math.cos(nx * Math.PI * 0.44) * Math.cos(nz * Math.PI * 0.44);
+    const quiltPuff =
+      Math.abs(Math.sin(nx * Math.PI * 2.5)) * Math.abs(Math.sin(nz * Math.PI * 2.5)) * 0.028;
+    const organicWave = Math.sin(nx * 3.1 + nz * 2.2) * 0.008;
+
+    let outY = y;
+    if (ny > 0) {
+      outY = y * (0.68 + edgeFalloff * 0.46) + quiltPuff + organicWave;
+    } else {
+      // Caimento suave cobrindo as laterais do colchão
+      outY = y * (0.95 + (1 - edgeFalloff) * 0.14);
+    }
+
+    const roundCorner = 1 - Math.pow(Math.min(1, nx * nx * nz * nz), 1.8) * 0.08;
+    const softPinch = 1 - Math.pow(Math.abs(ny), 2.5) * 0.07;
+    pos.setXYZ(i, x * roundCorner * softPinch, outY, z * roundCorner * softPinch);
+  }
+  duvetGeo.computeVertexNormals();
+
+  const duvetMesh = new THREE.Mesh(duvetGeo, duvetMat);
+  duvetMesh.position.set(0, 0.49, -0.3);
+  duvetMesh.castShadow = true;
+  duvetMesh.receiveShadow = true;
+  group.add(duvetMesh);
+
+  // Dobra fofinha do lençol na parte superior (perto dos travesseiros!)
+  const cuffGeo = new THREE.BoxGeometry(1.64, 0.12, 0.24, 18, 6, 8);
+  const cPos = cuffGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < cPos.count; i++) {
+    const cx = cPos.getX(i);
+    const cy = cPos.getY(i);
+    const cz = cPos.getZ(i);
+    const cnx = cx / 0.82;
+    const cnz = cz / 0.12;
+    const puff = Math.cos(cnx * Math.PI * 0.45) * Math.cos(cnz * Math.PI * 0.45);
+    cPos.setXYZ(i, cx * (1 - Math.pow(Math.abs(cy / 0.06), 2.2) * 0.08), cy * (0.75 + puff * 0.4), cz);
+  }
+  cuffGeo.computeVertexNormals();
+  const cuffMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.94 });
+  const cuffMesh = new THREE.Mesh(cuffGeo, cuffMat);
+  cuffMesh.position.set(0, 0.56, 0.43);
+  cuffMesh.castShadow = true;
+  cuffMesh.receiveShadow = true;
+  group.add(cuffMesh);
+
+  let reqSeq = 0;
+  const updateAppearance = (
+    style: BedBlanketStyleKey,
+    color: string | null,
+    imageUrl: string | null,
+  ) => {
+    const reqId = ++reqSeq;
+    if (style === "custom" && imageUrl) {
+      const img = new Image();
+      if (!imageUrl.startsWith("data:")) img.crossOrigin = "anonymous";
+      img.onload = () => {
+        if (reqId !== reqSeq) return;
+        drawComforterCanvas(canvas, "custom", color || "#1e294a", img);
+        tex.needsUpdate = true;
+      };
+      img.onerror = () => {
+        if (reqId !== reqSeq) return;
+        drawComforterCanvas(canvas, "navy-plush", color || "#1e294a", null);
+        tex.needsUpdate = true;
+      };
+      img.src = imageUrl;
+      return;
+    }
+    drawComforterCanvas(canvas, style, color || "#1e294a", null);
+    tex.needsUpdate = true;
+  };
+
+  return {
+    root: group,
+    updateAppearance,
+    dispose: () => {
+      tex.dispose();
+      bumpTex.dispose();
+      duvetMat.dispose();
+      duvetGeo.dispose();
+      cuffGeo.dispose();
+      cuffMat.dispose();
     },
   };
 }

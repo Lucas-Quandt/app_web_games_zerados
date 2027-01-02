@@ -967,6 +967,38 @@ export const STICKER_PRESETS: Array<{ key: string; label: string; emoji: string;
   { key: "crown", label: "Zerado 100%", emoji: "👑", bg: "#854d0e", accent: "#fef08a" },
 ];
 
+export type BedBlanketStyleKey =
+  | "navy-plush"
+  | "galaxy"
+  | "pastel-clouds"
+  | "checkered"
+  | "gamer-rgb"
+  | "minimal-cream"
+  | "solid-color"
+  | "custom";
+
+export const BED_BLANKET_STYLES: Array<{ key: Exclude<BedBlanketStyleKey, "custom">; label: string; preview: string }> = [
+  { key: "navy-plush", label: "Azul Aconchego", preview: "#1e294a" },
+  { key: "minimal-cream", label: "Creme Hotel", preview: "#e8e1d5" },
+  { key: "galaxy", label: "Galáxia", preview: "#241748" },
+  { key: "pastel-clouds", label: "Nuvens Suaves", preview: "#7db3e8" },
+  { key: "checkered", label: "Xadrez Retrô", preview: "#6d283b" },
+  { key: "gamer-rgb", label: "Gamer Neon", preview: "#131728" },
+  { key: "solid-color", label: "Cor Lisa", preview: "#38bdf8" },
+];
+
+export const CHAIR_COLOR_PRESETS: Array<{ label: string; hex: string }> = [
+  { label: "Azul Gamer", hex: "#22498a" },
+  { label: "Preta Stealth", hex: "#232630" },
+  { label: "Vermelha Racing", hex: "#b91c1c" },
+  { label: "Roxa Neon", hex: "#6d28d9" },
+  { label: "Rosa Sakura", hex: "#db2777" },
+  { label: "Verde Esmeralda", hex: "#15803d" },
+  { label: "Branca Gelo", hex: "#cbd5e1" },
+  { label: "Laranja Fogo", hex: "#ea580c" },
+  { label: "Amarela Ouro", hex: "#ca8a04" },
+];
+
 export type MobileQualityMode = "auto" | "low" | "medium" | "high";
 
 export interface RoomWindowView {
@@ -1050,10 +1082,18 @@ export interface RoomState {
   /** Estilo e cor personalizada do Guarda-Roupas 3D. */
   wardrobeStyle?: BookcaseStyleKey;
   wardrobeColor?: string | null;
-  /** Estilo, cor ou imagem da internet (com textura peluda fofinha!) do Tapete 3D. */
+  /** Estilo, cor ou imagem da internet (com textura peluda fofinha!) do Tapete 3D + escala livre ao esticar! */
   rugStyle?: RugStyleKey;
   rugColor?: string | null;
   rugImageUrl?: string | null;
+  rugScaleX?: number;
+  rugScaleZ?: number;
+  /** Edredom fofinho da cama (estampa, cor ou imagem personalizada!) */
+  bedBlanketStyle?: BedBlanketStyleKey;
+  bedBlanketColor?: string | null;
+  bedBlanketImageUrl?: string | null;
+  /** Cor personalizada da Cadeira Gamer 3D do quarto! */
+  chairColor?: string | null;
   /** Vídeo do YouTube tocando direto dentro da tela do monitor do PC gamer! */
   pcYoutubeUrl?: string | null;
   pcYoutubeTitle?: string | null;
@@ -1399,6 +1439,30 @@ export function normalizeRoomState(
           ? parsed.rugColor
           : "#31284a",
       rugImageUrl: typeof parsed.rugImageUrl === "string" ? parsed.rugImageUrl : null,
+      rugScaleX:
+        typeof parsed.rugScaleX === "number" && Number.isFinite(parsed.rugScaleX)
+          ? Math.max(0.55, Math.min(2.2, parsed.rugScaleX))
+          : 1,
+      rugScaleZ:
+        typeof parsed.rugScaleZ === "number" && Number.isFinite(parsed.rugScaleZ)
+          ? Math.max(0.55, Math.min(2.2, parsed.rugScaleZ))
+          : 1,
+      bedBlanketStyle:
+        parsed.bedBlanketStyle &&
+        (parsed.bedBlanketStyle === "custom" ||
+          BED_BLANKET_STYLES.some((b) => b.key === parsed.bedBlanketStyle))
+          ? parsed.bedBlanketStyle
+          : "navy-plush",
+      bedBlanketColor:
+        typeof parsed.bedBlanketColor === "string" && /^#[0-9a-f]{3,8}$/i.test(parsed.bedBlanketColor)
+          ? parsed.bedBlanketColor
+          : "#1e294a",
+      bedBlanketImageUrl:
+        typeof parsed.bedBlanketImageUrl === "string" ? parsed.bedBlanketImageUrl : null,
+      chairColor:
+        typeof parsed.chairColor === "string" && /^#[0-9a-f]{3,8}$/i.test(parsed.chairColor)
+          ? parsed.chairColor
+          : "#22498a",
       pcYoutubeUrl: typeof parsed.pcYoutubeUrl === "string" ? parsed.pcYoutubeUrl : null,
       pcYoutubeTitle: typeof parsed.pcYoutubeTitle === "string" ? parsed.pcYoutubeTitle : null,
       pcYoutubePlaying: Boolean(parsed.pcYoutubePlaying),

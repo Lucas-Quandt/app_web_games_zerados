@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Check,
   Crown,
@@ -8,6 +8,7 @@ import {
   Search,
   Send,
   ShoppingBag,
+  Sofa,
   Sparkles,
   Trophy,
   Users,
@@ -22,6 +23,8 @@ import {
   type RoomEconomyState,
   type ShopItemKey,
 } from "./roomEconomy";
+import type { ShopFurnitureKind } from "./roomShelfStore";
+import { renderShopFurniturePhotoUrls } from "./shopFurniture3d";
 import type { UserProfile } from "./supabaseApi";
 
 interface RoomGoalsShopModalProps {
@@ -137,41 +140,42 @@ const SHOP_ITEMS: Array<{
     badge: (s) => `Limite: ${s.maxBookcasesAllowed}/4`,
     alreadyMaxed: (s) => s.maxBookcasesAllowed >= 4,
   },
+];
+
+const FURNITURE_SHOP_ITEMS: Array<{
+  key: ShopItemKey;
+  kind: ShopFurnitureKind;
+  title: string;
+  desc: string;
+  price: number;
+}> = [
   {
     key: "furnitureSofa",
-    icon: "🛋️",
-    title: "Móvel: Sofá Gamer",
-    desc: "Sofá confortável com almofadas pra decorar o quarto 3D!",
+    kind: "sofa-gamer",
+    title: "Sofá Plataforma Fofinho",
+    desc: "Base de madeira + assento acolchoado e almofadas estampadas pro quarto!",
     price: ECONOMY_PRICES.furnitureSofa,
-    badge: (s) => (s.unlockedShopFurniture.includes("sofa-gamer") ? "✅ Liberado" : "Móvel 3D"),
-    alreadyMaxed: (s) => s.unlockedShopFurniture.includes("sofa-gamer"),
   },
   {
     key: "furnitureFridge",
-    icon: "🧊",
-    title: "Móvel: Frigobar LED",
-    desc: "Frigobar gamer com porta de vidro e iluminação neon!",
+    kind: "minifridge",
+    title: "Frigobar Grafite Inox",
+    desc: "Frigobar compacto moderno arredondado em aço escovado grafite!",
     price: ECONOMY_PRICES.furnitureFridge,
-    badge: (s) => (s.unlockedShopFurniture.includes("minifridge") ? "✅ Liberado" : "Móvel 3D"),
-    alreadyMaxed: (s) => s.unlockedShopFurniture.includes("minifridge"),
   },
   {
     key: "furniturePlant",
-    icon: "🌿",
-    title: "Móvel: Planta Monstera",
-    desc: "Vaso estiloso com planta decorativa pro cantinho do quarto!",
+    kind: "plant-monstera",
+    title: "Planta Tropical no Vaso",
+    desc: "Vaso verde-esmeralda brilhante com folhagem tropical realista!",
     price: ECONOMY_PRICES.furniturePlant,
-    badge: (s) => (s.unlockedShopFurniture.includes("plant-monstera") ? "✅ Liberado" : "Móvel 3D"),
-    alreadyMaxed: (s) => s.unlockedShopFurniture.includes("plant-monstera"),
   },
   {
     key: "furnitureArcade",
-    icon: "🕹️",
-    title: "Móvel: Fliperama Arcade",
-    desc: "Máquina arcade retrô com tela acesa e controles 3D!",
+    kind: "arcade-mini",
+    title: "Fliperama Arcade Clássico",
+    desc: "Cabine laranja retrô com tela CRT, 2 controles, botões e ficheiro!",
     price: ECONOMY_PRICES.furnitureArcade,
-    badge: (s) => (s.unlockedShopFurniture.includes("arcade-mini") ? "✅ Liberado" : "Móvel 3D"),
-    alreadyMaxed: (s) => s.unlockedShopFurniture.includes("arcade-mini"),
   },
 ];
 
@@ -189,6 +193,7 @@ export function RoomGoalsShopModal({
 }: RoomGoalsShopModalProps) {
   const isUnlimited = isCreatorAccount && !simulateRegularUser;
   const daysLeft = daysUntilNextMonth();
+  const furniturePhotos = useMemo(() => renderShopFurniturePhotoUrls(), []);
 
   // Painel do Criador -> enviar moedinhas pra qualquer usuário
   const [searchQ, setSearchQ] = useState("");
@@ -566,6 +571,85 @@ export function RoomGoalsShopModal({
           <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-200">
             <Lock size={11} /> Novas vagas (quadros extras, roupas, adesivos, estantes e figures) são desbloqueadas com moedinhas!
           </span>
+        </div>
+
+        {/* ESPAÇO DEDICADO DE MÓVEIS 3D COM FOTO REAL DE CADA MÓVEL */}
+        <div className="space-y-2.5 rounded-2xl bg-gradient-to-br from-sky-500/10 via-indigo-500/8 to-black/35 p-3.5 ring-1 ring-sky-400/35">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="flex items-center gap-1.5 text-xs font-extrabold text-sky-200">
+              <Sofa size={15} className="text-sky-300" /> Vitrine de Móveis 3D para o Quarto
+            </p>
+            <span className="text-[10.5px] text-white/60">
+              Veja exatamente como cada móvel 3D fica no seu quarto!
+            </span>
+          </div>
+
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            {FURNITURE_SHOP_ITEMS.map((mf) => {
+              const unlocked = summary.unlockedShopFurniture.includes(mf.kind);
+              const canAfford = summary.coinsBalance >= mf.price;
+              const photo = furniturePhotos[mf.kind];
+              return (
+                <div
+                  key={mf.key}
+                  className="flex flex-col overflow-hidden rounded-2xl bg-black/40 ring-1 ring-white/12 transition hover:ring-sky-400/45"
+                >
+                  <div className="relative flex h-36 w-full items-center justify-center bg-gradient-to-b from-[#1d2438] via-[#141928] to-[#0c0f18] p-2">
+                    {photo ? (
+                      <img
+                        src={photo}
+                        alt={mf.title}
+                        className="h-full w-full object-contain drop-shadow-[0_12px_18px_rgba(0,0,0,0.65)]"
+                      />
+                    ) : (
+                      <span className="text-xs text-white/50">Prévia 3D</span>
+                    )}
+                    <span className="absolute top-2 right-2 rounded-full bg-black/70 px-2 py-0.5 text-[9.5px] font-extrabold text-sky-200 ring-1 ring-white/15">
+                      {isUnlimited ? "∞ Livre" : unlocked ? "✅ Liberado" : "Móvel 3D"}
+                    </span>
+                  </div>
+                  <div className="flex flex-1 items-center justify-between gap-2 p-2.5">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-extrabold text-white">{mf.title}</p>
+                      <p className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-white/60">
+                        {mf.desc}
+                      </p>
+                    </div>
+                    {isUnlimited ? (
+                      <button
+                        type="button"
+                        onClick={() => onBuyItem(mf.key)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-amber-400 px-2.5 py-1.5 text-[10.5px] font-extrabold text-[#141a38] shadow hover:brightness-105"
+                      >
+                        Colocar
+                      </button>
+                    ) : unlocked ? (
+                      <button
+                        type="button"
+                        onClick={() => onBuyItem(mf.key)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-500/25 px-2.5 py-1.5 text-[10.5px] font-extrabold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/35"
+                      >
+                        <Check size={12} /> Colocar
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!canAfford}
+                        onClick={() => onBuyItem(mf.key)}
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-3 py-2 text-[11px] font-black transition ${
+                          canAfford
+                            ? "bg-[#ffb627] text-[#141a38] shadow hover:bg-[#ffd166]"
+                            : "cursor-not-allowed bg-white/8 text-white/40"
+                        }`}
+                      >
+                        <CoinIcon size={13} /> {mf.price}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {/* LOJA DE DESBLOQUEIOS COM MOEDINHAS */}
