@@ -30,6 +30,7 @@ import {
   CINEMA_END_Z,
   CINEMA_SCREEN_H,
   CINEMA_SCREEN_W,
+  CINEMA_SCREEN_Z,
   CORRIDOR_END_Z,
   CORRIDOR_MID_Z,
   CORRIDOR_NORTH_FACE_Z,
@@ -6390,14 +6391,14 @@ export class RoomThreeController {
     }
   }
 
-  /** Senta numa poltrona da Sala de Cinema olhando pro Telão Gigante! */
+  /** Senta no sofazão do Quarto do Cinema olhando pro Telão inteiro! */
   public sitInCinemaSeat(seatId: string) {
     const spec = this.cinemaComplex?.seats.get(seatId);
     if (!spec) return;
     this.seatedCinemaSeat = spec;
     this.desiredPos.set(spec.x, spec.eyeY, spec.z);
     this.desiredYaw = spec.yaw;
-    this.desiredPitch = 0.04;
+    this.desiredPitch = 0.11;
     this.callbacks.onSeatChange?.(spec);
   }
 
@@ -6405,7 +6406,7 @@ export class RoomThreeController {
     if (!this.seatedCinemaSeat) return;
     const prev = this.seatedCinemaSeat;
     this.seatedCinemaSeat = null;
-    this.desiredPos.set(prev.x, prev.floorY + 1.56, Math.max(CORRIDOR_END_Z + 0.7, prev.z - 0.55));
+    this.desiredPos.set(prev.x, prev.floorY + 1.56, Math.min(CINEMA_SCREEN_Z - 2.2, prev.z + 0.95));
     this.callbacks.onSeatChange?.(null);
   }
 
@@ -7423,8 +7424,8 @@ export class RoomThreeController {
       ] as [number, number, number],
       doorWorld: [DOOR_CENTER_X, 1.25, ROOM_FRONT_Z - 0.06] as [number, number, number],
       doorCamPos: [DOOR_CENTER_X - 0.2, 1.32, ROOM_FRONT_Z - 2.35] as [number, number, number],
-      cinemaScreenWorld: [0, FLOOR_Y + 1.98, 18.1] as [number, number, number],
-      cinemaCamPos: [0, 1.68, 10.6] as [number, number, number],
+      cinemaScreenWorld: [0, FLOOR_Y + 2.02, CINEMA_SCREEN_Z] as [number, number, number],
+      cinemaCamPos: [0, 1.48, 10.6] as [number, number, number],
     };
   }
 

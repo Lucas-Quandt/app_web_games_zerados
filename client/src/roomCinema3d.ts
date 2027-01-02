@@ -1,7 +1,7 @@
 // Corredor 3D + Quarto do Cinema 3D intimista vizinho ao Quarto!
 // - Sai pela porta do quarto (Z = 6.20) para um corredor estiloso (Z = 6.20..8.45)
-// - Porta dupla vizinha com letreiro neon "🎬 QUARTO DO CINEMA" abre para um lounge intimista (Z = 8.45..14.35)
-// - Telão gigante (7.4m x 3.45m) com suporte a YouTube 3D sincronizado, MP4 e Transmissão de Tela (VideoTexture!)
+// - Porta dupla vizinha com letreiro neon "🎬 QUARTO DO CINEMA" abre para um lounge intimista (Z = 8.45..16.68)
+// - Telão gigante (7.4m x 3.45m) a ~6.25m do sofazão pra enxergar a tela inteira com conforto!
 // - Um sofazão grande, arredondado e bem fofinho com 6 lugares pra você e seus amigos sentarem juntos!
 
 import * as THREE from "three";
@@ -12,12 +12,12 @@ export const CORRIDOR_END_Z = 8.45;
 export const CORRIDOR_MID_Z = (CORRIDOR_START_Z + CORRIDOR_END_Z) / 2;
 export const CORRIDOR_NORTH_FACE_Z = CORRIDOR_START_Z + 0.04;
 export const CORRIDOR_SOUTH_FACE_Z = CORRIDOR_END_Z - 0.06;
-export const CINEMA_END_Z = 14.35;
+export const CINEMA_END_Z = 16.68;
 export const CINEMA_DOOR_X = 0.0;
 export const CINEMA_DOOR_HALF_W = 0.82;
 export const CINEMA_SCREEN_W = 7.4;
 export const CINEMA_SCREEN_H = 3.45;
-export const CINEMA_SCREEN_Z = 14.12;
+export const CINEMA_SCREEN_Z = 16.45;
 
 export interface CinemaSeatSpec {
   id: string;
@@ -938,19 +938,20 @@ export function buildCinemaComplex3D(
   root.add(cinemaScreenMesh);
 
   // Luz suave projetada pelo telão no sofazão (distância contida dentro do Quarto do Cinema!)
-  const screenGlowLight = new THREE.PointLight(0x88b8ff, 1.15, 5.2, 1.65);
-  screenGlowLight.position.set(0, floorY + 2.05, CINEMA_SCREEN_Z - 1.1);
+  const screenGlowLight = new THREE.PointLight(0x88b8ff, 1.15, 6.8, 1.55);
+  screenGlowLight.position.set(0, floorY + 2.05, CINEMA_SCREEN_Z - 1.2);
   root.add(screenGlowLight);
 
   // Luzes de teto intimistas do Quarto do Cinema (distância contida pra nunca vazar pro corredor!)
   const housePos = isMobile
-    ? [[0, 11.4]]
+    ? [[0, 12.6]]
     : [
-        [-1.9, 11.4],
-        [1.9, 11.4],
+        [-2.0, 11.4],
+        [2.0, 11.4],
+        [0, 14.2],
       ];
   for (const [lx, lz] of housePos) {
-    const hl = new THREE.PointLight(0xffe1b5, isMobile ? 1.85 : 1.45, 4.8, 1.65);
+    const hl = new THREE.PointLight(0xffe1b5, isMobile ? 1.85 : 1.35, 5.4, 1.6);
     hl.position.set(lx!, floorY + cinemaH - 0.25, lz!);
     root.add(hl);
     houseLights.push(hl);
@@ -979,12 +980,11 @@ export function buildCinemaComplex3D(
   // Tapete macio acolhedor sob o sofazão
   const loungeRugMat = new THREE.MeshStandardMaterial({ color: 0x262234, roughness: 0.96 });
   disposables.push(loungeRugMat);
-  const loungeRug = new THREE.Mesh(makePlushGeo(6.4, 0.035, 3.1, 0.12), loungeRugMat);
-  loungeRug.position.set(0, floorY + 0.018, 11.15);
+  const sofaZ = 10.05;
+  const loungeRug = new THREE.Mesh(makePlushGeo(6.4, 0.035, 3.6, 0.12), loungeRugMat);
+  loungeRug.position.set(0, floorY + 0.018, sofaZ + 1.15);
   loungeRug.receiveShadow = true;
   root.add(loungeRug);
-
-  const sofaZ = 10.45;
   const sofaMainMat = new THREE.MeshStandardMaterial({ color: 0x474f63, roughness: 0.94, metalness: 0.0 });
   const sofaCushionMat = new THREE.MeshStandardMaterial({ color: 0x58627a, roughness: 0.94, metalness: 0.0 });
   const sofaBaseWoodMat = new THREE.MeshStandardMaterial({ color: 0x261912, roughness: 0.55 });
@@ -1066,14 +1066,18 @@ export function buildCinemaComplex3D(
     root.add(hitMesh);
     seatHitMeshes.push(hitMesh);
 
+    const seatZ = sofaZ + 0.14;
+    const distToScreen = CINEMA_SCREEN_Z - seatZ;
+    // Aponta suavemente pro centro do telão mesmo nos lugares das pontas, mantendo a tela 100% enquadrada!
+    const aimYaw = Math.PI - Math.atan2(sx * 0.72, distToScreen);
     seats.set(seatId, {
       id: seatId,
       label: `Sofá · Lugar ${idx + 1}`,
       x: sx,
       floorY,
-      eyeY: floorY + 1.22,
-      z: sofaZ + 0.18,
-      yaw: Math.PI, // olhando direto pro Telão (+Z)!
+      eyeY: floorY + 1.24,
+      z: seatZ,
+      yaw: aimYaw,
     });
   });
 
