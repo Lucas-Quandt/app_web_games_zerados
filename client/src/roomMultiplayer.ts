@@ -4,7 +4,7 @@
 // - Campainha ao vivo (ding-dong!) + abertura sincronizada da porta 3D quando o dono deixa entrar!
 
 import type { RealtimeChannel } from "@supabase/supabase-js";
-import type { BedsideMusicState, RoomState } from "./roomShelfStore";
+import type { BedsideMusicState, EquippedAvatarExtras, RoomState } from "./roomShelfStore";
 import { supabase } from "./supabase";
 
 export interface RoomFullStateSyncPayload {
@@ -67,6 +67,7 @@ export interface RemoteRoomPeer {
   skinTone: string;
   gender: "masculino" | "feminino" | "neutro";
   species?: string;
+  equippedExtras?: EquippedAvatarExtras;
   hairStyle: string;
   hairColor: string;
   x: number;
@@ -97,6 +98,7 @@ export interface LocalPeerIdentity {
   skinTone?: string;
   gender?: "masculino" | "feminino" | "neutro";
   species?: string;
+  equippedExtras?: EquippedAvatarExtras;
   hairStyle?: string;
   hairColor?: string;
 }
@@ -512,6 +514,7 @@ export class RoomMultiplayerClient {
           skinTone: this.me.skinTone || "#f3c6a5",
           gender: this.me.gender || "masculino",
           species: this.me.species || "human",
+          equippedExtras: this.me.equippedExtras,
           hairStyle: this.me.hairStyle || "curto",
           hairColor: this.me.hairColor || "#1c1917",
           ...initPose,
@@ -594,6 +597,10 @@ export class RoomMultiplayerClient {
             : (prev?.gender ?? "masculino"),
         species:
           typeof meta.species === "string" ? meta.species : (prev?.species ?? "human"),
+        equippedExtras:
+          meta.equippedExtras && typeof meta.equippedExtras === "object"
+            ? (meta.equippedExtras as EquippedAvatarExtras)
+            : prev?.equippedExtras,
         hairStyle:
           typeof meta.hairStyle === "string" ? meta.hairStyle : (prev?.hairStyle ?? "curto"),
         hairColor:

@@ -209,6 +209,10 @@ export interface RoomSceneCallbacks {
   }) => void;
   onPlacePosterAt?: (hit: { wall: RoomWallId; u: number; y: number }) => void;
   onFloorClick?: (zone: "room" | "corridor" | "cinema") => void;
+  onElevatorPanelChange?: (inside: boolean) => void;
+  onCorridorDoorbellClick?: () => void;
+  onPeepholeChange?: (active: boolean) => void;
+  onLockedCinemaDoorClick?: () => void;
   onPlaceStickerAt?: (target: {
     freePos: { x: number; y: number; z: number };
     freeNormal: { x: number; y: number; z: number };
@@ -2355,7 +2359,18 @@ export class RoomThreeController {
   private currentLedKey: RoomLedKey = "amber";
   private currentLedOn = true;
   private roomBrightness = 65;
+  private corridorBrightness = 70;
+  private cinemaBrightness = 60;
   private roomLightColor = "#fff4e0";
+  private elevatorDoorOpen = 0;
+  private elevatorDoorTargetOpen = false;
+  private elevatorDoorTimer = 0;
+  private elevatorRiding = false;
+  private insideElevator = false;
+  private corridorVisitorLocked = false;
+  private bedroomUnlockedByHost = false;
+  private peepholeActive = false;
+  private prePeepholePose: { pos: THREE.Vector3; yaw: number; pitch: number } | null = null;
   private ledBrightness = 80;
 
   // Interruptor 3D de luz ao lado da porta do quarto!
@@ -2982,10 +2997,10 @@ export class RoomThreeController {
     );
     lampDiffuser.position.set(0, ROOM_CEIL_Y - 0.065, 2.75);
     this.scene.add(lampDiffuser);
-    this.ceilLight = new THREE.PointLight(0xffe6ba, 2.2, 8.8, 1.45);
+    this.ceilLight = new THREE.PointLight(0xffe6ba, 2.2, 6.4, 1.6);
     this.ceilLight.position.set(0, ROOM_CEIL_Y - 0.22, 2.75);
     this.scene.add(this.ceilLight);
-    this.bedroomFillLight = new THREE.PointLight(0xffe6ba, 1.35, 7.6, 1.5);
+    this.bedroomFillLight = new THREE.PointLight(0xffe6ba, 1.35, 5.6, 1.6);
     this.bedroomFillLight.position.set(0, 1.95, 1.75);
     this.scene.add(this.bedroomFillLight);
 
@@ -3955,17 +3970,58 @@ export class RoomThreeController {
       }
     }
 
-    // 0a-cinema. Portas da Sala de Cinema, Telão Gigante e Poltronas Vermelhas (apenas quando fora do quarto!)
+    // 0a-cinema. Portas da Sala de Cinema, Telão Gigante, Elevador, Campainha e Olho Mágico (no corredor/cinema!)
     if (this.cinemaComplex && this.camPos.z >= CORRIDOR_START_Z - 0.35) {
+      if (this.camPos.z < CORRIDOR_END_Z + 0.2) {
+        // Campainha 3D e Olho Mágico 3D na porta do quarto (lado do corredor!)
+        const bellHits = this.raycaster.intersectObject(this.cinemaComplex.corridorDoorbellHitMesh, false);
+        if (bellHits.length > 0 && bellHits[0]!.distance < 4.5) {
+          this.renderer.domElement.style.cursor = "pointer";
+          this.callbacks.onEditableHover?.({
+            kind: "door",
+            label: "🔔 Campainha · Clique pra tocar a campainha do quarto!",
+            screenX,
+            screenY,
+          });
+          return;
+        }
+        const peepHits = this.raycaster.intersectObject(this.cinemaComplex.peepholeHitMesh, false);
+        if (peepHits.length > 0 && peepHits[0]!.distance < 3.5 && this.doorOpenAngle < 0.35) {
+          this.renderer.domElement.style.cursor = "pointer";
+          this.callbacks.onEditableHover?.({
+            kind: "door",
+            label: "👁️ Olho Mágico · Clique pra espiar dentro do quarto!",
+            screenX,
+            screenY,
+          });
+          return;
+        }
+        if (this.insideElevator) {
+          const epHits = this.raycaster.intersectObject(this.cinemaComplex.elevatorPanelHitMesh, false);
+          if (epHits.length > 0 && epHits[0]!.distance < 3.0) {
+            this.renderer.domElement.style.cursor = "pointer";
+            this.callbacks.onEditableHover?.({
+              kind: "door",
+              label: "🛗 Painel do Elevador · Clique pra escolher o andar de um amigo!",
+              screenX,
+              screenY,
+            });
+            return;
+          }
+        }
+      }
+
       const cDoorHits = this.raycaster.intersectObjects(
         this.cinemaComplex.cinemaDoorHitMeshes,
         false,
       );
       if (cDoorHits.length > 0 && cDoorHits[0]!.distance < 6.5) {
-        this.renderer.domElement.style.cursor = "pointer";
+        this.renderer.domElement.style.cursor = this.corridorVisitorLocked ? "not-allowed" : "pointer";
         this.callbacks.onEditableHover?.({
           kind: "cinema-door",
-          label: "🎬 Porta da Sala de Cinema · Clique pra abrir e entrar!",
+          label: this.corridorVisitorLocked
+            ? "🔒 Sala de Cinema trancada para visitantes do corredor"
+            : "🎬 Porta da Sala de Cinema · Clique pra abrir e entrar!",
           screenX,
           screenY,
         });
@@ -4194,11 +4250,11 @@ export class RoomThreeController {
           return;
         }
         const elevHits = this.raycaster.intersectObject(this.cinemaComplex.elevatorHitMesh, false);
-        if (elevHits.length > 0 && elevHits[0]!.distance < 6.0) {
+        if (elevHits.length > 0 && elevHits[0]!.distance < 6.0 && this.elevatorDoorOpen < 0.35) {
           this.renderer.domElement.style.cursor = "pointer";
           this.callbacks.onEditableHover?.({
             kind: "door",
-            label: "🛗 Elevador do Corredor · Em breve novos andares!",
+            label: "🛗 Elevador · Clique pra abrir as portas e visitar seus amigos!",
             screenX,
             screenY,
           });
@@ -4671,21 +4727,31 @@ export class RoomThreeController {
 
     const ambCol = new THREE.Color(this.roomLightColor || "#fff4e0");
 
-    // Luzes globais ficam numa base baixa constante pra iluminação do QUARTO nunca interferir no Corredor nem no Cinema!
-    this.hemiLight.color.setHex(0xfff6ea);
-    this.hemiLight.intensity = 0.24;
-    this.keyLight.color.setHex(0xfff4e0);
-    this.keyLight.intensity = 0.2;
-    this.fillLight.color.setHex(0x99bbff);
-    this.fillLight.intensity = 0.1;
-    this.renderer.toneMappingExposure = 1.08;
+    // Iluminação ambiente/direcional se adapta 100% à zona onde a câmera está!
+    // Assim, zerar o Corredor deixa o Corredor ESCURO DE VERDADE, e zerar o Cinema deixa o Cinema ESCURO DE VERDADE!
+    const activeZonePct =
+      this.peepholeActive || this.currentZone === "bedroom"
+        ? this.roomBrightness
+        : this.currentZone === "corridor"
+          ? this.corridorBrightness
+          : this.cinemaBrightness;
+    const zt = Math.max(0, Math.min(1, activeZonePct / 100));
 
-    // Iluminação local EXCLUSIVA do Quarto!
+    this.hemiLight.color.setHex(0xfff6ea);
+    this.hemiLight.intensity = 0.008 + zt * 0.28;
+    this.keyLight.color.setHex(0xfff4e0);
+    this.keyLight.intensity = zt * 0.22;
+    this.fillLight.color.setHex(0x99bbff);
+    this.fillLight.intensity = zt * 0.1;
+    this.renderer.toneMappingExposure = 0.92 + zt * 0.18;
+
+    // Iluminação local EXCLUSIVA do Quarto (cortada quando no corredor/cinema pra NUNCA vazar luz no teto do corredor!)
+    const bedZoneMult = this.peepholeActive || this.currentZone === "bedroom" ? 1 : 0.02;
     this.ceilLight.color.copy(ambCol);
-    this.ceilLight.intensity = rt * 3.35;
+    this.ceilLight.intensity = rt * 3.35 * bedZoneMult;
     if (this.bedroomFillLight) {
       this.bedroomFillLight.color.copy(ambCol);
-      this.bedroomFillLight.intensity = rt * 2.05;
+      this.bedroomFillLight.intensity = rt * 2.05 * bedZoneMult;
     }
     this.ceilDiffuserMat.color.copy(ambCol).multiplyScalar(0.18 + rt * 0.82);
 
@@ -4719,9 +4785,11 @@ export class RoomThreeController {
       0,
       Math.min(1, (primaryBc?.ledBrightness ?? this.ledBrightness) / 100),
     );
-    this.roomWallGlow.intensity = primaryLedOn
-      ? (this.isMobile && this.mobileTier !== "high" ? 2.85 : 2.2) * primaryLt
-      : 0.12 * rt;
+    const bedGlowMult = this.peepholeActive || this.currentZone === "bedroom" ? 1 : 0.02;
+    this.roomWallGlow.intensity =
+      (primaryLedOn
+        ? (this.isMobile && this.mobileTier !== "high" ? 2.85 : 2.2) * primaryLt
+        : 0.12 * rt) * bedGlowMult;
     if (this.isMobile) {
       const ledColorHex = primaryBc?.ledColor
         ? new THREE.Color(primaryBc.ledColor).getHex()
@@ -5318,8 +5386,20 @@ export class RoomThreeController {
   }
 
   private clampCameraPosition(pos: THREE.Vector3) {
-    pos.x = Math.max(-ROOM_HALF_W + 0.45, Math.min(ROOM_HALF_W - 0.45, pos.x));
-    pos.z = Math.max(0.46, Math.min(CINEMA_END_Z - 1.35, pos.z));
+    // Permite entrar na cabine do Elevador no final do corredor (parede esquerda em Z ≈ CORRIDOR_MID_Z)!
+    const inElevDoorZ = Math.abs(pos.z - CORRIDOR_MID_Z) <= 0.64;
+    const canEnterElev = inElevDoorZ && this.elevatorDoorOpen > 0.35;
+    const minX = canEnterElev || this.camPos.x < -ROOM_HALF_W + 0.1 ? -ROOM_HALF_W - 1.48 : -ROOM_HALF_W + 0.45;
+    pos.x = Math.max(minX, Math.min(ROOM_HALF_W - 0.45, pos.x));
+    if (pos.x < -ROOM_HALF_W + 0.25) {
+      // Dentro da cabine do elevador: limita Z às paredes internas da cabine!
+      pos.z = Math.max(CORRIDOR_MID_Z - 0.62, Math.min(CORRIDOR_MID_Z + 0.62, pos.z));
+      if (this.elevatorDoorOpen < 0.35 && pos.x > -ROOM_HALF_W - 0.32) {
+        pos.x = -ROOM_HALF_W - 0.32;
+      }
+    } else {
+      pos.z = Math.max(0.46, Math.min(CINEMA_END_Z - 1.35, pos.z));
+    }
     pos.y = Math.max(0.38, Math.min(2.65, pos.y));
 
     // Parede entre Quarto (Z <= 6.20) e Corredor (Z >= 6.20) — só atravessa pelo vão da porta aberta!
@@ -7027,11 +7107,150 @@ export class RoomThreeController {
   }
 
   public setCorridorLighting(brightnessPct: number, colorHex?: string) {
-    this.cinemaComplex?.setCorridorLight(brightnessPct, colorHex);
+    this.corridorBrightness = Math.max(0, Math.min(100, brightnessPct));
+    this.cinemaComplex?.setCorridorLight(this.corridorBrightness, colorHex);
+    this.applyLightingLevels();
   }
 
   public setCinemaLighting(brightnessPct: number, colorHex?: string) {
-    this.cinemaComplex?.setCinemaLight(brightnessPct, colorHex);
+    this.cinemaBrightness = Math.max(0, Math.min(100, brightnessPct));
+    this.cinemaComplex?.setCinemaLight(this.cinemaBrightness, colorHex);
+    this.applyLightingLevels();
+  }
+
+  public setCorridorVisitorLocked(locked: boolean) {
+    this.corridorVisitorLocked = locked;
+    if (locked) {
+      this.bedroomUnlockedByHost = false;
+      this.doorTargetOpen = false;
+      this.cinemaDoorTargetOpen = false;
+    }
+  }
+
+  public unlockVisitorBedroomDoor() {
+    this.bedroomUnlockedByHost = true;
+    this.doorTargetOpen = true;
+    this.doorAutoCloseTimer = 14;
+    if (this.peepholeActive) {
+      this.setPeepholeMode(false);
+    }
+  }
+
+  /** Posiciona o jogador DENTRO do elevador chegando no corredor e desliza as portas pra abrir! */
+  public startInsideElevator(floorLabel = "T  ●") {
+    this.elevatorRiding = false;
+    this.camPos.set(-ROOM_HALF_W - 1.05, 1.28, CORRIDOR_MID_Z);
+    this.desiredPos.copy(this.camPos);
+    this.camYaw = -Math.PI / 2; // olhando pra +X (saída do elevador pro corredor!)
+    this.desiredYaw = -Math.PI / 2;
+    this.camPitch = -0.02;
+    this.desiredPitch = -0.02;
+    this.currentZone = "corridor";
+    this.elevatorDoorOpen = 0;
+    this.elevatorDoorTargetOpen = false;
+    this.cinemaComplex?.setElevatorOpenAmount(0);
+    this.cinemaComplex?.setElevatorDisplayText(floorLabel);
+    this.applyLightingLevels();
+    window.setTimeout(() => {
+      if (this.disposed) return;
+      this.elevatorDoorTargetOpen = true;
+      this.elevatorDoorTimer = 8;
+    }, 350);
+  }
+
+  /** Fecha as portas do elevador, faz a animação de viagem (vibração + andares) e chama onArrive! */
+  public playElevatorRide(destLabel: string, onArrive: () => void) {
+    if (this.elevatorRiding) return;
+    this.elevatorRiding = true;
+    this.elevatorDoorTargetOpen = false;
+    this.elevatorDoorTimer = 0;
+    // Garante que o jogador está centralizado dentro da cabine olhando pra porta
+    this.desiredPos.set(-ROOM_HALF_W - 1.05, 1.28, CORRIDOR_MID_Z);
+    this.desiredYaw = -Math.PI / 2;
+    this.desiredPitch = 0;
+
+    // Som suave de elevador em movimento + bip de chegada (Web Audio)
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        const hum = ctx.createOscillator();
+        const humGain = ctx.createGain();
+        hum.type = "sine";
+        hum.frequency.setValueAtTime(68, ctx.currentTime);
+        hum.frequency.linearRampToValueAtTime(92, ctx.currentTime + 1.3);
+        humGain.gain.setValueAtTime(0.001, ctx.currentTime);
+        humGain.gain.linearRampToValueAtTime(0.045, ctx.currentTime + 0.3);
+        humGain.gain.linearRampToValueAtTime(0.001, ctx.currentTime + 1.5);
+        hum.connect(humGain).connect(ctx.destination);
+        hum.start();
+        hum.stop(ctx.currentTime + 1.55);
+
+        const ding = ctx.createOscillator();
+        const dingGain = ctx.createGain();
+        ding.type = "triangle";
+        ding.frequency.setValueAtTime(880, ctx.currentTime + 1.55);
+        dingGain.gain.setValueAtTime(0.001, ctx.currentTime + 1.55);
+        dingGain.gain.exponentialRampToValueAtTime(0.08, ctx.currentTime + 1.58);
+        dingGain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 2.1);
+        ding.connect(dingGain).connect(ctx.destination);
+        ding.start(ctx.currentTime + 1.55);
+        ding.stop(ctx.currentTime + 2.15);
+      }
+    } catch {
+      // ignora se áudio bloqueado
+    }
+
+    const steps = ["1 ▲", "2 ▲", "3 ▲", destLabel.slice(0, 8).toUpperCase()];
+    steps.forEach((lbl, idx) => {
+      window.setTimeout(() => {
+        if (!this.disposed) this.cinemaComplex?.setElevatorDisplayText(lbl);
+      }, 320 + idx * 340);
+    });
+
+    window.setTimeout(() => {
+      if (this.disposed) return;
+      this.elevatorRiding = false;
+      onArrive();
+    }, 1750);
+  }
+
+  /** Ativa ou sai do modo Olho Mágico (espia dentro do quarto com lente grande-angular limitada!). */
+  public setPeepholeMode(active: boolean) {
+    if (active === this.peepholeActive) return;
+    if (active) {
+      this.prePeepholePose = {
+        pos: this.camPos.clone(),
+        yaw: this.camYaw,
+        pitch: this.camPitch,
+      };
+      this.peepholeActive = true;
+      this.camPos.set(DOOR_CENTER_X, FLOOR_Y + 1.48, ROOM_FRONT_Z - 0.14);
+      this.desiredPos.copy(this.camPos);
+      this.camYaw = 0;
+      this.desiredYaw = 0;
+      this.camPitch = -0.05;
+      this.desiredPitch = -0.05;
+      this.camera.fov = 106; // Efeito olho mágico (grande-angular convexa!)
+      this.camera.updateProjectionMatrix();
+      this.applyLightingLevels();
+      this.callbacks.onPeepholeChange?.(true);
+    } else {
+      this.peepholeActive = false;
+      this.camera.fov = 52;
+      this.camera.updateProjectionMatrix();
+      if (this.prePeepholePose) {
+        this.camPos.copy(this.prePeepholePose.pos);
+        this.desiredPos.copy(this.prePeepholePose.pos);
+        this.camYaw = this.prePeepholePose.yaw;
+        this.desiredYaw = this.prePeepholePose.yaw;
+        this.camPitch = this.prePeepholePose.pitch;
+        this.desiredPitch = this.prePeepholePose.pitch;
+        this.prePeepholePose = null;
+      }
+      this.applyLightingLevels();
+      this.callbacks.onPeepholeChange?.(false);
+    }
   }
 
   public setZoneFloorStyle(
@@ -8120,13 +8339,47 @@ export class RoomThreeController {
       }
     }
 
-    // 0a-cinema. Portas da Sala de Cinema, Poltronas sentáveis e Telão Gigante (apenas fora do quarto!)
+    // 0a-cinema. Portas da Sala de Cinema, Elevador, Campainha 3D, Olho Mágico, Poltronas e Telão!
     if (this.cinemaComplex && this.camPos.z >= CORRIDOR_START_Z - 0.35) {
+      if (this.camPos.z < CORRIDOR_END_Z + 0.2) {
+        // Campainha 3D ao lado da porta do quarto
+        const bellHits = this.raycaster.intersectObject(this.cinemaComplex.corridorDoorbellHitMesh, false);
+        if (bellHits.length > 0 && bellHits[0]!.distance < 4.5) {
+          this.callbacks.onCorridorDoorbellClick?.();
+          return;
+        }
+        // Olho Mágico 3D na porta do quarto (espia dentro do quarto!)
+        const peepHits = this.raycaster.intersectObject(this.cinemaComplex.peepholeHitMesh, false);
+        if (peepHits.length > 0 && peepHits[0]!.distance < 3.5 && this.doorOpenAngle < 0.35) {
+          this.setPeepholeMode(true);
+          return;
+        }
+        // Painel interno do elevador -> abre lista de amigos
+        if (this.insideElevator) {
+          const epHits = this.raycaster.intersectObject(this.cinemaComplex.elevatorPanelHitMesh, false);
+          if (epHits.length > 0 && epHits[0]!.distance < 3.0) {
+            this.callbacks.onElevatorPanelChange?.(true);
+            return;
+          }
+        }
+        // Porta externa do elevador -> desliza e abre pra entrar!
+        const elevHits = this.raycaster.intersectObject(this.cinemaComplex.elevatorHitMesh, false);
+        if (elevHits.length > 0 && elevHits[0]!.distance < 6.0 && this.elevatorDoorOpen < 0.35) {
+          this.elevatorDoorTargetOpen = true;
+          this.elevatorDoorTimer = 9;
+          return;
+        }
+      }
+
       const cDoorHits = this.raycaster.intersectObjects(
         this.cinemaComplex.cinemaDoorHitMeshes,
         false,
       );
       if (cDoorHits.length > 0 && cDoorHits[0]!.distance < 6.5) {
+        if (this.corridorVisitorLocked) {
+          this.callbacks.onLockedCinemaDoorClick?.();
+          return;
+        }
         this.cinemaDoorTargetOpen = !this.cinemaDoorTargetOpen;
         this.cinemaDoorTimer = this.cinemaDoorTargetOpen ? 10 : 0;
         return;
@@ -10152,8 +10405,14 @@ export class RoomThreeController {
       }
     }
 
-    // Caminhada livre em primeira pessoa pelo quarto todo (WASD / Setas + Subir/Descer altura!)
-    if (!this.inspectingUid && !this.inspectingFigureId && !this.readingGuideBook) {
+    // Caminhada livre em primeira pessoa pelo quarto todo (desabilitada durante Olho Mágico e viagem de Elevador!)
+    if (
+      !this.inspectingUid &&
+      !this.inspectingFigureId &&
+      !this.readingGuideBook &&
+      !this.peepholeActive &&
+      !this.elevatorRiding
+    ) {
       const walkSpeed = (this.isMobile ? 2.75 : 2.35) * dt;
       const turnYawSpeed = 2.2 * dt;
       const turnPitchSpeed = 1.55 * dt;
@@ -10236,13 +10495,20 @@ export class RoomThreeController {
       }
     }
 
-    // Auto-abre a porta do quarto quando o jogador chega bem perto dela (pra ir pro corredor/Cinema!)
-    if (!this.doorEntryAnim) {
+    // No modo Olho Mágico, limita o ângulo de visão para parecer um olho mágico real na porta!
+    if (this.peepholeActive) {
+      this.desiredYaw = Math.max(-0.72, Math.min(0.72, this.desiredYaw));
+      this.desiredPitch = Math.max(-0.46, Math.min(0.44, this.desiredPitch));
+    }
+
+    // Auto-abre a porta do quarto / cinema / elevador quando o jogador chega perto (respeitando bloqueio de visitante!)
+    if (!this.doorEntryAnim && !this.peepholeActive && !this.elevatorRiding) {
       const distBedDoor = Math.hypot(
         this.camPos.x - DOOR_CENTER_X,
         this.camPos.z - CORRIDOR_START_Z,
       );
-      if (distBedDoor < 1.35) {
+      const canAutoOpenBed = !this.corridorVisitorLocked || this.bedroomUnlockedByHost;
+      if (canAutoOpenBed && distBedDoor < 1.35) {
         this.doorTargetOpen = true;
         this.doorAutoCloseTimer = Math.max(this.doorAutoCloseTimer, 2.2);
       }
@@ -10250,10 +10516,37 @@ export class RoomThreeController {
         this.camPos.x - CINEMA_DOOR_X,
         this.camPos.z - CORRIDOR_END_Z,
       );
-      if (distCinDoor < 1.65) {
+      if (!this.corridorVisitorLocked && distCinDoor < 1.65) {
         this.cinemaDoorTargetOpen = true;
         this.cinemaDoorTimer = Math.max(this.cinemaDoorTimer, 2.8);
       }
+      const distElev = Math.hypot(
+        this.camPos.x - -ROOM_HALF_W,
+        this.camPos.z - CORRIDOR_MID_Z,
+      );
+      if (distElev < 1.55) {
+        this.elevatorDoorTargetOpen = true;
+        this.elevatorDoorTimer = Math.max(this.elevatorDoorTimer, 3.2);
+      }
+    }
+
+    // Animação suave da porta do Elevador + detecção de entrada na cabine 3D!
+    if (this.elevatorDoorTimer > 0 && !this.elevatorRiding) {
+      this.elevatorDoorTimer = Math.max(0, this.elevatorDoorTimer - dt);
+      if (this.elevatorDoorTimer === 0 && !this.insideElevator) {
+        this.elevatorDoorTargetOpen = false;
+      }
+    }
+    const targetElevOpen = this.elevatorDoorTargetOpen && !this.elevatorRiding ? 1 : 0;
+    this.elevatorDoorOpen += (targetElevOpen - this.elevatorDoorOpen) * (1 - Math.exp(-dt * 4.8));
+    this.cinemaComplex?.setElevatorOpenAmount(this.elevatorDoorOpen);
+
+    const nowInElev =
+      this.camPos.x < -ROOM_HALF_W - 0.16 &&
+      Math.abs(this.camPos.z - CORRIDOR_MID_Z) < 0.85;
+    if (nowInElev !== this.insideElevator) {
+      this.insideElevator = nowInElev;
+      this.callbacks.onElevatorPanelChange?.(nowInElev);
     }
 
     // Animação suave da porta dupla da Sala de Cinema
@@ -10265,7 +10558,7 @@ export class RoomThreeController {
     this.cinemaDoorOpen += (targetCinOpen - this.cinemaDoorOpen) * (1 - Math.exp(-dt * 5.2));
     this.cinemaComplex?.setDoorOpenAmount(this.cinemaDoorOpen);
 
-    // Detecta mudança de cômodo (Quarto <-> Corredor <-> Sala de Cinema)
+    // Detecta mudança de cômodo (Quarto <-> Corredor <-> Sala de Cinema) e atualiza iluminação independente!
     const nextZone: "bedroom" | "corridor" | "cinema" =
       this.camPos.z >= CORRIDOR_END_Z
         ? "cinema"
@@ -10274,6 +10567,7 @@ export class RoomThreeController {
           : "bedroom";
     if (nextZone !== this.currentZone) {
       this.currentZone = nextZone;
+      this.applyLightingLevels();
       this.callbacks.onZoneChange?.(nextZone);
     }
 
@@ -10298,6 +10592,11 @@ export class RoomThreeController {
     }
 
     this.camera.position.copy(this.camPos);
+    if (this.elevatorRiding) {
+      // Vibração sutil e realista da cabine do elevador se movendo!
+      this.camera.position.y += Math.sin(now * 0.045) * 0.008;
+      this.camera.position.x += Math.cos(now * 0.032) * 0.003;
+    }
     this.camera.rotation.set(this.camPitch, this.camYaw, 0, "YXZ");
 
     const camForward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);

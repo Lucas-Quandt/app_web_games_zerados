@@ -2915,6 +2915,7 @@ export function App({
   const presenceClientRef = useRef<GlobalAppPresenceClient | null>(null);
   const roomFsHostRef = useRef<HTMLDivElement | null>(null);
   const [autoEnterRoom, setAutoEnterRoom] = useState(false);
+  const [arriveViaElevator, setArriveViaElevator] = useState(false);
   const prevFriendsInRoomRef = useRef<Set<string>>(new Set());
   const friendsListRef = useRef(friendsList);
   friendsListRef.current = friendsList;
@@ -3798,9 +3799,11 @@ export function App({
               friendRequestPending={isVisitingPending}
               fullscreenHostRef={roomFsHostRef}
               autoEnter={autoEnterRoom}
+              arriveViaElevator={arriveViaElevator}
               onGoToMyRoom={
                 isVisiting
                   ? () => {
+                      setArriveViaElevator(false);
                       setAutoEnterRoom(true);
                       setVisitingProfile(null);
                     }
@@ -3809,9 +3812,17 @@ export function App({
               onVisitFriendRoom={(friendProf) => {
                 const peer = onlineUsers.get(friendProf.userId);
                 const isInsideOwn = peer?.status === "in_own_room";
+                setArriveViaElevator(false);
                 // Regra: se o amigo estiver dentro do quarto dele, abre a porta pra tocar a campainha; se não estiver, entra direto!
                 setAutoEnterRoom(!isInsideOwn);
                 setVisitingProfile(friendProf);
+                setTab("quarto");
+              }}
+              onElevatorNavigate={(targetProf) => {
+                // Chega pelo ELEVADOR direto no corredor do amigo (ou de volta ao próprio corredor)!
+                setArriveViaElevator(true);
+                setAutoEnterRoom(true);
+                setVisitingProfile(targetProf);
                 setTab("quarto");
               }}
               onSendFriendRequest={

@@ -504,6 +504,33 @@ export type RoomWallId =
   | "ceiling-corridor"
   | "ceiling-cinema";
 
+export type ExtraGarmentKind =
+  | "regata"
+  | "moletom"
+  | "casaco"
+  | "sobretudo"
+  | "oculos"
+  | "bone"
+  | "chapeu";
+
+export interface ExtraGarmentItem {
+  id: string;
+  kind: ExtraGarmentKind;
+  name: string;
+  color: string;
+  design: string;
+  imageUrl?: string | null;
+}
+
+export interface EquippedAvatarExtras {
+  topKind?: "camisa" | "regata" | "moletom" | "casaco" | "sobretudo";
+  topColor?: string;
+  topDesign?: string;
+  topImageUrl?: string | null;
+  glasses?: { color: string; design: string } | null;
+  headwear?: { kind: "bone" | "chapeu"; color: string; design: string } | null;
+}
+
 export type RoomZoneId = "room" | "corridor" | "cinema";
 export type PosterSizeKey = "small" | "medium" | "large" | "wide";
 
@@ -998,6 +1025,9 @@ export interface RoomState {
   /** Iluminação independente da Sala de Cinema (0 .. 100 + cor). */
   cinemaBrightness?: number;
   cinemaLightColor?: string;
+  /** Peças extras de roupa & acessórios (regata, moletom, casaco, sobretudo, óculos, boné, chapéu). */
+  savedExtraGarments?: ExtraGarmentItem[];
+  equippedExtras?: EquippedAvatarExtras;
   /** Intensidade das fitas LED da estante (0 .. 100). */
   ledBrightness: number;
   /** Papel de parede personalizado na tela do PC do quarto. */
@@ -1323,6 +1353,13 @@ export function normalizeRoomState(
         /^#[0-9a-f]{3,8}$/i.test(parsed.cinemaLightColor)
           ? parsed.cinemaLightColor
           : "#ffe1b5",
+      savedExtraGarments: Array.isArray(parsed.savedExtraGarments)
+        ? parsed.savedExtraGarments
+        : [],
+      equippedExtras:
+        parsed.equippedExtras && typeof parsed.equippedExtras === "object"
+          ? parsed.equippedExtras
+          : undefined,
       ledBrightness:
         typeof parsed.ledBrightness === "number"
           ? Math.max(0, Math.min(100, parsed.ledBrightness))

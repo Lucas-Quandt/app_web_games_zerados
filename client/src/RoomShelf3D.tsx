@@ -117,6 +117,7 @@ import { RoomGoalsShopModal } from "./RoomGoalsShopModal";
 import type { CinemaSeatSpec } from "./roomCinema3d";
 import { GUIDE_BOOK_SPREAD_COUNT } from "./roomFurniture3d";
 import {
+  RoomDoorLobbyClient,
   RoomMultiplayerClient,
   type CinemaSyncPayload,
   type DoorbellRequest,
@@ -366,8 +367,10 @@ export interface RoomShelf3DProps {
   onExitVisit?: () => void;
   fullscreenHostRef?: React.RefObject<HTMLDivElement | null>;
   autoEnter?: boolean;
+  arriveViaElevator?: boolean;
   onGoToMyRoom?: () => void;
   onVisitFriendRoom?: (friendProfile: UserProfile) => void;
+  onElevatorNavigate?: (targetProfile: UserProfile | null) => void;
   onlineUsers?: Map<string, GlobalOnlinePeer>;
 }
 
@@ -433,8 +436,10 @@ function RoomShelf3DInner({
   onProfileUpdated,
   onExitVisit,
   fullscreenHostRef,
+  arriveViaElevator = false,
   onGoToMyRoom,
   onVisitFriendRoom,
+  onElevatorNavigate,
   onlineUsers,
   enterViaDoorway,
   onLeaveDoor,
@@ -464,6 +469,15 @@ function RoomShelf3DInner({
   const [wallPanelTarget, setWallPanelTarget] = useState<"walls" | "floor">("walls");
   const [floorEditZone, setFloorEditZone] = useState<"room" | "corridor" | "cinema">("room");
   const [friendsDrawerOpen, setFriendsDrawerOpen] = useState(false);
+  const [elevatorPanelOpen, setElevatorPanelOpen] = useState(false);
+  const [elevatorRidingLabel, setElevatorRidingLabel] = useState<string | null>(null);
+  const [peepholeOpen, setPeepholeOpen] = useState(false);
+  const [corridorHostInside, setCorridorHostInside] = useState(false);
+  const corridorHostInsideRef = useRef(false);
+  corridorHostInsideRef.current = corridorHostInside;
+  const corridorLobbyRef = useRef<RoomDoorLobbyClient | null>(null);
+  const filePickerFullscreenGuardRef = useRef(false);
+  const wantNativeFullscreenRef = useRef(false);
   const [wallStyleTargetWall, setWallStyleTargetWall] = useState<RoomWallId | null>(null);
   const [wallStyleScope, setWallStyleScope] = useState<"single" | "all">("all");
   const [wallTab, setWallTab] = useState<"presets" | "color" | "google">("presets");
@@ -1181,6 +1195,7 @@ function RoomShelf3DInner({
         skinTone: myProfile.skinTone,
         gender: myProfile.gender,
         species: myProfile.species,
+        equippedExtras: room.equippedExtras,
         hairStyle: myProfile.hairStyle,
         hairColor: myProfile.hairColor,
       },
@@ -1552,6 +1567,7 @@ function RoomShelf3DInner({
     myProfile?.skinTone,
     myProfile?.gender,
     myProfile?.species,
+    room.equippedExtras,
     myProfile?.hairStyle,
     myProfile?.hairColor,
   ]);
@@ -1635,6 +1651,7 @@ function RoomShelf3DInner({
       skinTone: prof.skinTone,
       gender: prof.gender,
       species: prof.species,
+      equippedExtras: roomRef.current.equippedExtras,
       hairStyle: prof.hairStyle,
       hairColor: prof.hairColor,
       x: 0,
@@ -1668,6 +1685,7 @@ function RoomShelf3DInner({
     myProfile?.skinTone,
     myProfile?.gender,
     myProfile?.species,
+    room.equippedExtras,
     myProfile?.hairStyle,
     myProfile?.hairColor,
   ]);
@@ -2100,6 +2118,28 @@ function RoomShelf3DInner({
           setWallPanelTarget("floor");
           setWallStyleOpen(true);
         },
+        onElevatorPanelChange: (inside) => {
+          setElevatorPanelOpen(inside);
+        },
+        onPeepholeChange: (active) => {
+          setPeepholeOpen(active);
+        },
+        onLockedCinemaDoorClick: () => {
+          setRoomToast("🔒 A Sala de Cinema está trancada para visitantes do corredor!");
+        },
+        onCorridorDoorbellClick: () => {
+          if (!readOnly) {
+            controllerRef.current?.triggerDoorOpen(8);
+            return;
+          }
+          if (!corridorHostInsideRef.current) {
+            controllerRef.current?.unlockVisitorBedroomDoor();
+            setRoomToast("🚪 O dono não está no quarto — porta aberta, pode entrar!");
+            return;
+          }
+          corridorLobbyRef.current?.ringDoorbell();
+          setRoomToast("🔔 Campainha tocada! Aguarde o dono abrir ou olhe pelo Olho Mágico da porta!");
+        },
         onWallClick: ({ wall, u, y, screenX, screenY }) => {
           setHoverInfo(null);
           setShelfDialog(null);
@@ -2452,7 +2492,12 @@ function RoomShelf3DInner({
       });
       controllerRef.current = ctrl;
       syncMyMirrorAvatar(ctrl, myProfileRef.current);
-      if (enterViaDoorway) {
+      if (arriveViaElevator) {
+        if (readOnly) {
+          ctrl.setCorridorVisitorLocked(true);
+        }
+        ctrl.startInsideElevator(roomOwnerProfile?.username || "T  ●");
+      } else if (enterViaDoorway) {
         ctrl.enterFromDoorway();
       }
       setWebglError(null);
@@ -3321,35 +3366,117 @@ function RoomShelf3DInner({
     controllerRef.current?.setMobileQualityMode(room.mobileQuality);
   }, [room.mobileQuality]);
 
-  // Acompanha entrada/saída de Tela Cheia nativa + orientação mobile (retrato/paisagem)
+  // Lobby de campainha ao vivo quando o visitante chega pelo Elevador no corredor de um amigo!
   useEffect(() => {
+    if (!readOnly || !arriveViaElevator || !roomOwnerUserId || !myProfile) return;
+    const lobby = new RoomDoorLobbyClient(
+      roomOwnerUserId,
+      {
+        userId: myProfile.userId,
+        username: myProfile.username,
+        displayName: myProfile.displayName,
+        avatarUrl: myProfile.avatarUrl,
+        avatarColor: myProfile.avatarColor,
+      },
+      {
+        onLobbyPresence: ({ isHostInside }) => {
+          setCorridorHostInside(isHostInside);
+        },
+        onDoorbellReply: (allowed) => {
+          if (allowed) {
+            controllerRef.current?.unlockVisitorBedroomDoor();
+            setRoomToast("🚪 Seu amigo abriu a porta! Pode entrar no quarto!");
+          } else {
+            setRoomToast("🚪 O dono não pôde abrir agora. Você pode espiar pelo Olho Mágico da porta!");
+          }
+        },
+      },
+    );
+    corridorLobbyRef.current = lobby;
+    return () => {
+      corridorLobbyRef.current = null;
+      lobby.dispose();
+    };
+  }, [readOnly, arriveViaElevator, roomOwnerUserId, myProfile?.userId]);
+
+  // Acompanha entrada/saída de Tela Cheia nativa (NÃO sai do fullscreen ao abrir seletor de foto do PC!) + orientação mobile
+  useEffect(() => {
+    const onCaptureClick = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && target.tagName === "INPUT" && (target as HTMLInputElement).type === "file") {
+        if (document.fullscreenElement || wantNativeFullscreenRef.current) {
+          filePickerFullscreenGuardRef.current = true;
+          wantNativeFullscreenRef.current = true;
+        }
+      } else if (wantNativeFullscreenRef.current && !document.fullscreenElement) {
+        // Assim que o usuário clica de volta após escolher a foto, reativa o fullscreen nativo suavemente!
+        const host = fullscreenHostRef?.current ?? viewportRef.current;
+        if (host?.requestFullscreen) {
+          host.requestFullscreen().catch(() => {});
+        }
+      }
+    };
+    const onWindowFocus = () => {
+      if (filePickerFullscreenGuardRef.current) {
+        window.setTimeout(() => {
+          filePickerFullscreenGuardRef.current = false;
+        }, 700);
+      }
+    };
     const onFsChange = () => {
       const active = Boolean(document.fullscreenElement);
-      setIsFullscreen(active);
-      if (active) setRotateHintDismissed(false);
+      if (active) {
+        wantNativeFullscreenRef.current = true;
+        setIsFullscreen(true);
+        setRotateHintDismissed(false);
+      } else if (filePickerFullscreenGuardRef.current) {
+        // O navegador saiu do fullscreen nativo só porque o Explorer de arquivos abriu: mantém tela cheia CSS ativa!
+        setIsFullscreen(true);
+      } else {
+        wantNativeFullscreenRef.current = false;
+        setIsFullscreen(false);
+      }
+    };
+    const onKeyEsc = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && peepholeOpen) {
+        controllerRef.current?.setPeepholeMode(false);
+      }
     };
     const onViewportChange = () => {
       const coarse = window.matchMedia?.("(pointer: coarse)")?.matches ?? false;
       setIsTouchMobile(coarse || (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024));
       setIsPortrait(window.innerHeight > window.innerWidth);
     };
+    document.addEventListener("click", onCaptureClick, true);
+    window.addEventListener("focus", onWindowFocus);
     document.addEventListener("fullscreenchange", onFsChange);
+    window.addEventListener("keydown", onKeyEsc);
     window.addEventListener("resize", onViewportChange);
     window.addEventListener("orientationchange", onViewportChange);
     return () => {
+      document.removeEventListener("click", onCaptureClick, true);
+      window.removeEventListener("focus", onWindowFocus);
       document.removeEventListener("fullscreenchange", onFsChange);
+      window.removeEventListener("keydown", onKeyEsc);
       window.removeEventListener("resize", onViewportChange);
       window.removeEventListener("orientationchange", onViewportChange);
     };
-  }, []);
+  }, [peepholeOpen]);
 
   async function handleToggleFullscreen() {
     const el = fullscreenHostRef?.current ?? viewportRef.current;
     if (!el) return;
     try {
       if (document.fullscreenElement) {
+        wantNativeFullscreenRef.current = false;
+        filePickerFullscreenGuardRef.current = false;
         await document.exitFullscreen();
+      } else if (isFullscreen) {
+        wantNativeFullscreenRef.current = false;
+        filePickerFullscreenGuardRef.current = false;
+        setIsFullscreen(false);
       } else if (el.requestFullscreen) {
+        wantNativeFullscreenRef.current = true;
         setRotateHintDismissed(false);
         await el.requestFullscreen();
         if (isTouchMobile) {
@@ -12112,7 +12239,168 @@ function RoomShelf3DInner({
           </div>
         )}
 
-        {/* MODAL DO GUARDA-ROUPAS 3D (camisas, calças, bermudas + presentes + cor e estilo do armário!) */}
+        {/* PAINEL DO ELEVADOR 3D (dentro da cabine: fotos de perfil dos amigos com luz verde/vermelha + viagem de andar!) */}
+        {(elevatorPanelOpen || elevatorRidingLabel) && !inspectingItem && !inspectingFigure && !peepholeOpen && (() => {
+          const acceptedFriends = friends
+            .filter((f) => f.status === "accepted")
+            .sort((a, b) => {
+              const aIn = onlineUsers?.get(a.profile.userId)?.status === "in_own_room" ? 2 : onlineUsers?.has(a.profile.userId) ? 1 : 0;
+              const bIn = onlineUsers?.get(b.profile.userId)?.status === "in_own_room" ? 2 : onlineUsers?.has(b.profile.userId) ? 1 : 0;
+              return bIn - aIn;
+            });
+          return (
+            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-end p-4">
+              <div
+                className="pointer-events-auto w-full max-w-xs space-y-3 rounded-3xl border border-slate-400/35 bg-gradient-to-b from-[#1e2430]/96 via-[#141821]/96 to-[#0c0f16]/96 p-4 text-white shadow-2xl backdrop-blur-md"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                  <div>
+                    <h3 className="font-[family-name:var(--font-display)] flex items-center gap-1.5 text-sm font-extrabold text-amber-300">
+                      🛗 Painel do Elevador
+                    </h3>
+                    <p className="text-[10.5px] text-white/60">
+                      {elevatorRidingLabel
+                        ? `Indo para o andar de ${elevatorRidingLabel}...`
+                        : "Escolha o andar de um amigo (passe o mouse pra ver o nome)"}
+                    </p>
+                  </div>
+                  {!elevatorRidingLabel && (
+                    <button
+                      type="button"
+                      onClick={() => setElevatorPanelOpen(false)}
+                      className="rounded-full bg-white/10 p-1 text-white/70 hover:text-white"
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+
+                {elevatorRidingLabel ? (
+                  <div className="flex flex-col items-center justify-center gap-2 py-6">
+                    <div className="flex h-14 w-28 items-center justify-center rounded-xl border-2 border-slate-500 bg-black font-mono text-lg font-black tracking-widest text-amber-400 shadow-inner">
+                      <span className="animate-pulse">▲ {elevatorRidingLabel.slice(0, 7)}</span>
+                    </div>
+                    <p className="text-xs font-bold text-amber-200/90">
+                      Portas fechadas · Elevador em movimento...
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between rounded-xl bg-black/35 px-2.5 py-1.5 text-[10px] font-bold text-white/70">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
+                        No quarto (online)
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2.5 w-2.5 rounded-full bg-rose-500 shadow-[0_0_8px_#f43f5e]" />
+                        Offline
+                      </span>
+                    </div>
+
+                    {readOnly && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setElevatorRidingLabel("Meu Andar");
+                          controllerRef.current?.playElevatorRide("MEU", () => {
+                            setElevatorRidingLabel(null);
+                            setElevatorPanelOpen(false);
+                            onElevatorNavigate?.(null);
+                          });
+                        }}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-2xl bg-[#ffb627] py-2 text-xs font-extrabold text-[#141a38] shadow hover:brightness-105"
+                      >
+                        <Home size={14} /> Voltar de elevador pro meu andar
+                      </button>
+                    )}
+
+                    {acceptedFriends.length === 0 ? (
+                      <p className="py-4 text-center text-xs text-white/55">
+                        Adicione amigos pra ver os andares deles aqui no painel do elevador!
+                      </p>
+                    ) : (
+                      <div className="grid max-h-64 grid-cols-3 gap-2.5 overflow-y-auto p-1">
+                        {acceptedFriends.map((f) => {
+                          const peer = onlineUsers?.get(f.profile.userId);
+                          const inRoom = peer?.status === "in_own_room";
+                          const isOnlineSite = Boolean(peer);
+                          const isHere = roomOwnerUserId === f.profile.userId;
+                          return (
+                            <button
+                              key={f.friendshipId}
+                              type="button"
+                              disabled={isHere}
+                              title={`${f.profile.displayName || f.profile.username} (@${f.profile.username}) · ${
+                                inRoom ? "Online no quarto" : isOnlineSite ? "Online no site" : "Offline"
+                              }`}
+                              onClick={() => {
+                                setElevatorRidingLabel(`@${f.profile.username}`);
+                                controllerRef.current?.playElevatorRide(f.profile.username, () => {
+                                  setElevatorRidingLabel(null);
+                                  setElevatorPanelOpen(false);
+                                  onElevatorNavigate?.(f.profile);
+                                });
+                              }}
+                              className={`group relative flex flex-col items-center justify-center rounded-2xl border p-2 transition ${
+                                isHere
+                                  ? "border-amber-400/60 bg-amber-400/15 opacity-75"
+                                  : "border-slate-500/40 bg-black/45 hover:scale-105 hover:border-amber-300/80 hover:bg-slate-800/75"
+                              }`}
+                            >
+                              <span
+                                className={`mb-1.5 h-2.5 w-2.5 rounded-full ${
+                                  inRoom
+                                    ? "bg-emerald-400 shadow-[0_0_10px_#34d399]"
+                                    : isOnlineSite
+                                      ? "bg-emerald-300/80 shadow-[0_0_6px_#6ee7b7]"
+                                      : "bg-rose-500 shadow-[0_0_8px_#f43f5e]"
+                                }`}
+                              />
+                              <ProfileAvatar profile={f.profile} size="sm" />
+                              <span className="pointer-events-none absolute -top-7 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/95 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-200 opacity-0 shadow-xl ring-1 ring-amber-400/50 transition group-hover:opacity-100">
+                                @{f.profile.username}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* EFEITO VISUAL DO OLHO MÁGICO DA PORTA (lente circular + borda de latão + limite de ângulo!) */}
+        {peepholeOpen && (
+          <div className="pointer-events-none absolute inset-0 z-45">
+            <div
+              className="absolute inset-0"
+              style={{
+                background:
+                  "radial-gradient(circle at center, transparent 32%, rgba(8,10,16,0.28) 42%, rgba(3,4,8,0.88) 52%, rgba(0,0,0,0.99) 62%)",
+              }}
+            />
+            <div className="absolute top-1/2 left-1/2 h-[min(78vmin,640px)] w-[min(78vmin,640px)] -translate-x-1/2 -translate-y-1/2 rounded-full border-[6px] border-amber-600/55 shadow-[inset_0_0_60px_rgba(0,0,0,0.85),0_0_40px_rgba(0,0,0,0.95)]" />
+
+            <div className="pointer-events-auto absolute top-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/85 px-4 py-2 text-xs font-extrabold text-amber-200 shadow-2xl ring-1 ring-amber-400/45 backdrop-blur-md">
+              <Eye size={14} className="text-amber-300" />
+              <span>Olho Mágico · Arraste pra olhar pro lado dentro do quarto</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => controllerRef.current?.setPeepholeMode(false)}
+              className="pointer-events-auto absolute bottom-6 left-1/2 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-white px-5 py-2.5 text-xs font-extrabold text-[#141a38] shadow-2xl hover:bg-amber-200"
+            >
+              <X size={14} /> Sair do olho mágico (Esc)
+            </button>
+          </div>
+        )}
+
+        {/* MODAL DO GUARDA-ROUPAS 3D (camisas, regatas, moletons, casacos, sobretudo, calças, bermudas, óculos, boné, chapéu + cabide!) */}
         {!readOnly && wardrobeOpen && myProfile && (
           <WardrobeModal
             profile={myProfile}
@@ -12120,6 +12408,16 @@ function RoomShelf3DInner({
             unclaimedClothingGiftsCount={unclaimedClothingGifts.length}
             wardrobeStyle={room.wardrobeStyle ?? "dark-walnut"}
             wardrobeColor={room.wardrobeColor ?? null}
+            savedExtraGarments={room.savedExtraGarments ?? []}
+            equippedExtras={room.equippedExtras}
+            onSaveExtraGarments={(nextItems, nextEq, toastMsg) => {
+              setRoom((prev) => ({
+                ...prev,
+                savedExtraGarments: nextItems,
+                equippedExtras: nextEq,
+              }));
+              if (toastMsg) setRoomToast(toastMsg);
+            }}
             onChangeWardrobeAppearance={({ style, color }) => {
               setRoom((prev) => ({
                 ...prev,

@@ -1029,6 +1029,152 @@ export function buildRemoteAvatar3D(
   };
   populateCreatureFeatures(peer.species);
 
+  // Acessórios e peças extras de roupa em 3D (Regata, Moletom, Casaco, Sobretudo, Óculos, Boné, Chapéu!)
+  const extrasBodyGroup = new THREE.Group();
+  bodyGroup.add(extrasBodyGroup);
+  const extrasHeadGroup = new THREE.Group();
+  headGroup.add(extrasHeadGroup);
+  const extrasLeftArmGroup = new THREE.Group();
+  leftArm.add(extrasLeftArmGroup);
+  const extrasRightArmGroup = new THREE.Group();
+  rightArm.add(extrasRightArmGroup);
+  const extrasDisposables: Array<{ dispose: () => void }> = [];
+
+  const populateEquippedExtras = (
+    extras?: RemoteRoomPeer["equippedExtras"],
+    basePeer: RemoteRoomPeer = peer,
+  ) => {
+    for (const grp of [extrasBodyGroup, extrasHeadGroup, extrasLeftArmGroup, extrasRightArmGroup]) {
+      while (grp.children.length > 0) grp.remove(grp.children[0]!);
+    }
+    for (const d of extrasDisposables) d.dispose();
+    extrasDisposables.length = 0;
+
+    const addE = (
+      parent: THREE.Group,
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      pos: [number, number, number],
+      rot?: [number, number, number],
+    ) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(pos[0], pos[1], pos[2]);
+      if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+      parent.add(m);
+      extrasDisposables.push(geo, mat);
+    };
+
+    const topKind = extras?.topKind ?? "camisa";
+    const topCol = new THREE.Color(extras?.topColor || basePeer.shirtColor || "#38bdf8");
+    const topMat = new THREE.MeshStandardMaterial({ color: topCol, roughness: 0.72, metalness: 0.06 });
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: topCol.clone().multiplyScalar(0.7),
+      roughness: 0.65,
+    });
+    extrasDisposables.push(topMat, trimMat);
+
+    if (topKind === "regata") {
+      // Regata: mangas da camiseta ficam no tom de pele para braços livres!
+      sleeveMat.color.set(basePeer.skinTone || "#f3c6a5");
+    } else if (topKind === "moletom") {
+      // Moletom: mangas compridas + capuz atrás da gola + bolso canguru!
+      for (const armGrp of [extrasLeftArmGroup, extrasRightArmGroup]) {
+        addE(armGrp, new THREE.CylinderGeometry(0.056, 0.05, 0.34, 12), topMat.clone(), [0, -0.25, 0]);
+        addE(armGrp, new THREE.CylinderGeometry(0.052, 0.048, 0.05, 12), trimMat.clone(), [0, -0.43, 0]);
+      }
+      // Capuz aconchegante atrás do pescoço
+      addE(extrasBodyGroup, new THREE.SphereGeometry(0.145, 14, 10), topMat.clone(), [0, 1.24, 0.11]);
+      // Bolso canguru + cordões brancos na frente
+      addE(extrasBodyGroup, new THREE.BoxGeometry(0.24, 0.12, 0.03), trimMat.clone(), [0, 0.87, -0.125]);
+      for (const sx of [-0.04, 0.04]) {
+        addE(
+          extrasBodyGroup,
+          new THREE.CylinderGeometry(0.005, 0.005, 0.14, 6),
+          new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 }),
+          [sx, 1.12, -0.125],
+        );
+      }
+    } else if (topKind === "casaco") {
+      // Casaco aberto com lapelas + mangas longas + detalhe zíper
+      for (const armGrp of [extrasLeftArmGroup, extrasRightArmGroup]) {
+        addE(armGrp, new THREE.CylinderGeometry(0.058, 0.052, 0.36, 12), topMat.clone(), [0, -0.25, 0]);
+      }
+      for (const sx of [-1, 1]) {
+        addE(extrasBodyGroup, new THREE.BoxGeometry(0.13, 0.45, 0.245), topMat.clone(), [sx * 0.14, 1.0, 0.005]);
+        addE(extrasBodyGroup, new THREE.BoxGeometry(0.045, 0.14, 0.04), trimMat.clone(), [sx * 0.09, 1.17, -0.115], [0, 0, sx * 0.22]);
+      }
+      addE(extrasBodyGroup, new THREE.BoxGeometry(0.38, 0.45, 0.06), topMat.clone(), [0, 1.0, 0.105]);
+    } else if (topKind === "sobretudo") {
+      // Sobretudo longo descendo até abaixo dos joelhos + gola alta + mangas compridas!
+      for (const armGrp of [extrasLeftArmGroup, extrasRightArmGroup]) {
+        addE(armGrp, new THREE.CylinderGeometry(0.058, 0.052, 0.37, 12), topMat.clone(), [0, -0.25, 0]);
+      }
+      for (const sx of [-1, 1]) {
+        addE(extrasBodyGroup, new THREE.BoxGeometry(0.15, 0.88, 0.255), topMat.clone(), [sx * 0.135, 0.78, 0.008]);
+        addE(extrasBodyGroup, new THREE.BoxGeometry(0.05, 0.18, 0.045), trimMat.clone(), [sx * 0.1, 1.18, -0.12], [0, 0, sx * 0.2]);
+      }
+      addE(extrasBodyGroup, new THREE.BoxGeometry(0.4, 0.88, 0.06), topMat.clone(), [0, 0.78, 0.115]);
+      addE(extrasBodyGroup, new THREE.CylinderGeometry(0.14, 0.155, 0.08, 16), trimMat.clone(), [0, 1.24, 0.01]);
+    }
+
+    // ÓCULOS 3D (armação + lentes + hastes laterais)
+    if (extras?.glasses) {
+      const gFrameMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(extras.glasses.color || "#0f172a"),
+        roughness: 0.28,
+        metalness: 0.55,
+      });
+      const isDarkLens = extras.glasses.design !== "grau";
+      const gLensMat = new THREE.MeshStandardMaterial({
+        color: isDarkLens ? 0x090d16 : 0xbae6fd,
+        roughness: 0.08,
+        metalness: isDarkLens ? 0.65 : 0.15,
+        transparent: true,
+        opacity: isDarkLens ? 0.88 : 0.38,
+      });
+      for (const sx of [-1, 1]) {
+        addE(extrasHeadGroup, new THREE.BoxGeometry(0.088, 0.052, 0.014), gFrameMat.clone(), [sx * 0.058, 0.012, -0.162]);
+        addE(extrasHeadGroup, new THREE.BoxGeometry(0.072, 0.038, 0.016), gLensMat.clone(), [sx * 0.058, 0.012, -0.165]);
+        addE(extrasHeadGroup, new THREE.BoxGeometry(0.01, 0.012, 0.16), gFrameMat.clone(), [sx * 0.105, 0.016, -0.082]);
+      }
+      addE(extrasHeadGroup, new THREE.BoxGeometry(0.038, 0.012, 0.012), gFrameMat.clone(), [0, 0.018, -0.162]);
+      extrasDisposables.push(gFrameMat, gLensMat);
+    }
+
+    // BONÉ OU CHAPÉU 3D no topo da cabeça!
+    if (extras?.headwear) {
+      const hwCol = new THREE.Color(extras.headwear.color || "#dc2626");
+      const hwMat = new THREE.MeshStandardMaterial({ color: hwCol, roughness: 0.62, metalness: 0.08 });
+      const hwBandMat = new THREE.MeshStandardMaterial({
+        color: hwCol.clone().multiplyScalar(0.55),
+        roughness: 0.5,
+      });
+      if (extras.headwear.kind === "bone") {
+        // Copa arredondada + aba frontal curva do boné
+        addE(
+          extrasHeadGroup,
+          new THREE.SphereGeometry(0.172, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52),
+          hwMat.clone(),
+          [0, 0.055, 0],
+        );
+        addE(
+          extrasHeadGroup,
+          new THREE.BoxGeometry(0.22, 0.016, 0.17),
+          hwBandMat.clone(),
+          [0, 0.068, -0.18],
+          [0.08, 0, 0],
+        );
+      } else {
+        // Chapéu elegante com aba circular larga + copa + faixa
+        addE(extrasHeadGroup, new THREE.CylinderGeometry(0.28, 0.29, 0.018, 24), hwMat.clone(), [0, 0.12, 0]);
+        addE(extrasHeadGroup, new THREE.CylinderGeometry(0.135, 0.155, 0.15, 20), hwMat.clone(), [0, 0.195, 0]);
+        addE(extrasHeadGroup, new THREE.CylinderGeometry(0.157, 0.158, 0.032, 20), hwBandMat.clone(), [0, 0.14, 0]);
+      }
+      extrasDisposables.push(hwMat, hwBandMat);
+    }
+  };
+  populateEquippedExtras(peer.equippedExtras);
+
   // Headset gamer (arco + conchas luminosas!)
   const headband = new THREE.Mesh(
     new THREE.TorusGeometry(0.178, 0.015, 10, 24, Math.PI),
@@ -1178,6 +1324,9 @@ export function buildRemoteAvatar3D(
       const hairStyleChanged = next.hairStyle !== currentPeer.hairStyle;
       const speciesChanged =
         next.species !== currentPeer.species || next.skinTone !== currentPeer.skinTone;
+      const extrasChanged =
+        JSON.stringify(next.equippedExtras ?? null) !==
+        JSON.stringify(currentPeer.equippedExtras ?? null);
 
       currentPeer = { ...next };
       targetPos.set(next.x, floorY, next.z);
@@ -1193,15 +1342,25 @@ export function buildRemoteAvatar3D(
           tagTex.needsUpdate = true;
         }
       }
-      if (shirtChanged || tagChanged) {
-        const scol = new THREE.Color(next.shirtColor || next.avatarColor || "#38bdf8");
-        sleeveMat.color.copy(scol);
+      if (shirtChanged || tagChanged || extrasChanged) {
+        const scol = new THREE.Color(
+          next.equippedExtras?.topColor || next.shirtColor || next.avatarColor || "#38bdf8",
+        );
+        sleeveMat.color.copy(
+          next.equippedExtras?.topKind === "regata"
+            ? new THREE.Color(next.skinTone || "#f3c6a5")
+            : scol,
+        );
         collarMat.color.copy(scol).multiplyScalar(0.86);
         loadShirtImgIfNeeded(
-          next.shirtImageUrl ?? null,
-          next.shirtColor || next.avatarColor || "#38bdf8",
-          next.shirtDesign || "gamepad",
+          next.equippedExtras?.topImageUrl ?? next.shirtImageUrl ?? null,
+          next.equippedExtras?.topColor || next.shirtColor || next.avatarColor || "#38bdf8",
+          next.equippedExtras?.topDesign || next.shirtDesign || "gamepad",
         );
+      }
+      if (extrasChanged || bodyChanged) {
+        populateEquippedExtras(next.equippedExtras, next);
+        applyLayerIfSet();
       }
       if (pantsChanged) {
         applyPantsStyle(next.pantsStyle);

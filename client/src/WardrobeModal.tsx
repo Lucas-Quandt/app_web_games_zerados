@@ -5,6 +5,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  ChevronLeft,
+  ChevronRight,
   Eraser,
   Gift,
   Globe,
@@ -26,7 +28,11 @@ import { BOTTOM_DESIGNS, SHIRT_DESIGNS } from "./roomFurniture3d";
 import {
   BOOKCASE_COLOR_SWATCHES,
   BOOKCASE_STYLES,
+  createUid,
   type BookcaseStyleKey,
+  type EquippedAvatarExtras,
+  type ExtraGarmentItem,
+  type ExtraGarmentKind,
 } from "./roomShelfStore";
 import type {
   FriendEntry,
@@ -82,6 +88,176 @@ interface SavedGiftTarget {
   design: string;
   imageBlobKey: string | null;
   imageUrl: string | null;
+}
+
+/** Prévia visual realista de peças extras: Regata, Moletom, Casaco, Sobretudo, Óculos, Boné e Chapéu! */
+export function ExtraGarmentThumbnail({
+  kind,
+  color,
+  design,
+  imageUrl,
+  size = "sm",
+}: {
+  kind: ExtraGarmentKind;
+  color: string;
+  design: string;
+  imageUrl?: string | null;
+  size?: "sm" | "lg" | "xl";
+}) {
+  const dim = size === "xl" ? "h-52 w-56" : size === "lg" ? "h-32 w-36" : "h-16 w-18";
+  const fill = color || "#ffffff";
+  const found = SHIRT_DESIGNS.find((d) => d.key === design);
+  return (
+    <div className={`relative flex ${dim} items-center justify-center select-none`}>
+      <svg viewBox="0 0 120 112" className="h-full w-full drop-shadow-lg">
+        {kind === "regata" && (
+          <>
+            <path
+              d="M38 12 L48 12 C51 28 69 28 72 12 L82 12 L84 36 L88 104 C88 106 85 108 82 108 L38 108 C35 108 32 106 32 104 L36 36 Z"
+              fill={fill}
+              stroke="rgba(148,163,184,0.45)"
+              strokeWidth="2"
+            />
+          </>
+        )}
+        {kind === "moletom" && (
+          <>
+            {/* Capuz */}
+            <path
+              d="M40 16 C40 4 80 4 80 16 L76 26 L44 26 Z"
+              fill={fill}
+              stroke="rgba(148,163,184,0.5)"
+              strokeWidth="2"
+            />
+            <path
+              d="M36 20 L84 20 L112 42 L102 92 L88 88 L88 48 L86 106 L34 106 L32 48 L32 88 L18 92 L8 42 Z"
+              fill={fill}
+              stroke="rgba(148,163,184,0.45)"
+              strokeWidth="2"
+            />
+            {/* Bolso canguru + cordões */}
+            <path d="M44 74 L76 74 L80 96 L40 96 Z" fill="rgba(0,0,0,0.16)" stroke="rgba(0,0,0,0.22)" strokeWidth="1.5" />
+            <line x1="53" y1="24" x2="53" y2="44" stroke="rgba(0,0,0,0.35)" strokeWidth="2.5" strokeLinecap="round" />
+            <line x1="67" y1="24" x2="67" y2="44" stroke="rgba(0,0,0,0.35)" strokeWidth="2.5" strokeLinecap="round" />
+          </>
+        )}
+        {kind === "casaco" && (
+          <>
+            <path
+              d="M36 14 L50 14 L60 28 L70 14 L84 14 L112 36 L102 92 L88 88 L86 46 L86 106 L34 106 L34 46 L32 88 L18 92 L8 36 Z"
+              fill={fill}
+              stroke="rgba(148,163,184,0.45)"
+              strokeWidth="2"
+            />
+            {/* Zíper central + lapelas */}
+            <line x1="60" y1="28" x2="60" y2="106" stroke="rgba(0,0,0,0.42)" strokeWidth="3" />
+            <path d="M46 14 L60 32 L50 38 Z" fill="rgba(0,0,0,0.18)" />
+            <path d="M74 14 L60 32 L70 38 Z" fill="rgba(0,0,0,0.18)" />
+          </>
+        )}
+        {kind === "sobretudo" && (
+          <>
+            <path
+              d="M38 10 L50 10 L60 26 L70 10 L82 10 L108 32 L100 84 L88 82 L85 44 L92 108 L28 108 L35 44 L32 82 L20 84 L12 32 Z"
+              fill={fill}
+              stroke="rgba(148,163,184,0.45)"
+              strokeWidth="2"
+            />
+            <line x1="60" y1="26" x2="60" y2="108" stroke="rgba(0,0,0,0.38)" strokeWidth="2.5" />
+            <circle cx="52" cy="52" r="2.8" fill="rgba(0,0,0,0.45)" />
+            <circle cx="68" cy="52" r="2.8" fill="rgba(0,0,0,0.45)" />
+            <circle cx="52" cy="68" r="2.8" fill="rgba(0,0,0,0.45)" />
+            <circle cx="68" cy="68" r="2.8" fill="rgba(0,0,0,0.45)" />
+          </>
+        )}
+        {kind === "oculos" && (
+          <>
+            <rect
+              x="12"
+              y="38"
+              width="40"
+              height="28"
+              rx="8"
+              fill={design === "grau" ? "rgba(186,230,253,0.42)" : "rgba(15,23,42,0.88)"}
+              stroke={fill}
+              strokeWidth="5"
+            />
+            <rect
+              x="68"
+              y="38"
+              width="40"
+              height="28"
+              rx="8"
+              fill={design === "grau" ? "rgba(186,230,253,0.42)" : "rgba(15,23,42,0.88)"}
+              stroke={fill}
+              strokeWidth="5"
+            />
+            <path d="M52 49 Q60 44 68 49" fill="none" stroke={fill} strokeWidth="4.5" />
+            <line x1="6" y1="46" x2="12" y2="46" stroke={fill} strokeWidth="4" strokeLinecap="round" />
+            <line x1="108" y1="46" x2="114" y2="46" stroke={fill} strokeWidth="4" strokeLinecap="round" />
+          </>
+        )}
+        {kind === "bone" && (
+          <>
+            <path
+              d="M24 66 C24 30 88 30 88 66 Z"
+              fill={fill}
+              stroke="rgba(148,163,184,0.5)"
+              strokeWidth="2"
+            />
+            <path
+              d="M22 66 L112 68 C110 78 86 78 22 72 Z"
+              fill={fill}
+              stroke="rgba(0,0,0,0.35)"
+              strokeWidth="2"
+            />
+            <circle cx="56" cy="36" r="4" fill="rgba(0,0,0,0.28)" />
+          </>
+        )}
+        {kind === "chapeu" && (
+          <>
+            <path
+              d="M34 62 L40 28 C46 22 74 22 80 28 L86 62 Z"
+              fill={fill}
+              stroke="rgba(148,163,184,0.5)"
+              strokeWidth="2"
+            />
+            <rect x="35" y="52" width="50" height="9" rx="2" fill="rgba(0,0,0,0.38)" />
+            <ellipse
+              cx="60"
+              cy="66"
+              rx="48"
+              ry="11"
+              fill={fill}
+              stroke="rgba(148,163,184,0.5)"
+              strokeWidth="2"
+            />
+          </>
+        )}
+      </svg>
+      {(kind === "regata" || kind === "moletom" || kind === "casaco" || kind === "sobretudo") && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center pt-2">
+          {imageUrl ? (
+            <img
+              src={imageUrl}
+              alt="Estampa"
+              className={
+                size === "xl"
+                  ? "h-20 w-20 rounded-md object-contain drop-shadow"
+                  : size === "lg"
+                    ? "h-12 w-12 rounded-md object-contain drop-shadow"
+                    : "h-6 w-6 rounded object-contain"
+              }
+            />
+          ) : found && design !== "none" ? (
+            <span className={size === "xl" ? "text-5xl" : size === "lg" ? "text-3xl" : "text-lg"}>
+              {found.emoji}
+            </span>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** Prévia visual realista de camiseta (silhueta de t-shirt com mangas, gola e estampa integrada!). */
@@ -233,6 +409,9 @@ export function WardrobeModal({
   onMoveWardrobe,
   onLookInMirror,
   onGoToDoorGift,
+  savedExtraGarments = [],
+  equippedExtras,
+  onSaveExtraGarments,
 }: {
   profile: UserProfile;
   friends?: FriendEntry[];
@@ -255,24 +434,51 @@ export function WardrobeModal({
   onMoveWardrobe?: () => void;
   onLookInMirror?: () => void;
   onGoToDoorGift?: () => void;
+  savedExtraGarments?: ExtraGarmentItem[];
+  equippedExtras?: EquippedAvatarExtras;
+  onSaveExtraGarments?: (nextItems: ExtraGarmentItem[], nextEquipped: EquippedAvatarExtras, toastMsg?: string) => void;
 }) {
-  const [garmentTab, setGarmentTab] = useState<"shirt" | "calca" | "bermuda" | "furniture">("shirt");
+  type WardrobeTabKey =
+    | "shirt"
+    | "regata"
+    | "moletom"
+    | "casaco"
+    | "sobretudo"
+    | "calca"
+    | "bermuda"
+    | "oculos"
+    | "bone"
+    | "chapeu"
+    | "furniture";
+  const [garmentTab, setGarmentTab] = useState<WardrobeTabKey>("shirt");
 
-  // Estado do criador de Camisas
-  const [shirtColor, setShirtColor] = useState(profile.shirtColor || profile.avatarColor || "#38bdf8");
-  const [shirtDesign, setShirtDesign] = useState(profile.shirtDesign || "gamepad");
+  // Peça em destaque para criação SEMPRE começa BRANCA lisa com aviso piscando "Crie a sua ..."!
+  const [shirtColor, setShirtColor] = useState("#ffffff");
+  const [shirtDesign, setShirtDesign] = useState("none");
   const [shirtName, setShirtName] = useState("");
   const [shirtMode, setShirtMode] = useState<"presets" | "google" | "draw" | "photo">("presets");
   const [shirtCustomData, setShirtCustomData] = useState<string | null>(null);
   const [shirtCustomPreview, setShirtCustomPreview] = useState<string | null>(null);
 
-  // Estado do criador de Calças & Bermudas
-  const [bottomColor, setBottomColor] = useState(profile.pantsColor || "#1e293b");
-  const [bottomDesign, setBottomDesign] = useState(profile.pantsDesign || "none");
+  // Estado do criador de Calças & Bermudas (também começa branco liso!)
+  const [bottomColor, setBottomColor] = useState("#ffffff");
+  const [bottomDesign, setBottomDesign] = useState("none");
   const [bottomName, setBottomName] = useState("");
   const [bottomMode, setBottomMode] = useState<"presets" | "google" | "draw" | "photo">("presets");
   const [bottomCustomData, setBottomCustomData] = useState<string | null>(null);
   const [bottomCustomPreview, setBottomCustomPreview] = useState<string | null>(null);
+
+  // Estado do criador de peças extras (Regata, Moletom, Casaco, Sobretudo, Óculos, Boné, Chapéu) — sempre começa branco!
+  const [extraColor, setExtraColor] = useState("#ffffff");
+  const [extraDesign, setExtraDesign] = useState("none");
+  const [extraName, setExtraName] = useState("");
+  const [extraImageUrl, setExtraImageUrl] = useState<string | null>(null);
+
+  // Visualizador de ARMÁRIO COM CABIDE (abre ao clicar em qualquer peça criada lá em cima pra passar uma por uma!)
+  const [hangerViewer, setHangerViewer] = useState<{
+    category: Exclude<WardrobeTabKey, "furniture">;
+    index: number;
+  } | null>(null);
 
   // Rastreia qual peça salva o jogador clicou por último (pra enviar a peça CERTA ao clicar em "Dar de presente"!)
   const [selectedSavedShirtId, setSelectedSavedShirtId] = useState<string | null>(() => {
@@ -634,8 +840,18 @@ export function WardrobeModal({
           saveToRackName: autoName,
         });
         onConsumeGarmentSlot?.("shirt");
-        onSaved(updated, "👕 Camisa criada, salva e vestida! (Depois de criada, fica travada contra edição!)");
+        onSaveExtraGarments?.(
+          savedExtraGarments,
+          { ...(equippedExtras ?? {}), topKind: "camisa", topColor: undefined, topDesign: undefined, topImageUrl: null },
+        );
+        onSaved(updated, "👕 Camisa criada, salva e vestida! Veja no Espelho 3D!");
+        // Volta a peça em destaque para BRANCA lisa pronta pra próxima criação!
+        setShirtColor("#ffffff");
+        setShirtDesign("none");
         setShirtName("");
+        setShirtMode("presets");
+        setShirtCustomData(null);
+        setShirtCustomPreview(null);
       } else {
         const style: PantsStyle = garmentTab === "bermuda" ? "bermuda" : "calca";
         const presetObj = BOTTOM_DESIGNS.find((d) => d.key === bottomDesign);
@@ -662,7 +878,13 @@ export function WardrobeModal({
           updated,
           `${style === "bermuda" ? "🩳 Bermuda" : "👖 Calça"} criada, salva e vestida! Veja no Espelho 3D!`,
         );
+        // Volta a peça em destaque para BRANCA lisa pronta pra próxima criação!
+        setBottomColor("#ffffff");
+        setBottomDesign("none");
         setBottomName("");
+        setBottomMode("presets");
+        setBottomCustomData(null);
+        setBottomCustomPreview(null);
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Erro ao salvar roupa.");
@@ -858,13 +1080,20 @@ export function WardrobeModal({
           </div>
         )}
 
-        {/* ABAS PRINCIPAIS: CAMISAS · CALÇAS · BERMUDAS · ESTILO DO ARMÁRIO */}
-        <div className="grid grid-cols-4 gap-1.5">
+        {/* ABAS PRINCIPAIS: TODAS AS PEÇAS DE ROUPA, ACESSÓRIOS E ESTILO DO ARMÁRIO */}
+        <div className="flex flex-wrap gap-1">
           {(
             [
               ["shirt", "👕 Camisas"],
+              ["regata", "🎽 Regatas"],
+              ["moletom", "🧥 Moletons"],
+              ["casaco", "🧥 Casacos"],
+              ["sobretudo", "🧥 Sobretudo"],
               ["calca", "👖 Calças"],
               ["bermuda", "🩳 Bermudas"],
+              ["oculos", "🕶️ Óculos"],
+              ["bone", "🧢 Boné"],
+              ["chapeu", "🎩 Chapéu"],
               ["furniture", "🎨 Armário"],
             ] as const
           ).map(([k, lbl]) => (
@@ -875,9 +1104,13 @@ export function WardrobeModal({
                 setGarmentTab(k);
                 setGiftPanelOpen(false);
                 setGiftingSavedItem(null);
+                setExtraColor("#ffffff");
+                setExtraDesign(k === "oculos" ? "sol" : "none");
+                setExtraName("");
+                setExtraImageUrl(null);
                 setErr(null);
               }}
-              className={`rounded-xl py-2 text-[11px] font-extrabold transition ${
+              className={`rounded-xl px-2.5 py-1.5 text-[10.5px] font-extrabold transition ${
                 garmentTab === k
                   ? k === "furniture"
                     ? "bg-sky-400 text-[#0c1424] shadow"
@@ -999,7 +1232,278 @@ export function WardrobeModal({
               </button>
             )}
           </div>
-        ) : (
+        ) : garmentTab === "regata" ||
+          garmentTab === "moletom" ||
+          garmentTab === "casaco" ||
+          garmentTab === "sobretudo" ||
+          garmentTab === "oculos" ||
+          garmentTab === "bone" ||
+          garmentTab === "chapeu" ? (() => {
+          const kind = garmentTab as ExtraGarmentKind;
+          const kindMeta: Record<
+            ExtraGarmentKind,
+            { plural: string; createPrompt: string; placeholder: string; isTop: boolean }
+          > = {
+            regata: { plural: "Minhas regatas", createPrompt: "Crie a sua regata", placeholder: "Ex.: Regata Basquete", isTop: true },
+            moletom: { plural: "Meus moletons", createPrompt: "Crie o seu moletom", placeholder: "Ex.: Moletom Cyber", isTop: true },
+            casaco: { plural: "Meus casacos", createPrompt: "Crie o seu casaco", placeholder: "Ex.: Casaco Jaqueta", isTop: true },
+            sobretudo: { plural: "Meus sobretudos", createPrompt: "Crie o seu sobretudo", placeholder: "Ex.: Sobretudo Neo", isTop: true },
+            oculos: { plural: "Meus óculos", createPrompt: "Crie o seu óculos", placeholder: "Ex.: Óculos Escuros", isTop: false },
+            bone: { plural: "Meus bonés", createPrompt: "Crie o seu boné", placeholder: "Ex.: Boné Ash", isTop: false },
+            chapeu: { plural: "Meus chapéus", createPrompt: "Crie o seu chapéu", placeholder: "Ex.: Chapéu Cowboy", isTop: false },
+          };
+          const meta = kindMeta[kind];
+          const myList = savedExtraGarments.filter((x) => x.kind === kind);
+          const equipExtra = (item: ExtraGarmentItem) => {
+            const cur = equippedExtras ?? {};
+            let nextEq: EquippedAvatarExtras = { ...cur };
+            if (item.kind === "oculos") {
+              nextEq.glasses = { color: item.color, design: item.design };
+            } else if (item.kind === "bone" || item.kind === "chapeu") {
+              nextEq.headwear = { kind: item.kind, color: item.color, design: item.design };
+            } else {
+              nextEq.topKind = item.kind;
+              nextEq.topColor = item.color;
+              nextEq.topDesign = item.design;
+              nextEq.topImageUrl = item.imageUrl ?? null;
+            }
+            onSaveExtraGarments?.(savedExtraGarments, nextEq, `✨ “${item.name}” vestido! Veja no Espelho 3D!`);
+          };
+          const createAndWearExtra = () => {
+            const newItem: ExtraGarmentItem = {
+              id: createUid("xgar"),
+              kind,
+              name: extraName.trim() || meta.placeholder.replace(/^Ex\.:\s*/i, ""),
+              color: extraColor,
+              design: extraDesign,
+              imageUrl: extraImageUrl,
+            };
+            const nextList = [newItem, ...savedExtraGarments];
+            const cur = equippedExtras ?? {};
+            let nextEq: EquippedAvatarExtras = { ...cur };
+            if (kind === "oculos") {
+              nextEq.glasses = { color: newItem.color, design: newItem.design };
+            } else if (kind === "bone" || kind === "chapeu") {
+              nextEq.headwear = { kind, color: newItem.color, design: newItem.design };
+            } else {
+              nextEq.topKind = kind;
+              nextEq.topColor = newItem.color;
+              nextEq.topDesign = newItem.design;
+              nextEq.topImageUrl = newItem.imageUrl ?? null;
+            }
+            onSaveExtraGarments?.(nextList, nextEq, `✨ “${newItem.name}” criado, guardado e vestido!`);
+            // Reseta a peça em destaque para BRANCA lisa!
+            setExtraColor("#ffffff");
+            setExtraDesign(kind === "oculos" ? "sol" : "none");
+            setExtraName("");
+            setExtraImageUrl(null);
+          };
+          return (
+            <div className="space-y-3">
+              {/* Galeria superior de peças criadas -> clique abre no CABIDE gigante pra passar uma por uma! */}
+              <div className="rounded-2xl bg-black/30 p-2.5 ring-1 ring-white/10">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-[11px] font-extrabold text-[#fde68a]">
+                    {meta.plural} ({myList.length})
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {(kind === "oculos" && equippedExtras?.glasses) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSaveExtraGarments?.(savedExtraGarments, { ...(equippedExtras ?? {}), glasses: null }, "Óculos retirado!")
+                        }
+                        className="rounded-full bg-white/10 px-2 py-0.5 text-[9.5px] font-bold text-white/80 hover:bg-rose-500/30"
+                      >
+                        Tirar óculos
+                      </button>
+                    )}
+                    {((kind === "bone" || kind === "chapeu") && equippedExtras?.headwear?.kind === kind) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSaveExtraGarments?.(savedExtraGarments, { ...(equippedExtras ?? {}), headwear: null }, "Acessório retirado!")
+                        }
+                        className="rounded-full bg-white/10 px-2 py-0.5 text-[9.5px] font-bold text-white/80 hover:bg-rose-500/30"
+                      >
+                        Tirar {kind === "bone" ? "boné" : "chapéu"}
+                      </button>
+                    )}
+                    <span className="text-[10px] text-white/50">Clique pra abrir no cabide</span>
+                  </div>
+                </div>
+                {myList.length === 0 ? (
+                  <p className="py-2 text-center text-[11px] text-white/45">
+                    Suas peças criadas aparecerão aqui! Clique nelas pra ver no cabide do armário.
+                  </p>
+                ) : (
+                  <div className="flex gap-2 overflow-x-auto pb-1">
+                    {myList.map((it, idx) => (
+                      <div
+                        key={it.id}
+                        className="group relative flex w-24 shrink-0 flex-col items-center rounded-xl bg-white/6 p-1.5 ring-1 ring-white/10 transition hover:bg-white/14"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setHangerViewer({ category: kind, index: idx })}
+                          className="flex flex-col items-center"
+                        >
+                          <ExtraGarmentThumbnail
+                            kind={it.kind}
+                            color={it.color}
+                            design={it.design}
+                            imageUrl={it.imageUrl}
+                            size="sm"
+                          />
+                          <span className="mt-0.5 max-w-[84px] truncate text-[9.5px] font-bold text-white/90">
+                            {it.name}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextList = savedExtraGarments.filter((x) => x.id !== it.id);
+                            onSaveExtraGarments?.(nextList, equippedExtras ?? {}, `“${it.name}” removido.`);
+                          }}
+                          title="Excluir"
+                          className="absolute top-1 right-1 rounded-full bg-black/60 p-1 text-white/65 opacity-0 transition group-hover:opacity-100 hover:bg-rose-600 hover:text-white"
+                        >
+                          <Trash2 size={9} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* PRÉVIA GRANDE EM DESTAQUE (sempre começa BRANCA com texto piscando!) */}
+              <div className="flex items-center justify-around gap-3 rounded-2xl bg-black/35 px-4 py-3 ring-1 ring-white/10">
+                <div className="flex flex-col items-center">
+                  <ExtraGarmentThumbnail
+                    kind={kind}
+                    color={extraColor}
+                    design={extraDesign}
+                    imageUrl={extraImageUrl}
+                    size="lg"
+                  />
+                  <span className="mt-1 animate-pulse text-[11px] font-extrabold tracking-wide text-[#fde68a]">
+                    {meta.createPrompt}
+                  </span>
+                </div>
+                <div className="flex-1 space-y-2">
+                  <label className="block">
+                    <span className="text-[10.5px] font-bold text-white/75">Nome desta peça</span>
+                    <input
+                      type="text"
+                      maxLength={24}
+                      value={extraName}
+                      onChange={(e) => setExtraName(e.target.value)}
+                      placeholder={meta.placeholder}
+                      className="mt-0.5 w-full rounded-xl border border-white/15 bg-black/45 px-2.5 py-1.5 text-xs text-white outline-none focus:border-[#ffb627]"
+                    />
+                  </label>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10.5px] font-bold text-white/75">Cor:</span>
+                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/80 hover:bg-white/20">
+                      <span>Cor livre</span>
+                      <input
+                        type="color"
+                        value={extraColor}
+                        onChange={(e) => setExtraColor(e.target.value)}
+                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CLOTH_COLORS.map((col) => (
+                      <button
+                        key={col}
+                        type="button"
+                        onClick={() => setExtraColor(col)}
+                        className={`h-5 w-5 rounded-full ring-1 ring-white/30 transition ${
+                          extraColor.toLowerCase() === col.toLowerCase()
+                            ? "scale-115 ring-2 ring-white"
+                            : "opacity-80 hover:opacity-100"
+                        }`}
+                        style={{ backgroundColor: col }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Opções de estampa/lente */}
+              {kind === "oculos" ? (
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    ["sol", "🕶️ Lente Escura (Sol)"],
+                    ["grau", "👓 Lente Clara (Grau/Gamer)"],
+                  ].map(([dk, dl]) => (
+                    <button
+                      key={dk}
+                      type="button"
+                      onClick={() => setExtraDesign(dk!)}
+                      className={`rounded-xl py-2 text-xs font-extrabold transition ${
+                        extraDesign === dk ? "bg-[#ffb627] text-[#141a38]" : "bg-white/10 text-white/80"
+                      }`}
+                    >
+                      {dl}
+                    </button>
+                  ))}
+                </div>
+              ) : meta.isTop ? (
+                <div className="grid grid-cols-5 gap-1.5">
+                  {SHIRT_DESIGNS.map((d) => (
+                    <button
+                      key={d.key}
+                      type="button"
+                      onClick={() => {
+                        setExtraDesign(d.key);
+                        setExtraImageUrl(null);
+                      }}
+                      className={`flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold transition ${
+                        extraDesign === d.key && !extraImageUrl
+                          ? "bg-[#ffb627] text-[#141a38]"
+                          : "bg-white/8 text-white/80 hover:bg-white/15"
+                      }`}
+                    >
+                      <span className="text-base">{d.emoji}</span>
+                      <span className="truncate">{d.label}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              <div className="flex items-center justify-between pt-1">
+                {onLookInMirror ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onLookInMirror();
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full bg-sky-500/25 px-3 py-2 text-[11px] font-extrabold text-sky-200 ring-1 ring-sky-400/40"
+                  >
+                    <Sparkles size={12} /> Espelho
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <button
+                  type="button"
+                  onClick={createAndWearExtra}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#ffb627] px-4 py-2 text-xs font-extrabold text-[#141a38] shadow hover:brightness-105"
+                >
+                  ✨ Criar & Vestir!
+                </button>
+              </div>
+              {/* Evita aviso de variável não usada caso equipExtra seja usado no hanger */}
+              {false && myList[0] && (
+                <button type="button" onClick={() => equipExtra(myList[0]!)} />
+              )}
+            </div>
+          );
+        })() : (
         <>
 
         {/* GALERIA DE PEÇAS SALVAS (fotinhas prontas + presentes protegidos contra edição!) */}
@@ -1010,7 +1514,7 @@ export function WardrobeModal({
                 ? `🧥 Minhas camisas (${savedShirts.length})`
                 : `👖 Minhas calças & bermudas (${savedBottoms.length})`}
             </span>
-            <span className="text-[10px] text-white/50">Clique pra vestir · 🎁 = não editável</span>
+            <span className="text-[10px] text-white/50">Clique pra ver no cabide · 🎁 = não editável</span>
           </div>
 
           {isShirt ? (
@@ -1020,8 +1524,9 @@ export function WardrobeModal({
               </p>
             ) : (
               <div className="flex gap-2 overflow-x-auto pb-1">
-                {savedShirts.map((sh) => {
+                {savedShirts.map((sh, idx) => {
                   const isWearing =
+                    (equippedExtras?.topKind ?? "camisa") === "camisa" &&
                     profile.shirtColor.toLowerCase() === sh.shirtColor.toLowerCase() &&
                     profile.shirtDesign === sh.shirtDesign &&
                     (sh.imageUrl ? profile.shirtImageUrl === sh.imageUrl : !profile.shirtImageUrl);
@@ -1042,7 +1547,7 @@ export function WardrobeModal({
                       <button
                         type="button"
                         disabled={busyId === sh.id}
-                        onClick={() => void handleWearSavedShirt(sh)}
+                        onClick={() => setHangerViewer({ category: "shirt", index: idx })}
                         className="flex flex-col items-center"
                       >
                         <ShirtThumbnail
@@ -1092,7 +1597,7 @@ export function WardrobeModal({
             </p>
           ) : (
             <div className="flex gap-2 overflow-x-auto pb-1">
-              {savedBottoms.map((bt) => {
+              {savedBottoms.map((bt, idx) => {
                 const isWearing =
                   profile.pantsStyle === bt.style &&
                   profile.pantsColor.toLowerCase() === bt.color.toLowerCase() &&
@@ -1115,7 +1620,12 @@ export function WardrobeModal({
                     <button
                       type="button"
                       disabled={busyId === bt.id}
-                      onClick={() => void handleWearSavedBottom(bt)}
+                      onClick={() =>
+                        setHangerViewer({
+                          category: garmentTab === "bermuda" ? "bermuda" : "calca",
+                          index: idx,
+                        })
+                      }
                       className="flex flex-col items-center"
                     >
                       <BottomThumbnail
@@ -1203,24 +1713,33 @@ export function WardrobeModal({
           </div>
         )}
 
-        {/* PRÉVIA GRANDE DA PEÇA QUE VOCÊ ESTÁ CRIANDO */}
+        {/* PRÉVIA GRANDE DA PEÇA QUE VOCÊ ESTÁ CRIANDO (sempre começa BRANCA com texto piscando!) */}
         <div className="flex items-center justify-around gap-3 rounded-2xl bg-black/35 px-4 py-2.5 ring-1 ring-white/10">
-          {isShirt ? (
-            <ShirtThumbnail
-              color={shirtColor}
-              design={shirtDesign}
-              imageUrl={shirtMode !== "presets" ? shirtCustomPreview : null}
-              size="lg"
-            />
-          ) : (
-            <BottomThumbnail
-              style={garmentTab === "bermuda" ? "bermuda" : "calca"}
-              color={bottomColor}
-              design={bottomDesign}
-              imageUrl={bottomMode !== "presets" ? bottomCustomPreview : null}
-              size="lg"
-            />
-          )}
+          <div className="flex flex-col items-center">
+            {isShirt ? (
+              <ShirtThumbnail
+                color={shirtColor}
+                design={shirtDesign}
+                imageUrl={shirtMode !== "presets" ? shirtCustomPreview : null}
+                size="lg"
+              />
+            ) : (
+              <BottomThumbnail
+                style={garmentTab === "bermuda" ? "bermuda" : "calca"}
+                color={bottomColor}
+                design={bottomDesign}
+                imageUrl={bottomMode !== "presets" ? bottomCustomPreview : null}
+                size="lg"
+              />
+            )}
+            <span className="mt-1 animate-pulse text-[11px] font-extrabold tracking-wide text-[#fde68a]">
+              {isShirt
+                ? "Crie a sua camisa"
+                : garmentTab === "bermuda"
+                  ? "Crie a sua bermuda"
+                  : "Crie a sua calça"}
+            </span>
+          </div>
           <div className="flex-1 space-y-2">
             <label className="block">
               <span className="text-[10.5px] font-bold text-white/75">
@@ -1723,6 +2242,260 @@ export function WardrobeModal({
         </div>
         </>
         )}
+
+        {/* TELA DE ARMÁRIO COM CABIDE: mostra a peça criada BEM GRANDE pendurada no cabide pra ir passando uma por uma! */}
+        {hangerViewer && (() => {
+          const cat = hangerViewer.category;
+          const items: Array<{
+            id: string;
+            name: string;
+            isGift?: boolean;
+            giftedBy?: string | null;
+            renderLarge: () => React.ReactNode;
+            onWear: () => void;
+            onGift?: () => void;
+            onDelete: () => void;
+          }> =
+            cat === "shirt"
+              ? savedShirts.map((sh) => ({
+                  id: sh.id,
+                  name: sh.name,
+                  isGift: sh.isGift,
+                  giftedBy: sh.giftedBy,
+                  renderLarge: () => (
+                    <div className="scale-145 py-4">
+                      <ShirtThumbnail
+                        color={sh.shirtColor}
+                        design={sh.shirtDesign}
+                        imageUrl={sh.imageUrl}
+                        size="lg"
+                      />
+                    </div>
+                  ),
+                  onWear: () => {
+                    onSaveExtraGarments?.(savedExtraGarments, {
+                      ...(equippedExtras ?? {}),
+                      topKind: "camisa",
+                      topColor: undefined,
+                      topDesign: undefined,
+                      topImageUrl: null,
+                    });
+                    void handleWearSavedShirt(sh);
+                    setHangerViewer(null);
+                  },
+                  onGift: sh.isGift
+                    ? undefined
+                    : () => {
+                        setHangerViewer(null);
+                        openGiftForSavedShirt(sh);
+                      },
+                  onDelete: () => {
+                    void handleDeleteSavedShirt(sh.id);
+                    setHangerViewer(null);
+                  },
+                }))
+              : cat === "calca" || cat === "bermuda"
+                ? savedBottoms.map((bt) => ({
+                    id: bt.id,
+                    name: bt.name,
+                    isGift: bt.isGift,
+                    giftedBy: bt.giftedBy,
+                    renderLarge: () => (
+                      <div className="scale-145 py-4">
+                        <BottomThumbnail
+                          style={bt.style}
+                          color={bt.color}
+                          design={bt.design}
+                          imageUrl={bt.imageUrl}
+                          size="lg"
+                        />
+                      </div>
+                    ),
+                    onWear: () => {
+                      void handleWearSavedBottom(bt);
+                      setHangerViewer(null);
+                    },
+                    onGift: bt.isGift
+                      ? undefined
+                      : () => {
+                          setHangerViewer(null);
+                          openGiftForSavedBottom(bt);
+                        },
+                    onDelete: () => {
+                      void handleDeleteSavedBottom(bt.id);
+                      setHangerViewer(null);
+                    },
+                  }))
+                : savedExtraGarments
+                    .filter((x) => x.kind === cat)
+                    .map((it) => ({
+                      id: it.id,
+                      name: it.name,
+                      renderLarge: () => (
+                        <ExtraGarmentThumbnail
+                          kind={it.kind}
+                          color={it.color}
+                          design={it.design}
+                          imageUrl={it.imageUrl}
+                          size="xl"
+                        />
+                      ),
+                      onWear: () => {
+                        const cur = equippedExtras ?? {};
+                        const nextEq: EquippedAvatarExtras = { ...cur };
+                        if (it.kind === "oculos") {
+                          nextEq.glasses = { color: it.color, design: it.design };
+                        } else if (it.kind === "bone" || it.kind === "chapeu") {
+                          nextEq.headwear = { kind: it.kind, color: it.color, design: it.design };
+                        } else {
+                          nextEq.topKind = it.kind;
+                          nextEq.topColor = it.color;
+                          nextEq.topDesign = it.design;
+                          nextEq.topImageUrl = it.imageUrl ?? null;
+                        }
+                        onSaveExtraGarments?.(
+                          savedExtraGarments,
+                          nextEq,
+                          `✨ “${it.name}” vestido! Veja no Espelho 3D!`,
+                        );
+                        setHangerViewer(null);
+                      },
+                      onDelete: () => {
+                        const nextList = savedExtraGarments.filter((x) => x.id !== it.id);
+                        onSaveExtraGarments?.(nextList, equippedExtras ?? {}, `“${it.name}” removido.`);
+                        setHangerViewer(null);
+                      },
+                    }));
+
+          if (items.length === 0) return null;
+          const safeIdx = ((hangerViewer.index % items.length) + items.length) % items.length;
+          const current = items[safeIdx]!;
+          const showCoatHanger =
+            cat !== "oculos" && cat !== "bone" && cat !== "chapeu";
+
+          return (
+            <div
+              className="fixed inset-0 z-[65] flex items-center justify-center bg-black/78 p-4 backdrop-blur-sm"
+              onClick={() => setHangerViewer(null)}
+            >
+              <div
+                className="relative flex w-full max-w-md flex-col items-center space-y-3 rounded-3xl bg-gradient-to-b from-[#231a16] via-[#17131f] to-[#120e18] p-5 text-white shadow-2xl ring-1 ring-amber-400/45"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex w-full items-center justify-between">
+                  <span className="text-xs font-extrabold text-[#fde68a]">
+                    🚪 Meu Armário · {safeIdx + 1} / {items.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setHangerViewer(null)}
+                    className="rounded-full bg-white/10 p-1.5 text-white/75 hover:text-white"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
+                {/* Varão metálico + Cabide de madeira/latão segurando a peça em destaque! */}
+                <div className="relative flex w-full flex-col items-center justify-center rounded-2xl bg-black/35 px-4 pt-4 pb-6 ring-1 ring-white/10">
+                  {showCoatHanger && (
+                    <>
+                      {/* Varão do armário */}
+                      <div className="mb-[-6px] h-2 w-full rounded-full bg-gradient-to-b from-slate-300 via-slate-400 to-slate-600 shadow" />
+                      {/* Cabide de madeira com gancho metálico */}
+                      <svg viewBox="0 0 180 58" className="-mb-5 h-14 w-44 drop-shadow">
+                        <path
+                          d="M90 2 C98 2 102 8 100 14 C98 19 90 21 90 26"
+                          fill="none"
+                          stroke="#cbd5e1"
+                          strokeWidth="4.5"
+                          strokeLinecap="round"
+                        />
+                        <path
+                          d="M90 26 L18 52 C14 53 15 57 20 57 L160 57 C165 57 166 53 162 52 Z"
+                          fill="#8b5a2b"
+                          stroke="#d4a373"
+                          strokeWidth="2.5"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </>
+                  )}
+
+                  {/* Setas esquerda / direita pra passar pelas peças criadas */}
+                  {items.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label="Peça anterior"
+                        onClick={() =>
+                          setHangerViewer((v) =>
+                            v ? { ...v, index: (v.index - 1 + items.length) % items.length } : null,
+                          )
+                        }
+                        className="absolute top-1/2 left-2 -translate-y-1/2 rounded-full bg-white/14 p-2.5 text-white shadow-lg ring-1 ring-white/25 transition hover:scale-108 hover:bg-amber-400 hover:text-[#141a38]"
+                      >
+                        <ChevronLeft size={20} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Próxima peça"
+                        onClick={() =>
+                          setHangerViewer((v) =>
+                            v ? { ...v, index: (v.index + 1) % items.length } : null,
+                          )
+                        }
+                        className="absolute top-1/2 right-2 -translate-y-1/2 rounded-full bg-white/14 p-2.5 text-white shadow-lg ring-1 ring-white/25 transition hover:scale-108 hover:bg-amber-400 hover:text-[#141a38]"
+                      >
+                        <ChevronRight size={20} />
+                      </button>
+                    </>
+                  )}
+
+                  <div className="my-2 flex min-h-[210px] items-center justify-center">
+                    {current.renderLarge()}
+                  </div>
+                </div>
+
+                <div className="text-center">
+                  <p className="font-[family-name:var(--font-display)] text-base font-extrabold text-white">
+                    {current.name}
+                  </p>
+                  {current.isGift && (
+                    <p className="mt-0.5 inline-flex items-center gap-1 rounded-full bg-amber-400/20 px-2.5 py-0.5 text-[10.5px] font-extrabold text-[#fde68a]">
+                      <Lock size={10} /> Presente de @{current.giftedBy || "amigo"}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex w-full flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={current.onWear}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#ffb627] px-4 py-2.5 text-xs font-extrabold text-[#141a38] shadow hover:brightness-105"
+                  >
+                    ✨ Vestir esta peça
+                  </button>
+                  {current.onGift && (
+                    <button
+                      type="button"
+                      onClick={current.onGift}
+                      className="inline-flex items-center gap-1 rounded-full bg-rose-500/25 px-3 py-2.5 text-xs font-extrabold text-rose-200 ring-1 ring-rose-400/45 hover:bg-rose-500/40"
+                    >
+                      <Gift size={13} /> Presente
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={current.onDelete}
+                    className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-2.5 text-xs font-bold text-rose-300 hover:bg-rose-600 hover:text-white"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );
